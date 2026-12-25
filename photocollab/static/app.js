@@ -220,16 +220,26 @@ function buildShell() {
     h('nav.pane.left', { 'aria-label': 'Library' }), h('main.pane', { onscroll: maybeMore }), h('aside.pane.right', { 'aria-label': 'Photo details' })));
 }
 
+// Which long lists in the left pane are open is remembered in this browser. They start closed.
+const isUnfolded = (heading) => localStorage.getItem('unfolded ' + heading) === 'yes';
+
 function renderNav() {
   const lib = state.library, nav = $('.left'), top = nav.scrollTop;
   const item = (text, count, view, value = '', hot, face) => h('button.nav', { type: 'button', 'aria-current': String(!state.q && state.view === view && state.value === String(value)), onclick: () => go(view, value) },
     face && faceImage(face), h('span.name', {}, text), h('span.count' + (hot && count ? '.hot' : ''), {}, count.toLocaleString()));
   const section = (heading, items, extra) => (items.length || extra) && h('section', {}, h('.heading', {}, heading, extra), items);
+  // Closed, a section still shows the entry being looked at.
+  const folding = (heading, items) => {
+    const open = isUnfolded(heading), id = heading.toLowerCase() + '-list';
+    return items.length > 0 && h('section', {}, h('button.heading.fold', { type: 'button', 'aria-expanded': String(open), 'aria-controls': id, onclick: () => { localStorage.setItem('unfolded ' + heading, open ? 'no' : 'yes'); renderNav(); $(`[aria-controls=${id}]`).focus(); } },
+      h('span', {}, heading), h('span.count', {}, items.length.toLocaleString())),
+    h('div', { id }, open ? items : items.filter((node) => node.getAttribute('aria-current') === 'true')));
+  };
   nav.replaceChildren(button('Close', () => nav.classList.remove('open'), 'button.phone'),
     h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), lib.faces > 0 && item('Faces to name', lib.faces, 'faces'), isOwner() && item('Not in an album', lib.loose, 'loose')),
     section('Albums', lib.albums.map((a) => item(a.name, a.count, 'album', a.id)), isOwner() && button('New album', newAlbum, 'link')) || '',
-    section('People', lib.people.map((p) => item(p.name, p.count, 'person', p.id, false, p.face))) || '',
-    section('Places', lib.places.map((p) => item(p.name, p.count, 'place', p.name))) || '',
+    folding('People', lib.people.map((p) => item(p.name, p.count, 'person', p.id, false, p.face))) || '',
+    folding('Places', lib.places.map((p) => item(p.name, p.count, 'place', p.name))) || '',
     section('Years', lib.years.map((y) => item(String(y.year), y.count, 'year', y.year))) || '',
     isOwner() ? h('section', { id: 'scan', style: 'padding: 0 10px' }) : '');
   nav.scrollTop = top;

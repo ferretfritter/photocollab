@@ -47,6 +47,10 @@ header .account { margin-left: auto; }
 .left { padding: 14px 10px 24px; border-right: 1px solid var(--line); }
 .left section { margin-bottom: 16px; }
 .left .heading { display: flex; align-items: center; justify-content: space-between; padding: 0 10px; font-size: 14px; font-weight: 600; color: var(--muted); }
+.left .fold { width: 100%; min-height: 38px; border: 0; border-radius: 8px; background: none; text-align: left; }
+.left .fold:hover { background: var(--well); }
+.fold span:first-child::before { content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 9px 2px 1px; border: solid; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.fold[aria-expanded=true] span:first-child::before { margin-bottom: 4px; transform: rotate(45deg); }
 .nav { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 4px 10px; border: 0; border-radius: 8px; background: none; text-align: left; }
 .nav:hover { background: var(--well); }
 .nav[aria-current=true] { background: var(--tint); color: var(--deep); font-weight: 600; }
