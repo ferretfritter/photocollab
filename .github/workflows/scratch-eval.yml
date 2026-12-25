@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        vision: [vision_model.onnx, vision_model_quantized.onnx]
+        vision: [vision_model.onnx]
         look: [new, old]
     steps:
       - uses: actions/checkout@v4

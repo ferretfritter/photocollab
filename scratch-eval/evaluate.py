@@ -71,24 +71,27 @@ def pr(keep, lab):
     k = keep & (lab >= 0); hit = (k & (lab == 1)).sum(); return hit / max(1, k.sum()), hit / (lab == 1).sum()
 def ap(s, lab):
     o = np.argsort(-s[lab >= 0]); l = (lab[lab >= 0] == 1)[o]; return (np.cumsum(l) / np.arange(1, len(l) + 1))[l].mean()
-templates = {"bare": "{}", "photo": "a photo of {}", "this": "this is a photo of {}."}
-blank = {}
-for tm in ("onnx/text_model_quantized.onnx",):
-    for tn, t in templates.items():
-        q = text(tm, [t.format(n) for n in names])
-        for sn, v in sets.items():
-            sc = v @ q.T
-            print(f"\n{tm} | {tn} | {sn}: mean AP {np.mean([ap(sc[:, j], labels[n]) for j, n in enumerate(names)]):.3f}  pool AP {ap(sc[:, names.index('pool')], labels['pool']):.3f}", flush=True)
-            fams = {"cosine": (sc, np.arange(.02, .2, .01)), "z": ((sc - sc.mean(0)) / sc.std(0), np.arange(1, 5, .25)), "below top": (sc - sc.max(0), -np.arange(.02, .12, .01))}
-            for f, (x, cuts) in fams.items():
-                rows = []
-                for c in cuts:
-                    P, R = zip(*[pr(x[:, j] >= c, labels[n]) for j, n in enumerate(names)]); P, R = np.array(P), np.array(R)
-                    rows.append((np.mean(2 * P * R / np.maximum(P + R, 1e-9)), c, P.mean(), R.mean()))
-                b = max(rows); print(f"  {f}: best F1 {b[0]:.3f} at {b[1]:.3f}, precision {b[2]:.2f} recall {b[3]:.2f}")
-                if f == "cosine" and tm.endswith("quantized.onnx"): print("   ", " ".join(f"{c:.2f}:{F:.2f}/{P:.2f}/{R:.2f}" for F, c, P, R in rows))
-            if tm.endswith("quantized.onnx") and tn == "this":
-                nothing = text(tm, [t.format(n) for n in ["submarine", "polar expedition", "helicopter", "volcano", "accordion", "xylophone", "igloo", "asdfgh", "grandma's old house", "windmill"]])
-                print("  top scores of absent things", np.round((v @ nothing.T).max(0), 3))
-                for w in WORDS:
-                    j = names.index(w); print("   ", w, "found/right at .06 .08 .10 .12:", [(int((sc[:, j] >= c).sum()), int(((sc[:, j] >= c) & (labels[w] == 1)).sum())) for c in (.06, .08, .1, .12)], "scores of true", np.round(np.percentile(sc[labels[w] == 1, j], [10, 50, 90]), 3))
+V = list(sets.values())[0]
+def T(q): return text("onnx/text_model_quantized.onnx", [q])[0]
+print("---- pool by several wordings")
+for q in ("pool", "a photo of pool", "a photo of a pool", "swimming pool", "a photo of a swimming pool", "a swimming pool in a backyard", "people in a pool", "pool table"):
+    s = V @ T(q); o = np.argsort(-s)[:25]
+    print(f"{q}: AP {ap(s, labels['pool']):.3f}", " ".join(f"{s[k]:.3f}{'+' if labels['pool'][k] else '-'}" for k in o))
+for q in ("pool", "a photo of a swimming pool"):
+    s = V @ T(q)
+    for k in np.argsort(-s)[:14]: print("  ", q, f"{s[k]:.3f}", labels['pool'][k], captions[pick[k]][:230])
+print("---- the ones labelled pool"); s = V @ T("a photo of a swimming pool")
+for k in np.flatnonzero(labels["pool"]): print("  ", f"{s[k]:.3f}", captions[pick[k]][:230])
+W1 = {"bare": ["{}"], "photo a": ["a photo of a {}"], "bare + photo": ["{}", "a photo of {}"], "four": ["{}", "a photo of a {}", "this is a photo of {}.", "an old photo of {}"]}
+absent = ["submarine", "polar expedition", "helicopter", "volcano", "accordion", "xylophone", "igloo", "windmill", "tractor", "canoe"]
+for wn, ts in W1.items():
+    q = norm(np.mean([text("onnx/text_model_quantized.onnx", [t.format(n) for n in names]) for t in ts], axis=0))
+    a = norm(np.mean([text("onnx/text_model_quantized.onnx", [t.format(n) for n in absent]) for t in ts], axis=0))
+    sc, sa = V @ q.T, V @ a.T
+    print(f"{wn}: mean AP {np.mean([ap(sc[:, j], labels[n]) for j, n in enumerate(names)]):.3f}; random photo score mean {sc.mean():.3f} sd {sc.std(0).mean():.4f}")
+    rows = []
+    for floor in np.arange(.05, .11, .005):
+        for below in (.02, .03, .035, .04, .045, .05, .06, 1):
+            P, R = map(np.array, zip(*[pr(sc[:, j] >= max(floor, sc[:, j].max() - below), labels[n]) for j, n in enumerate(names)]))
+            rows.append((np.mean(2 * P * R / np.maximum(P + R, 1e-9)), floor, below, P.mean(), R.mean(), np.mean([(sa[:, j] >= max(floor, sa[:, j].max() - below)).sum() for j in range(len(absent))])))
+    for r in sorted(rows, reverse=True)[:12]: print("   F1 %.3f floor %.3f below %.3f precision %.2f recall %.2f, photos for absent things %.1f" % r)
