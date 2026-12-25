@@ -8,8 +8,13 @@ permissions:
 jobs:
   evaluate:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        vision: [vision_model.onnx, vision_model_quantized.onnx]
+        look: [new, old]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uv run --no-project --python 3.13 --with onnxruntime --with numpy --with pillow --with tokenizers --with transformers python -u scratch-eval/evaluate.py
+      - run: uv run --no-project --python 3.13 --with onnxruntime --with numpy --with pillow --with tokenizers --with transformers python -u scratch-eval/evaluate.py ${{ matrix.vision }} ${{ matrix.look }}

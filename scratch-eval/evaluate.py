@@ -9,15 +9,16 @@ from PIL import Image, ImageEnhance, ImageOps
 from tokenizers import Tokenizer
 REV = "d1114256522a37ffa257a0a58017348ab0058db2"
 BASE = f"https://huggingface.co/onnx-community/siglip2-base-patch16-256-ONNX/resolve/{REV}/"
+VIS, OLD = "onnx/" + sys.argv[1], sys.argv[2] == "old"
 W = Path("/tmp/w"); W.mkdir(exist_ok=True)
 def get(url, name):
     p = W / name
     urlretrieve(url, p); return p
 files = {n: get(BASE + n, n.replace("/", "_")) for n in ["tokenizer.json", "tokenizer_config.json", "preprocessor_config.json", "config.json",
-    "onnx/vision_model.onnx", "onnx/vision_model_quantized.onnx", "onnx/vision_model_fp16.onnx", "onnx/text_model_quantized.onnx", "onnx/text_model.onnx"]}
+    VIS, "onnx/text_model_quantized.onnx"]}
 for n, p in files.items(): print(n, p.stat().st_size, hashlib.sha256(p.read_bytes()).hexdigest())
 print(files["preprocessor_config.json"].read_text()); print(files["config.json"].read_text())
-S = {n: ort.InferenceSession(str(files[n])) for n in files if n.endswith(".onnx") and "fp16" not in n}
+S = {n: ort.InferenceSession(str(files[n])) for n in files if n.endswith(".onnx") }
 for n, s in S.items(): print(n, [(i.name, i.shape, i.type) for i in s.get_inputs()], [(o.name, o.shape) for o in s.get_outputs()])
 tok = Tokenizer.from_file(str(files["tokenizer.json"]))
 print("padding", tok.padding, "truncation", tok.truncation, tok.encode("a swimming pool").ids[:10])
@@ -42,7 +43,7 @@ WORDS = {"pool": r"\b(swimming )?pool\b(?! (table|cue|ball))", "beach": r"\bbeac
          "wedding": r"\bwedding|bride\b", "baby": r"\bbaby\b(?! (elephant|giraffe|sheep|zebra|bear|cow))", "fireplace": r"fireplace", "lake": r"\blake\b", "baseball": r"baseball", "garden": r"\bgarden\b"}
 must = {i for i, c in captions.items() if any(re.search(p, c) for w, p in WORDS.items() if w not in ("beach", "snow", "baseball"))}
 rest = sorted(set(info) - must); random.seed(1); random.shuffle(rest)
-pick = sorted(must) + rest[:2500 - len(must)]
+pick = sorted(must) + rest[:1100]
 def fetch(i):
     im = Image.open(urlopen(f"http://images.cocodataset.org/val2017/{info[i]['file_name']}", timeout=60)).convert("RGB"); im.thumbnail((480, 480)); return im
 with ThreadPoolExecutor(32) as ex: images = list(ex.map(fetch, pick))
@@ -55,8 +56,9 @@ def pixels(im):
 def embed(model, ims):
     t = time.time(); v = norm(np.concatenate([S[model].run(["pooler_output"], {"pixel_values": pixels(i)})[0] for i in ims]))
     print(model, "seconds per photo", (time.time() - t) / len(ims), flush=True); return v
-sets = {"full": embed("onnx/vision_model.onnx", images), "small": embed("onnx/vision_model_quantized.onnx", images),
-        "full, old prints": embed("onnx/vision_model.onnx", [ImageOps.grayscale(i).convert("RGB") if n % 3 == 0 else faded(i) for n, i in enumerate(images)])}
+print("must", len(must), flush=True)
+if OLD: images = [ImageOps.grayscale(i).convert("RGB") if n % 3 == 0 else faded(i) for n, i in enumerate(images)]
+sets = {sys.argv[1] + " " + sys.argv[2]: embed(VIS, images)}
 area = defaultdict(lambda: defaultdict(float))
 for a in inst["annotations"]: area[a["category_id"]][a["image_id"]] += a["area"] / (info[a["image_id"]]["width"] * info[a["image_id"]]["height"])
 labels = {}
@@ -71,7 +73,7 @@ def ap(s, lab):
     o = np.argsort(-s[lab >= 0]); l = (lab[lab >= 0] == 1)[o]; return (np.cumsum(l) / np.arange(1, len(l) + 1))[l].mean()
 templates = {"bare": "{}", "photo": "a photo of {}", "this": "this is a photo of {}."}
 blank = {}
-for tm in ("onnx/text_model.onnx", "onnx/text_model_quantized.onnx"):
+for tm in ("onnx/text_model_quantized.onnx",):
     for tn, t in templates.items():
         q = text(tm, [t.format(n) for n in names])
         for sn, v in sets.items():
