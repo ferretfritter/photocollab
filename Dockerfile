@@ -1,0 +1,20 @@
+FROM python:3.13-slim-trixie
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libimage-exiftool-perl \
+ && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir "uv==0.9.*"
+
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-cache
+COPY photocollab photocollab
+
+ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+# TrueNAS runs apps as this user. Change it with `user:` in the compose file.
+USER 568:568
+VOLUME /data
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4)"
+CMD ["uvicorn", "photocollab.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]

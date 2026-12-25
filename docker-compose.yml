@@ -1,0 +1,15 @@
+services:
+  photocollab:
+    build: .
+    image: photocollab
+    user: "568:568"
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      DEFAULT_SOURCE: sc        # used when a filename does not name its source
+      SCAN_MINUTES: "60"        # how often to look for new photos; 0 looks only at startup
+      TRUST_EXIF_DATES: "false" # see "Dates" in the README
+    volumes:
+      - /mnt/POOL/photos:/photos:ro       # your originals, never written to
+      - /mnt/POOL/apps/photocollab:/data  # copies, thumbnails and the database

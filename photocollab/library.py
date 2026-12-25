@@ -1,0 +1,325 @@
+"""The photo library: importing originals, and changing the copies."""
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from PIL import Image, ImageOps
+from pillow_heif import register_heif_opener
+
+from . import dates, metadata
+from .config import Config
+from .db import Database
+
+register_heif_opener()
+Image.MAX_IMAGE_PIXELS = 400_000_000  # large TIFF scans are expected here
+log = logging.getLogger("photocollab")
+
+FORMATS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".heic", ".heif", ".gif", ".bmp"}
+SIZES = {"thumb": 480, "large": 2000}
+
+
+class Refused(ValueError):
+    """The request cannot be carried out; the message is shown to the user."""
+
+
+def clean_source(value) -> str:
+    text = re.sub(r"[^a-z0-9-]", "", str(value or "").lower())[:20]
+    if not text:
+        raise Refused("The source needs at least one letter or number.")
+    return text
+
+
+def clean_text(value, limit: int, what: str) -> str:
+    text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", str(value or "").replace("\r\n", "\n")).strip()
+    if len(text) > limit:
+        raise Refused(f"That {what} is too long.")
+    return text
+
+
+def clean_name(value) -> str:
+    name = re.sub(r"\s+", " ", clean_text(value, 100, "name"))
+    if not name:
+        raise Refused("Enter a name.")
+    return name
+
+
+class Library:
+    def __init__(self, config: Config, db: Database):
+        self.config, self.db = config, db
+        self.scan_lock = threading.Lock()
+        self.status = {"running": False, "done": 0, "total": 0, "added": 0, "problems": 0, "finished_at": None,
+                       "error": None}
+        for folder in (config.library, config.cache):
+            folder.mkdir(parents=True, exist_ok=True)
+
+    # ---- filenames -------------------------------------------------------
+
+    def choose_path(self, con, date: dict | None, source: str, original: str, photo_id: int | None = None) -> str:
+        """The library path for a photo, moved on by a second at a time while it is taken."""
+        def taken(path):
+            return con.execute("SELECT 1 FROM photos WHERE path = ? AND id IS NOT ?", (path, photo_id)).fetchone()
+
+        ext = Path(original).suffix.lower()
+        if date:
+            when = dates.moment(date)
+            while True:
+                path = f"{when.year:04}/{when.month:02}/{when.year:04}{when:%m%d_%H%M%S}_{source}{ext}"
+                if not taken(path):
+                    return path
+                when += timedelta(seconds=1)
+        stem, number = re.sub(r"[^\w .()-]", "_", Path(original).stem).strip(". ")[:120] or "photo", 1
+        path = f"Undated/{stem}{ext}"
+        while taken(path):
+            number += 1
+            path = f"Undated/{stem}_{number}{ext}"
+        return path
+
+    # ---- importing -------------------------------------------------------
+
+    def scan(self) -> None:
+        """Copy any new photos from the source folder. Only one scan runs at a time."""
+        if not self.scan_lock.acquire(blocking=False):
+            return
+        try:
+            self.status.update(running=True, done=0, total=0, added=0, problems=0, error=None)
+            if not self.config.source.is_dir():
+                self.status["error"] = "The photo folder is not available."
+                return
+            new = self._new_files()
+            self.status["total"] = len(new)
+            for start in range(0, len(new), 50):
+                batch = new[start:start + 50]
+                try:
+                    tags = metadata.read([self.config.source / name for name, _ in batch])
+                except (metadata.MetadataError, OSError, ValueError) as error:
+                    log.warning("Could not read metadata for a batch: %s", error)
+                    tags = {}
+                for name, stat in batch:
+                    self._import_one(name, stat, tags.get(str(self.config.source / name), {}))
+                    self.status["done"] += 1
+        except Exception:
+            log.exception("The scan stopped")
+            self.status["error"] = "The scan stopped early. The container log has the details."
+        finally:
+            self.status.update(running=False, finished_at=time.time())
+            self.scan_lock.release()
+
+    def _new_files(self) -> list[tuple[str, os.stat_result]]:
+        with self.db.read() as con:
+            seen = {row["original"]: (row["size"], row["mtime"]) for row in con.execute("SELECT * FROM seen_files")}
+        found = []
+        for folder, folders, files in os.walk(self.config.source):
+            folders[:] = sorted(f for f in folders if not f.startswith((".", "@")))
+            for file in sorted(files):
+                path = Path(folder, file)
+                if file.startswith(".") or path.suffix.lower() not in FORMATS:
+                    continue
+                try:
+                    stat = path.stat()
+                    name = str(path.relative_to(self.config.source))
+                    name.encode()
+                except (OSError, UnicodeEncodeError):
+                    continue
+                still_copying = time.time() - stat.st_mtime < 5
+                if not still_copying and seen.get(name) != (stat.st_size, stat.st_mtime):
+                    found.append((name, stat))
+        return found
+
+    def _import_one(self, name: str, stat, tags: dict) -> None:
+        original = self.config.source / name
+        incoming = self.config.library / f".incoming{Path(name).suffix.lower()}"
+        problem = None
+        try:
+            shutil.copyfile(original, incoming)
+            with incoming.open("rb") as file:
+                digest = hashlib.file_digest(file, "sha256").hexdigest()
+            with self.db.read() as con:
+                known = con.execute("SELECT 1 FROM photos WHERE sha256 = ?", (digest,)).fetchone()
+            if not known:
+                self._add(name, incoming, digest, tags)
+                self.status["added"] += 1
+        except Exception as error:
+            log.warning("Could not import %s: %s", name, error)
+            problem = str(error)[:500] or type(error).__name__
+            self.status["problems"] += 1
+        finally:
+            incoming.unlink(missing_ok=True)
+        with self.db.write() as con:
+            con.execute("INSERT OR REPLACE INTO seen_files VALUES (?, ?, ?, ?)",
+                        (name, stat.st_size, stat.st_mtime, problem))
+
+    def _guess_date(self, name: str, tags: dict) -> tuple[dict | None, str | None]:
+        """A date from the filename or folder, else one in the file that is not just the scan date."""
+        date, source = dates.from_path(name)
+        if date:
+            return date, source
+        try:
+            when = datetime.strptime(str(tags.get("DateTimeOriginal", ""))[:19], "%Y:%m:%d %H:%M:%S")
+            if self.config.trust_exif_dates or when.year < 2000:
+                return dates.from_moment(when), source
+        except ValueError:
+            pass
+        return None, source
+
+    def _add(self, name: str, incoming: Path, digest: str, tags: dict) -> None:
+        with Image.open(incoming) as image:
+            preview = ImageOps.exif_transpose(image.convert("RGB") if image.mode not in ("RGB", "RGBA") else image)
+            width, height = preview.size
+            preview.thumbnail((SIZES["thumb"],) * 2)
+            preview = preview.convert("RGB")
+        date, source = self._guess_date(name, tags)
+        source = source or clean_source(self.config.default_source)
+        description = str(tags.get("Description") or tags.get("ImageDescription") or "").strip()[:5000]
+        people = tags.get("PersonInImage") or []
+        people = people if isinstance(people, list) else [people]
+        now, placed = time.time(), None
+        try:
+            with self.db.write() as con:
+                path = self.choose_path(con, date, source, name)
+                photo_id = con.execute(
+                    "INSERT INTO photos (sha256, original, path, name, width, height, date, date_label, taken, year, source,"
+                    " description, added_at, modified_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (digest, name, path, Path(path).name, width, height, *self._date_columns(date), source,
+                     description, now, now)).lastrowid
+                self._set_people(con, photo_id, [str(p) for p in people])
+                placed = self.config.library / path
+                placed.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(incoming, placed)
+                preview.save(self._cache_path(photo_id, "thumb"), quality=82)
+        except BaseException:
+            if placed:
+                placed.unlink(missing_ok=True)
+            raise
+
+    def _cache_path(self, photo_id: int, size: str) -> Path:
+        folder = self.config.cache / f"{photo_id % 256:02x}"
+        folder.mkdir(exist_ok=True)
+        return folder / f"{photo_id}-{size}.webp"
+
+    def picture(self, photo_id: int, path: str, size: str) -> Path:
+        """A web copy of a photo, made the first time it is asked for."""
+        target = self._cache_path(photo_id, size)
+        if not target.exists():
+            partial = target.with_name(f"{target.stem}-{threading.get_ident()}.tmp")
+            with Image.open(self.config.library / path) as image:
+                image = ImageOps.exif_transpose(image.convert("RGB") if image.mode not in ("RGB", "RGBA") else image)
+                image.thumbnail((SIZES[size],) * 2)
+                image.convert("RGB").save(partial, "WEBP", quality=85)
+            os.replace(partial, target)
+        return target
+
+    # ---- changing photos -------------------------------------------------
+
+    @contextmanager
+    def change(self):
+        """A database change that may also move one photo's file.
+
+        The old file is removed only after the database has the new path, and
+        the new one is taken away if it never gets there.
+        """
+        with self.db.lock:
+            self._old = self._new = None
+            try:
+                with self.db.write() as con:
+                    yield con
+            except BaseException:
+                self._remove(self._new)
+                raise
+            self._remove(self._old)
+
+    @staticmethod
+    def _remove(path: Path | None) -> None:
+        if path:
+            path.unlink(missing_ok=True)
+            metadata.sidecar(path).unlink(missing_ok=True)
+
+    @staticmethod
+    def _date_columns(date: dict | None) -> tuple:
+        if not date:
+            return None, "", None, None
+        return json.dumps(date), dates.label(date), dates.moment(date).isoformat(), date["y"]
+
+    @staticmethod
+    def _set_people(con, photo_id: int, names: list[str]) -> None:
+        con.execute("DELETE FROM photo_people WHERE photo_id = ?", (photo_id,))
+        for name in dict.fromkeys(clean_name(n) for n in names if str(n).strip()):
+            con.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", (name,))
+            con.execute("INSERT OR IGNORE INTO photo_people SELECT ?, id FROM people WHERE name = ?", (photo_id, name))
+        con.execute("DELETE FROM people WHERE id NOT IN (SELECT person_id FROM photo_people)")
+
+    @staticmethod
+    def people_of(con, photo_id: int) -> list[str]:
+        return [row["name"] for row in con.execute(
+            "SELECT name FROM people JOIN photo_people ON person_id = people.id WHERE photo_id = ? ORDER BY name",
+            (photo_id,))]
+
+    def snapshot(self, con, photo_id: int) -> int:
+        """Remember how a photo is now, so the change about to be made can be undone."""
+        photo = con.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
+        before = {"date": json.loads(photo["date"]) if photo["date"] else None, "source": photo["source"],
+                  "description": photo["description"], "people": self.people_of(con, photo_id),
+                  "suggestions": {row["id"]: [row["status"], row["value"]] for row in con.execute(
+                      "SELECT id, status, value FROM suggestions WHERE photo_id = ?", (photo_id,))}}
+        return con.execute("INSERT INTO changes (photo_id, before, created_at) VALUES (?, ?, ?)",
+                           (photo_id, json.dumps(before), time.time())).lastrowid
+
+    def update(self, con, photo_id: int, **new) -> str:
+        """Set any of date, source, description and people, and write them all into the file.
+
+        Call it once inside `change()`, which tidies up the file it replaces.
+        """
+        photo = con.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
+        old_date = json.loads(photo["date"]) if photo["date"] else None
+        date = new.get("date", old_date)
+        source = new.get("source", photo["source"])
+        description = new.get("description", photo["description"])
+        if "people" in new:
+            self._set_people(con, photo_id, new["people"])
+        renamed = date != old_date or source != photo["source"]
+        path = self.choose_path(con, date, source, photo["original"], photo_id) if renamed else photo["path"]
+        con.execute("UPDATE photos SET path = ?, name = ?, date = ?, date_label = ?, taken = ?, year = ?, source = ?,"
+                    " description = ?, modified_at = ? WHERE id = ?",
+                    (path, Path(path).name, *self._date_columns(date), source, description, time.time(), photo_id))
+
+        current, final = self.config.library / photo["path"], self.config.library / path
+        final.parent.mkdir(parents=True, exist_ok=True)
+        working = final.with_name(f".{photo_id}.working{final.suffix}")
+        try:
+            shutil.copyfile(current, working)
+            metadata.write(working, date, self.people_of(con, photo_id), description, source,
+                           clear_date=bool(old_date and not date))
+            if metadata.sidecar(working).exists():
+                os.replace(metadata.sidecar(working), metadata.sidecar(final))
+            os.replace(working, final)
+        except metadata.MetadataError as error:
+            log.error("Could not write %s: %s", photo["path"], error)
+            raise Refused("The change could not be written into the photo, so nothing was changed.") from error
+        finally:
+            working.unlink(missing_ok=True)
+            metadata.sidecar(working).unlink(missing_ok=True)
+        if final != current:
+            self._old, self._new = current, final
+        return path
+
+    def undo(self, con, change_id: int) -> int:
+        change = con.execute("SELECT * FROM changes WHERE id = ?", (change_id,)).fetchone()
+        if not change:
+            raise Refused("That change was already undone.")
+        latest = con.execute("SELECT max(id) FROM changes WHERE photo_id = ?", (change["photo_id"],)).fetchone()[0]
+        if latest != change_id:
+            raise Refused("This photo was changed again since, so undo that change first.")
+        before = json.loads(change["before"])
+        for suggestion_id, (status, value) in before["suggestions"].items():
+            con.execute("UPDATE suggestions SET status = ?, value = ? WHERE id = ?", (status, value, suggestion_id))
+        self.update(con, change["photo_id"], date=before["date"], source=before["source"],
+                    description=before["description"], people=before["people"])
+        con.execute("DELETE FROM changes WHERE id = ?", (change_id,))
+        return change["photo_id"]

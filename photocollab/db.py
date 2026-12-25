@@ -1,0 +1,87 @@
+"""SQLite storage. Every change happens inside `Database.write()`."""
+import sqlite3
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  role TEXT NOT NULL CHECK (role IN ('owner', 'relative')),
+  password TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, expires_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS photos (
+  id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, original TEXT NOT NULL,
+  path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
+  date TEXT, date_label TEXT NOT NULL DEFAULT '', taken TEXT, year INTEGER,
+  source TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+  added_at REAL NOT NULL, modified_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS photos_taken ON photos (taken);
+CREATE INDEX IF NOT EXISTS photos_year ON photos (year);
+CREATE TABLE IF NOT EXISTS seen_files (
+  original TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime REAL NOT NULL, problem TEXT);
+CREATE TABLE IF NOT EXISTS people (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS photo_people (
+  photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
+  person_id INTEGER NOT NULL REFERENCES people ON DELETE CASCADE, PRIMARY KEY (photo_id, person_id));
+CREATE INDEX IF NOT EXISTS photo_people_person ON photo_people (person_id);
+CREATE TABLE IF NOT EXISTS albums (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS album_photos (
+  album_id INTEGER NOT NULL REFERENCES albums ON DELETE CASCADE,
+  photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE, PRIMARY KEY (album_id, photo_id));
+CREATE INDEX IF NOT EXISTS album_photos_photo ON album_photos (photo_id);
+CREATE TABLE IF NOT EXISTS album_users (
+  album_id INTEGER NOT NULL REFERENCES albums ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, PRIMARY KEY (album_id, user_id));
+CREATE TABLE IF NOT EXISTS suggestions (
+  id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users, kind TEXT NOT NULL CHECK (kind IN ('date', 'person', 'comment')),
+  value TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'declined', 'note')),
+  created_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS suggestions_photo ON suggestions (photo_id, status);
+CREATE TABLE IF NOT EXISTS changes (
+  id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
+  before TEXT NOT NULL, created_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS changes_photo ON changes (photo_id);
+"""
+
+
+class Database:
+    def __init__(self, path: Path):
+        self.path = path
+        self.lock = threading.RLock()
+        with self.read() as con:
+            con.execute("PRAGMA journal_mode = WAL")
+            con.executescript(SCHEMA)
+
+    def _connect(self) -> sqlite3.Connection:
+        con = sqlite3.connect(self.path, timeout=30, isolation_level=None, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA foreign_keys = ON")
+        return con
+
+    @contextmanager
+    def read(self):
+        con = self._connect()
+        try:
+            yield con
+        finally:
+            con.close()
+
+    @contextmanager
+    def write(self):
+        """One writer at a time, so that filenames are chosen and used together."""
+        with self.lock:
+            con = self._connect()
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                yield con
+                con.execute("COMMIT")
+            except BaseException:
+                if con.in_transaction:
+                    con.execute("ROLLBACK")
+                raise
+            finally:
+                con.close()

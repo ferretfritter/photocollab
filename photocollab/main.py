@@ -1,0 +1,535 @@
+"""The web server: sign-in, the photo library, suggestions and review."""
+import json
+import logging
+import threading
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import auth, dates
+from .config import Config
+from .db import Database
+from .library import SIZES, Library, Refused, clean_name, clean_source, clean_text
+
+COOKIE = "photocollab"
+STATIC = Path(__file__).parent / "static"
+SORTS = {"taken": "p.taken IS NULL, p.taken {0}, p.name {0}", "added": "p.added_at {0}, p.id {0}",
+         "modified": "p.modified_at {0}, p.id {0}", "name": "p.name COLLATE NOCASE {0}, p.id {0}"}
+
+
+class Credentials(BaseModel):
+    username: str = Field(max_length=100)
+    password: str = Field(max_length=200)
+
+
+class PasswordChange(BaseModel):
+    current: str = Field(max_length=200)
+    new: str = Field(max_length=200)
+
+
+class UserChange(BaseModel):
+    password: str | None = Field(None, max_length=200)
+    active: bool | None = None
+
+
+class Value(BaseModel):
+    value: dict | str
+
+
+class Decision(BaseModel):
+    approve: bool
+    value: dict | str | None = None
+
+
+class PhotoChange(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
+    date: dict | None = None
+    clear_date: bool = False
+    source: str | None = None
+    description: str | None = None
+    add_person: str | None = None
+    remove_person: str | None = None
+
+
+class AlbumChange(BaseModel):
+    name: str | None = None
+    users: list[int] | None = None
+    add: list[int] = Field([], max_length=500)
+    remove: list[int] = Field([], max_length=500)
+
+
+class Name(BaseModel):
+    name: str
+
+
+class Ids(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
+
+
+def new_password(password: str) -> str:
+    if len(password) < auth.MIN_PASSWORD:
+        raise Refused(f"Use a password of at least {auth.MIN_PASSWORD} characters.")
+    return auth.hash_password(password)
+
+
+def clean_value(kind: str, value):
+    if kind == "date":
+        return dates.clean(value)
+    if not isinstance(value, str):
+        raise Refused("That suggestion is not valid.")
+    if kind == "person":
+        return clean_name(value)
+    text = clean_text(value, 5000, "comment")
+    if not text:
+        raise Refused("Write something first.")
+    return text
+
+
+def create_app(config: Config | None = None) -> FastAPI:
+    config = config or Config()
+    config.data.mkdir(parents=True, exist_ok=True)
+    db = Database(config.database)
+    library = Library(config, db)
+    by_address, by_name = auth.Throttle(10), auth.Throttle(50)
+    stopping = threading.Event()
+
+    def keep_scanning():
+        while not stopping.is_set():
+            library.scan()
+            if config.scan_minutes <= 0 or stopping.wait(config.scan_minutes * 60):
+                return
+
+    @asynccontextmanager
+    async def lifespan(_):
+        logging.basicConfig(level=logging.INFO)
+        threading.Thread(target=keep_scanning, daemon=True).start()
+        yield
+        stopping.set()
+
+    app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.db, app.state.library = db, library
+
+    @app.exception_handler(Refused)
+    @app.exception_handler(dates.BadDate)
+    async def refused(_, error):
+        return JSONResponse({"detail": str(error)}, 400)
+
+    @app.middleware("http")
+    async def protect(request: Request, call_next):
+        # Another site can make a browser send the cookie, but not this header.
+        if request.method not in ("GET", "HEAD") and request.headers.get("x-photocollab") != "1":
+            return JSONResponse({"detail": "This request did not come from PhotoCollab."}, 403)
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'"
+        if request.url.path.startswith("/api/") and "cache-control" not in response.headers:
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    # ---- who is asking ---------------------------------------------------
+
+    def signed_in(request: Request) -> dict:
+        with db.read() as con:
+            user = auth.session_user(con, request.cookies.get(COOKIE))
+        if not user:
+            raise HTTPException(401, "Please sign in.")
+        return dict(user)
+
+    def owner(user: dict = Depends(signed_in)) -> dict:
+        if user["role"] != "owner":
+            raise HTTPException(403, "Only the owner can do that.")
+        return user
+
+    def visible(user: dict, photo: str = "p.id") -> tuple[str, list]:
+        """SQL that limits photos to those the user may see."""
+        if user["role"] == "owner":
+            return "1", []
+        return (f"{photo} IN (SELECT photo_id FROM album_photos JOIN album_users USING (album_id) WHERE user_id = ?)",
+                [user["id"]])
+
+    def find(con, user: dict, photo_id: int):
+        where, args = visible(user)
+        photo = con.execute(f"SELECT p.* FROM photos p WHERE p.id = ? AND {where}", (photo_id, *args)).fetchone()
+        if not photo:
+            raise HTTPException(404, "That photo was not found.")
+        return photo
+
+    def sign_in(request: Request, response: Response, con, user_id: int) -> None:
+        secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").startswith("https")
+        response.set_cookie(COOKIE, auth.start_session(con, user_id), max_age=auth.SESSION_SECONDS, httponly=True,
+                            samesite="lax", secure=secure)
+
+    # ---- signing in ------------------------------------------------------
+
+    @app.get("/api/me")
+    def me(request: Request):
+        with db.read() as con:
+            user = auth.session_user(con, request.cookies.get(COOKIE))
+            setup = not con.execute("SELECT 1 FROM users").fetchone()
+        return {"setup": setup, "user": {k: user[k] for k in ("id", "username", "role")} if user else None}
+
+    @app.post("/api/setup")
+    def setup(body: Credentials, request: Request, response: Response):
+        name, password = clean_name(body.username), new_password(body.password)
+        with db.write() as con:
+            if con.execute("SELECT 1 FROM users").fetchone():
+                raise HTTPException(403, "PhotoCollab is already set up.")
+            user_id = con.execute("INSERT INTO users (username, role, password, created_at) VALUES (?, 'owner', ?, ?)",
+                                  (name, password, time.time())).lastrowid
+            sign_in(request, response, con, user_id)
+
+    @app.post("/api/login")
+    def login(body: Credentials, request: Request, response: Response):
+        name = body.username.strip().lower()
+        address = f"{request.client.host if request.client else ''} {name}"
+        if by_address.blocked(address) or by_name.blocked(name):
+            raise HTTPException(429, "Too many tries. Wait fifteen minutes and try again.")
+        with db.read() as con:
+            user = con.execute("SELECT * FROM users WHERE username = ? AND active", (name,)).fetchone()
+        if not auth.check_password(body.password, user["password"] if user else None):
+            by_address.failed(address)
+            by_name.failed(name)
+            raise HTTPException(401, "That username and password do not match.")
+        by_address.clear(address)
+        with db.write() as con:
+            sign_in(request, response, con, user["id"])
+
+    @app.post("/api/logout")
+    def logout(request: Request, response: Response):
+        with db.write() as con:
+            con.execute("DELETE FROM sessions WHERE token = ?", (auth.token_hash(request.cookies.get(COOKIE, "")),))
+        response.delete_cookie(COOKIE)
+
+    @app.post("/api/password")
+    def change_password(body: PasswordChange, request: Request, response: Response, user=Depends(signed_in)):
+        if not auth.check_password(body.current, user["password"]):
+            raise Refused("The current password is not right.")
+        password = new_password(body.new)
+        with db.write() as con:
+            con.execute("UPDATE users SET password = ? WHERE id = ?", (password, user["id"]))
+            con.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
+            sign_in(request, response, con, user["id"])
+
+    # ---- relatives -------------------------------------------------------
+
+    @app.get("/api/users")
+    def users(_=Depends(owner)):
+        with db.read() as con:
+            return [dict(row) for row in con.execute(
+                "SELECT id, username, active FROM users WHERE role = 'relative' ORDER BY username")]
+
+    @app.post("/api/users")
+    def add_user(body: Credentials, _=Depends(owner)):
+        name, password = clean_name(body.username), new_password(body.password)
+        with db.write() as con:
+            if con.execute("SELECT 1 FROM users WHERE username = ?", (name,)).fetchone():
+                raise Refused("That username is already in use.")
+            return {"id": con.execute("INSERT INTO users (username, role, password, created_at)"
+                                      " VALUES (?, 'relative', ?, ?)", (name, password, time.time())).lastrowid}
+
+    @app.patch("/api/users/{user_id}")
+    def change_user(user_id: int, body: UserChange, _=Depends(owner)):
+        password = new_password(body.password) if body.password is not None else None
+        with db.write() as con:
+            if not con.execute("SELECT 1 FROM users WHERE id = ? AND role = 'relative'", (user_id,)).fetchone():
+                raise HTTPException(404, "That person was not found.")
+            if password:
+                con.execute("UPDATE users SET password = ? WHERE id = ?", (password, user_id))
+            if body.active is not None:
+                con.execute("UPDATE users SET active = ? WHERE id = ?", (body.active, user_id))
+            con.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+
+    # ---- browsing --------------------------------------------------------
+
+    @app.get("/api/library")
+    def overview(user=Depends(signed_in)):
+        """Everything the left pane shows."""
+        where, args = visible(user)
+        is_owner = user["role"] == "owner"
+        with db.read() as con:
+            def count(extra="1"):
+                return con.execute(f"SELECT count(*) FROM photos p WHERE {where} AND {extra}", args).fetchone()[0]
+
+            albums = [dict(row) for row in con.execute(
+                "SELECT a.id, a.name, (SELECT count(*) FROM album_photos WHERE album_id = a.id) AS count FROM albums a"
+                + ("" if is_owner else " JOIN album_users ON album_id = a.id AND user_id = ?") + " ORDER BY a.name", args)]
+            if is_owner:
+                for album in albums:
+                    album["users"] = [row[0] for row in con.execute(
+                        "SELECT user_id FROM album_users WHERE album_id = ?", (album["id"],))]
+            people = [dict(row) for row in con.execute(
+                "SELECT people.id, people.name, count(*) AS count FROM people JOIN photo_people ON person_id = people.id"
+                f" JOIN photos p ON p.id = photo_id WHERE {where} GROUP BY people.id ORDER BY people.name COLLATE NOCASE", args)]
+            years = [dict(row) for row in con.execute(
+                f"SELECT p.year, count(*) AS count FROM photos p WHERE {where} AND p.year IS NOT NULL"
+                " GROUP BY p.year ORDER BY p.year", args)]
+            result = {"albums": albums, "people": people, "years": years, "all": count(),
+                      "undated": count("p.date IS NULL"), "review": count(PENDING)}
+            if is_owner:
+                result["loose"] = count("p.id NOT IN (SELECT photo_id FROM album_photos)")
+                result["scan"] = library.status
+        return result
+
+    PENDING = "p.id IN (SELECT photo_id FROM suggestions WHERE status = 'pending')"
+
+    @app.get("/api/photos")
+    def photos(view: str = "all", value: str = "", q: str = "", sort: str = "taken", down: bool = False,
+               offset: int = 0, limit: int = 200, user=Depends(signed_in)):
+        where, args = visible(user)
+        number = int(value) if value.isdecimal() and len(value) < 10 else 0
+        if q.strip():
+            like = "%" + q.strip()[:100].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            columns = ["p.name", "p.description", "p.date_label"] + (["p.original"] if user["role"] == "owner" else [])
+            tests = [f"{column} LIKE ? ESCAPE '\\'" for column in columns]
+            tests.append("p.id IN (SELECT photo_id FROM photo_people JOIN people ON person_id = people.id"
+                         " WHERE name LIKE ? ESCAPE '\\')")
+            tests.append("p.id IN (SELECT photo_id FROM suggestions WHERE kind = 'comment' AND value LIKE ? ESCAPE '\\')")
+            where, args = f"{where} AND ({' OR '.join(tests)})", args + [like] * len(tests)
+        else:
+            extra = {"all": "1", "review": PENDING, "undated": "p.date IS NULL",
+                     "loose": "p.id NOT IN (SELECT photo_id FROM album_photos)",
+                     "album": "p.id IN (SELECT photo_id FROM album_photos WHERE album_id = ?)", "year": "p.year = ?",
+                     "person": "p.id IN (SELECT photo_id FROM photo_people WHERE person_id = ?)"}.get(view)
+            if not extra:
+                raise HTTPException(404, "That view was not found.")
+            where, args = f"{where} AND {extra}", args + ([number] if "?" in extra else [])
+        order = SORTS.get(sort, SORTS["taken"]).format("DESC" if down else "ASC")
+        with db.read() as con:
+            total = con.execute(f"SELECT count(*) FROM photos p WHERE {where}", args).fetchone()[0]
+            rows = con.execute(
+                "SELECT p.id, p.name, p.width, p.height, p.date_label, p.year, (SELECT count(*) FROM suggestions s"
+                f" WHERE s.photo_id = p.id AND s.status = 'pending') AS pending FROM photos p WHERE {where}"
+                f" ORDER BY {order} LIMIT ? OFFSET ?", [*args, max(1, min(limit, 500)), max(0, offset)])
+            return {"total": total, "photos": [dict(row) for row in rows]}
+
+    @app.get("/api/photos/{photo_id}")
+    def photo(photo_id: int, user=Depends(signed_in)):
+        is_owner = user["role"] == "owner"
+        with db.read() as con:
+            row = find(con, user, photo_id)
+            result = {key: row[key] for key in ("id", "name", "width", "height", "date_label", "source", "description",
+                                                "added_at", "modified_at")}
+            result["date"] = json.loads(row["date"]) if row["date"] else None
+            result["people"] = library.people_of(con, photo_id)
+            result["folder"] = row["path"].rsplit("/", 1)[0]
+            result["suggestions"] = []
+            for s in con.execute("SELECT s.*, username, role FROM suggestions s JOIN users ON users.id = user_id"
+                                 " WHERE photo_id = ? ORDER BY s.id", (photo_id,)):
+                value = json.loads(s["value"])
+                item = {"id": s["id"], "by": s["username"], "mine": s["user_id"] == user["id"], "kind": s["kind"],
+                        "value": value, "status": s["status"], "at": s["created_at"],
+                        "label": dates.label(value) if s["kind"] == "date" else value}
+                if is_owner and s["kind"] == "date" and s["status"] == "pending":
+                    item["path"] = library.choose_path(con, value, row["source"], row["original"], photo_id)
+                result["suggestions"].append(item)
+            if is_owner:
+                result["original"] = row["original"]
+                result["albums"] = [r[0] for r in con.execute(
+                    "SELECT album_id FROM album_photos WHERE photo_id = ?", (photo_id,))]
+        return result
+
+    @app.post("/api/photos/{photo_id}/path")
+    def would_be(photo_id: int, body: Value, user=Depends(owner)):
+        """Where a photo would be filed with this date."""
+        with db.read() as con:
+            row = find(con, user, photo_id)
+            return {"path": library.choose_path(con, dates.clean(body.value), row["source"], row["original"], photo_id)}
+
+    @app.get("/api/photos/{photo_id}/image")
+    def image(photo_id: int, size: str = "thumb", user=Depends(signed_in)):
+        if size not in SIZES:
+            raise HTTPException(404)
+        with db.read() as con:
+            row = find(con, user, photo_id)
+        return FileResponse(library.picture(photo_id, row["path"], size), media_type="image/webp",
+                            headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.get("/api/photos/{photo_id}/file")
+    def download(photo_id: int, user=Depends(owner)):
+        with db.read() as con:
+            row = find(con, user, photo_id)
+        return FileResponse(config.library / row["path"], filename=row["name"])
+
+    # ---- suggestions -----------------------------------------------------
+
+    @app.post("/api/photos/{photo_id}/suggestions/{kind}")
+    def suggest(photo_id: int, kind: str, body: Value, user=Depends(signed_in)):
+        is_owner = user["role"] == "owner"
+        if kind not in ("date", "person", "comment") or (is_owner and kind != "comment"):
+            raise HTTPException(404)
+        value = clean_value(kind, body.value)
+        with db.write() as con:
+            find(con, user, photo_id)
+            if kind == "date":  # a new date replaces this person's earlier one
+                con.execute("DELETE FROM suggestions WHERE photo_id = ? AND user_id = ? AND kind = 'date'"
+                            " AND status = 'pending'", (photo_id, user["id"]))
+            if kind == "person":
+                if value.lower() in (name.lower() for name in library.people_of(con, photo_id)):
+                    raise Refused(f"{value} is already tagged in this photo.")
+                if con.execute("SELECT 1 FROM suggestions WHERE photo_id = ? AND kind = 'person' AND status = 'pending'"
+                               " AND value = ? COLLATE NOCASE", (photo_id, json.dumps(value, ensure_ascii=False))).fetchone():
+                    raise Refused(f"{value} was already suggested.")
+            con.execute("INSERT INTO suggestions (photo_id, user_id, kind, value, status, created_at)"
+                        " VALUES (?, ?, ?, ?, ?, ?)", (photo_id, user["id"], kind, json.dumps(value, ensure_ascii=False),
+                                                       "note" if is_owner else "pending", time.time()))
+
+    @app.delete("/api/suggestions/{suggestion_id}")
+    def withdraw(suggestion_id: int, user=Depends(signed_in)):
+        with db.write() as con:
+            done = con.execute("DELETE FROM suggestions WHERE id = ? AND user_id = ? AND status IN ('pending', 'note')",
+                               (suggestion_id, user["id"]))
+            if not done.rowcount:
+                raise HTTPException(404, "That suggestion can no longer be withdrawn.")
+
+    def approve(con, photo_id: int, chosen: list) -> dict:
+        """Accept (suggestion, value) pairs for one photo and write them into its file."""
+        row = con.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
+        change, new = library.snapshot(con, photo_id), {}
+        people, description = library.people_of(con, photo_id), row["description"]
+        for suggestion, value in chosen:
+            if suggestion["kind"] == "date":
+                new["date"] = value
+                con.execute("UPDATE suggestions SET status = 'declined' WHERE photo_id = ? AND kind = 'date'"
+                            " AND status = 'pending'", (photo_id,))
+            elif suggestion["kind"] == "person":
+                people.append(value)
+                new["people"] = people
+            else:
+                description = f"{description}\n{value}".strip()
+                new["description"] = description
+            kept = suggestion["value"] if suggestion["kind"] == "comment" else json.dumps(value, ensure_ascii=False)
+            con.execute("UPDATE suggestions SET status = 'approved', value = ? WHERE id = ?", (kept, suggestion["id"]))
+        return {"change": change, "path": library.update(con, photo_id, **new)}
+
+    @app.post("/api/suggestions/{suggestion_id}/decide")
+    def decide(suggestion_id: int, body: Decision, _=Depends(owner)):
+        with library.change() as con:
+            row = con.execute("SELECT * FROM suggestions WHERE id = ? AND status = 'pending'", (suggestion_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, "That suggestion was already handled or withdrawn.")
+            if body.approve:
+                value = json.loads(row["value"]) if body.value is None else body.value
+                return approve(con, row["photo_id"], [(row, clean_value(row["kind"], value))])
+            change = library.snapshot(con, row["photo_id"])
+            con.execute("UPDATE suggestions SET status = 'declined' WHERE id = ?", (suggestion_id,))
+            return {"change": change}
+
+    @app.post("/api/photos/{photo_id}/approve")
+    def approve_all(photo_id: int, body: Ids, user=Depends(owner)):
+        """Approve the listed suggestions, so none that arrived meanwhile slips through unseen."""
+        with library.change() as con:
+            find(con, user, photo_id)
+            rows = con.execute("SELECT * FROM suggestions WHERE photo_id = ? AND status = 'pending' ORDER BY id",
+                               (photo_id,)).fetchall()
+            rows = [row for row in rows if row["id"] in body.ids]
+            if len(rows) != len(set(body.ids)):
+                raise Refused("The suggestions changed. Look at them again.")
+            if sum(row["kind"] == "date" for row in rows) > 1:
+                raise Refused("Choose one of the dates first.")
+            return approve(con, photo_id, [(row, json.loads(row["value"])) for row in rows])
+
+    # ---- the owner's own changes -----------------------------------------
+
+    @app.post("/api/photos/change")
+    def change_photos(body: PhotoChange, user=Depends(owner)):
+        new = {}
+        if body.clear_date or body.date is not None:
+            new["date"] = None if body.clear_date else dates.clean(body.date)
+        if body.source is not None:
+            new["source"] = clean_source(body.source)
+        if body.description is not None:
+            new["description"] = clean_text(body.description, 5000, "description")
+        added = clean_name(body.add_person) if body.add_person is not None else None
+        changes, path = [], None
+        for photo_id in dict.fromkeys(body.ids):
+            with library.change() as con:  # one photo at a time, as each may move its file
+                find(con, user, photo_id)
+                people = library.people_of(con, photo_id)
+                each = dict(new)
+                if added or body.remove_person:
+                    gone = (body.remove_person or "").lower()
+                    each["people"] = [n for n in people if n.lower() != gone] + ([added] if added else [])
+                changes.append(library.snapshot(con, photo_id))
+                if new.get("date"):
+                    con.execute("UPDATE suggestions SET status = 'declined' WHERE photo_id = ? AND kind = 'date'"
+                                " AND status = 'pending'", (photo_id,))
+                path = library.update(con, photo_id, **each)
+        return {"changes": changes, "path": path}
+
+    @app.post("/api/undo")
+    def undo(body: Ids, _=Depends(owner)):
+        for change_id in reversed(body.ids):
+            with library.change() as con:
+                library.undo(con, change_id)
+
+    @app.patch("/api/people/{person_id}")
+    def rename_person(person_id: int, body: Name, _=Depends(owner)):
+        """Rename a person everywhere. Using another person's name joins the two."""
+        name = clean_name(body.name)
+        with db.read() as con:
+            person = con.execute("SELECT name FROM people WHERE id = ?", (person_id,)).fetchone()
+            ids = [row[0] for row in con.execute("SELECT photo_id FROM photo_people WHERE person_id = ?", (person_id,))]
+        if not person:
+            raise HTTPException(404, "That person was not found.")
+        same = name.lower() == person["name"].lower()
+        if same:
+            with db.write() as con:
+                con.execute("UPDATE people SET name = ? WHERE id = ?", (name, person_id))
+        for photo_id in ids:
+            with library.change() as con:
+                people = library.people_of(con, photo_id)
+                library.update(con, photo_id, people=[name if n.lower() == person["name"].lower() else n for n in people])
+        with db.read() as con:
+            return {"id": con.execute("SELECT id FROM people WHERE name = ?", (name,)).fetchone()["id"]}
+
+    # ---- albums ----------------------------------------------------------
+
+    @app.post("/api/albums")
+    def add_album(body: Name, _=Depends(owner)):
+        name = clean_name(body.name)
+        with db.write() as con:
+            if con.execute("SELECT 1 FROM albums WHERE name = ?", (name,)).fetchone():
+                raise Refused("There is already an album with that name.")
+            return {"id": con.execute("INSERT INTO albums (name, created_at) VALUES (?, ?)", (name, time.time())).lastrowid}
+
+    @app.patch("/api/albums/{album_id}")
+    def change_album(album_id: int, body: AlbumChange, _=Depends(owner)):
+        with db.write() as con:
+            if not con.execute("SELECT 1 FROM albums WHERE id = ?", (album_id,)).fetchone():
+                raise HTTPException(404, "That album was not found.")
+            if body.name is not None:
+                name = clean_name(body.name)
+                if con.execute("SELECT 1 FROM albums WHERE name = ? AND id != ?", (name, album_id)).fetchone():
+                    raise Refused("There is already an album with that name.")
+                con.execute("UPDATE albums SET name = ? WHERE id = ?", (name, album_id))
+            if body.users is not None:
+                con.execute("DELETE FROM album_users WHERE album_id = ?", (album_id,))
+                con.executemany("INSERT INTO album_users SELECT ?, id FROM users WHERE id = ? AND role = 'relative'",
+                                [(album_id, user_id) for user_id in set(body.users)])
+            con.executemany("INSERT OR IGNORE INTO album_photos SELECT ?, id FROM photos WHERE id = ?",
+                            [(album_id, photo_id) for photo_id in body.add])
+            con.executemany("DELETE FROM album_photos WHERE album_id = ? AND photo_id = ?",
+                            [(album_id, photo_id) for photo_id in body.remove])
+
+    @app.delete("/api/albums/{album_id}")
+    def delete_album(album_id: int, _=Depends(owner)):
+        with db.write() as con:
+            con.execute("DELETE FROM albums WHERE id = ?", (album_id,))
+
+    @app.post("/api/scan")
+    def scan(_=Depends(owner)):
+        threading.Thread(target=library.scan, daemon=True).start()
+
+    @app.get("/healthz")
+    def health():
+        return {"ok": True}
+
+    app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
+    return app

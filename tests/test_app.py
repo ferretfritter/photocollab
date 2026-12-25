@@ -1,0 +1,246 @@
+import json
+import os
+import subprocess
+import time
+from datetime import datetime
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from photocollab import dates, metadata
+from photocollab.config import Config
+from photocollab.main import create_app
+
+HEADERS = {"X-PhotoCollab": "1"}
+SUMMER = {"k": "season", "y": 1978, "s": 7}
+
+
+def make_photo(path, shade, tags=(), size=(60, 40)):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", size, (shade, 90, 40)).save(path)
+    if tags:
+        subprocess.run(["exiftool", "-q", "-overwrite_original", *tags, path], check=True)
+    os.utime(path, (time.time() - 60,) * 2)
+
+
+def tags(path):
+    return json.loads(subprocess.run(["exiftool", "-json", "-G1", path], capture_output=True, text=True, check=True).stdout)[0]
+
+
+@pytest.fixture
+def site(tmp_path):
+    source = tmp_path / "photos"
+    make_photo(source / "box2/scan_0147.jpg", 1, ["-EXIF:DateTimeOriginal=2011:05:06 10:00:00", "-XMP-dc:Subject=holiday"])
+    make_photo(source / "box2/scan_0148.jpg", 2)
+    make_photo(source / "1981/12/19811225_091500_sc.jpg", 3)
+    make_photo(source / "1966/06/wedding.png", 4)
+    make_photo(source / "copy/again.jpg", 5)
+    (source / "copy/twin.jpg").write_bytes((source / "copy/again.jpg").read_bytes())
+    os.utime(source / "copy/twin.jpg", (time.time() - 60,) * 2)
+    (source / "broken.jpg").write_bytes(b"not a photo")
+    os.utime(source / "broken.jpg", (time.time() - 60,) * 2)
+    app = create_app(Config(source=source, data=tmp_path / "data", scan_minutes=0))
+    app.state.library.scan()
+
+    def client(name, password="long enough"):
+        c = TestClient(app, headers=HEADERS)
+        if name:
+            assert c.post("/api/login", json={"username": name, "password": password}).status_code == 200
+        return c
+
+    owner = client(None)
+    assert owner.post("/api/setup", json={"username": "Owner", "password": "long enough"}).status_code == 200
+    ids = {p["name"]: p["id"] for p in owner.get("/api/photos").json()["photos"]}
+    album = owner.post("/api/albums", json={"name": "Lake"}).json()["id"]
+    users = {n: owner.post("/api/users", json={"username": n, "password": "long enough"}).json()["id"] for n in ("Carol", "Ray")}
+    owner.patch(f"/api/albums/{album}", json={"add": [ids["scan_0147.jpg"], ids["scan_0148.jpg"]], "users": list(users.values())})
+    return SimpleNamespace(app=app, source=source, data=tmp_path / "data", library=tmp_path / "data/library", owner=owner,
+                           carol=client("carol"), ray=client("Ray"), client=client, ids=ids, album=album, users=users,
+                           first=ids["scan_0147.jpg"], second=ids["scan_0148.jpg"])
+
+
+def detail(client, photo_id):
+    return client.get(f"/api/photos/{photo_id}").json()
+
+
+def suggest(client, photo_id, kind, value):
+    return client.post(f"/api/photos/{photo_id}/suggestions/{kind}", json={"value": value})
+
+
+def decide(client, suggestion, approve=True, value=None):
+    return client.post(f"/api/suggestions/{suggestion['id']}/decide", json={"approve": approve, "value": value})
+
+
+def test_import_files_by_date_and_leaves_originals_alone(site):
+    paths = {str(p.relative_to(site.library)) for p in site.library.rglob("*") if p.is_file()}
+    assert "1981/12/19811225_091500_sc.jpg" in paths
+    assert "1966/06/19660601_000000_sc.png" in paths  # from its folder
+    assert "Undated/scan_0147.jpg" in paths  # its only date is the day it was scanned
+    assert len(paths) == 5  # the twin and the broken file are left out
+    assert site.app.state.library.status["problems"] == 1
+    before = {p: (p.read_bytes(), p.stat().st_mtime) for p in site.source.rglob("*") if p.is_file()}
+    site.app.state.library.scan()
+    assert site.app.state.library.status["total"] == 0
+    site.owner.post("/api/photos/change", json={"ids": list(site.ids.values()), "description": "x", "date": SUMMER})
+    assert before == {p: (p.read_bytes(), p.stat().st_mtime) for p in site.source.rglob("*") if p.is_file()}
+
+
+def test_suggest_approve_and_undo(site):
+    assert suggest(site.carol, site.first, "date", SUMMER).status_code == 200
+    suggest(site.ray, site.first, "date", {"k": "month", "y": 1979, "m": 7})
+    suggest(site.carol, site.first, "comment", "The dock.\n-Artist=<b>&")
+    suggest(site.ray, site.first, "person", "Uncle Frank")
+    seen = detail(site.ray, site.first)
+    assert [s["label"] for s in seen["suggestions"]][:2] == ["Summer 1978", "July 1979"]
+    assert "original" not in seen and "path" not in seen["suggestions"][0]
+    assert site.owner.get("/api/library").json()["review"] == 1
+
+    review = detail(site.owner, site.first)["suggestions"]
+    assert review[0]["path"] == "1978/07/19780701_000000_sc.jpg"
+    everything = {"ids": [s["id"] for s in review]}
+    assert site.owner.post(f"/api/photos/{site.first}/approve", json=everything).status_code == 400  # two dates
+    done = decide(site.owner, review[0]).json()
+    assert done["path"] == "1978/07/19780701_000000_sc.jpg"
+    review = [s for s in detail(site.owner, site.first)["suggestions"] if s["status"] == "pending"]
+    assert [s["kind"] for s in review] == ["comment", "person"]  # the other date was set aside
+    change = site.owner.post(f"/api/photos/{site.first}/approve", json={"ids": [s["id"] for s in review]}).json()["change"]
+
+    written = tags(site.library / done["path"])
+    assert written["ExifIFD:DateTimeOriginal"] == "1978:07:01 00:00:00"
+    assert str(written["XMP-photoshop:DateCreated"]) == "1978"
+    assert written["XMP-dc:Subject"] == ["holiday", "Approximate date: Summer 1978"]
+    assert written["XMP-iptcExt:PersonInImage"] == "Uncle Frank"
+    assert "<b>&" in written["XMP-dc:Description"] and "IFD0:Artist" not in written
+    assert written["XMP-photoshop:Source"] == "sc"
+    assert not (site.library / "Undated/scan_0147.jpg").exists()
+
+    assert site.owner.post("/api/undo", json={"ids": [done["change"]]}).status_code == 400  # not the latest
+    assert site.owner.post("/api/undo", json={"ids": [done["change"], change]}).status_code == 200
+    back = detail(site.owner, site.first)
+    assert back["folder"] == "Undated" and not back["people"] and not back["description"]
+    assert [s["status"] for s in back["suggestions"]] == ["pending"] * 4
+    written = tags(site.library / "Undated/scan_0147.jpg")
+    assert written["XMP-dc:Subject"] == "holiday" and "XMP-iptcExt:PersonInImage" not in written
+
+
+def test_edit_and_disapprove(site):
+    suggest(site.carol, site.first, "date", SUMMER)
+    suggest(site.carol, site.first, "comment", "Not sure")
+    date, comment = detail(site.owner, site.first)["suggestions"]
+    assert decide(site.owner, date, value={"k": "day", "y": 1978, "m": 2, "d": 30}).status_code == 400
+    assert decide(site.owner, date, value={"k": "month", "y": 1978, "m": 8}).json()["path"].startswith("1978/08/")
+    before = (site.library / "1978/08/19780801_000000_sc.jpg").read_bytes()
+    assert decide(site.owner, comment, approve=False).status_code == 200
+    assert decide(site.owner, comment).status_code == 404
+    assert (site.library / "1978/08/19780801_000000_sc.jpg").read_bytes() == before
+    assert detail(site.carol, site.first)["suggestions"][1]["status"] == "declined"
+
+
+def test_same_date_takes_the_next_second(site):
+    site.owner.post("/api/photos/change", json={"ids": [site.first, site.second], "date": SUMMER})
+    names = {detail(site.owner, i)["name"] for i in (site.first, site.second)}
+    assert names == {"19780701_000000_sc.jpg", "19780701_000001_sc.jpg"}
+    site.owner.post("/api/photos/change", json={"ids": [site.second], "source": "HP Scan"})
+    assert detail(site.owner, site.second)["name"] == "19780701_000000_hpscan.jpg"
+
+
+def test_relatives_see_only_shared_albums(site):
+    hidden = site.ids["19811225_091500_sc.jpg"]
+    assert site.carol.get("/api/photos").json()["total"] == 2
+    assert site.carol.get("/api/photos", params={"q": "19811225"}).json()["total"] == 0
+    for path in (f"/api/photos/{hidden}", f"/api/photos/{hidden}/image", f"/api/photos/{hidden}/image?size=large"):
+        assert site.carol.get(path).status_code == 404
+        assert site.client(None).get(path).status_code == 401
+    assert suggest(site.carol, hidden, "comment", "hello").status_code == 404
+    assert site.carol.get(f"/api/photos/{site.first}/image").status_code == 200
+    assert site.carol.get(f"/api/photos/{site.first}/file").status_code == 403
+    library = site.carol.get("/api/library").json()
+    assert library["all"] == 2 and "scan" not in library and "users" not in library["albums"][0]
+    site.owner.patch(f"/api/albums/{site.album}", json={"users": [site.users["Ray"]]})
+    assert site.carol.get("/api/photos").json()["total"] == 0
+    assert site.ray.get("/api/photos").json()["total"] == 2
+
+
+def test_relatives_cannot_do_the_owners_work(site):
+    suggest(site.carol, site.first, "date", SUMMER)
+    mine = detail(site.carol, site.first)["suggestions"][0]
+    calls = [("post", f"/api/suggestions/{mine['id']}/decide", {"approve": True}),
+             ("post", f"/api/photos/{site.first}/approve", {"ids": [mine["id"]]}),
+             ("post", "/api/photos/change", {"ids": [site.first], "description": "x"}), ("post", "/api/undo", {"ids": [1]}),
+             ("post", "/api/users", {"username": "x", "password": "long enough"}), ("post", "/api/albums", {"name": "x"}),
+             ("patch", f"/api/albums/{site.album}", {"users": []}), ("patch", "/api/people/1", {"name": "x"}),
+             ("post", "/api/scan", {}), ("post", f"/api/photos/{site.first}/path", {"value": SUMMER})]
+    for method, path, body in calls:
+        assert getattr(site.carol, method)(path, json=body).status_code == 403, path
+    assert site.carol.get("/api/users").status_code == 403
+    assert site.carol.delete(f"/api/albums/{site.album}").status_code == 403
+    assert site.ray.delete(f"/api/suggestions/{mine['id']}").status_code == 404
+    assert site.carol.delete(f"/api/suggestions/{mine['id']}").status_code == 200
+
+
+def test_signing_in(site):
+    assert site.client(None).post("/api/setup", json={"username": "Eve", "password": "long enough"}).status_code == 403
+    assert TestClient(site.app).post("/api/scan").status_code == 403  # no header
+    site.owner.patch(f"/api/users/{site.users['Carol']}", json={"active": False})
+    assert site.carol.get("/api/photos").status_code == 401
+    guest = site.client(None)
+    for _ in range(10):
+        assert guest.post("/api/login", json={"username": "ray", "password": "wrong guess"}).status_code == 401
+    assert guest.post("/api/login", json={"username": "ray", "password": "long enough"}).status_code == 429
+    assert site.ray.post("/api/password", json={"current": "nope", "new": "another one"}).status_code == 400
+    assert site.ray.post("/api/password", json={"current": "long enough", "new": "another one"}).status_code == 200
+    assert site.ray.get("/api/photos").status_code == 200
+
+
+def test_sorting_and_people(site):
+    names = lambda **q: [p["name"] for p in site.owner.get("/api/photos", params=q).json()["photos"]]
+    assert names()[:2] == ["19660601_000000_sc.png", "19811225_091500_sc.jpg"]
+    assert names(down=True)[:2] == ["19811225_091500_sc.jpg", "19660601_000000_sc.png"]  # undated stay last
+    assert names(sort="name") == sorted(names())
+    site.owner.post("/api/photos/change", json={"ids": [site.first, site.second], "add_person": "Jun"})
+    site.owner.post("/api/photos/change", json={"ids": [site.second], "add_person": "June"})
+    people = {p["name"]: p["id"] for p in site.owner.get("/api/library").json()["people"]}
+    joined = site.owner.patch(f"/api/people/{people['Jun']}", json={"name": "June"}).json()["id"]
+    assert site.owner.get("/api/library").json()["people"] == [{"id": joined, "name": "June", "count": 2}]
+    assert tags(site.library / "Undated/scan_0147.jpg")["XMP-iptcExt:PersonInImage"] == "June"
+    assert names(q="june", sort="name") == ["19660601_000000_sc.png", "scan_0147.jpg", "scan_0148.jpg"]  # a month too
+
+
+def test_failed_write_changes_nothing(site, monkeypatch):
+    def fail(*_, **__):
+        raise metadata.MetadataError("disk full")
+    monkeypatch.setattr(metadata, "write", fail)
+    assert site.owner.post("/api/photos/change", json={"ids": [site.first], "date": SUMMER}).status_code == 400
+    assert detail(site.owner, site.first)["folder"] == "Undated"
+    assert (site.library / "Undated/scan_0147.jpg").exists()
+    assert not [p for p in site.library.rglob("*") if p.is_file() and p.name.startswith(".")]
+
+
+@pytest.mark.parametrize("ext", ["jpg", "png", "tif", "webp", "gif", "bmp", "heic"])
+def test_formats(tmp_path, ext):
+    make_photo(tmp_path / f"photos/a.{ext}", 9, size=(64, 48))
+    app = create_app(Config(source=tmp_path / "photos", data=tmp_path / "data", scan_minutes=0))
+    app.state.library.scan()
+    c = TestClient(app, headers=HEADERS)
+    c.post("/api/setup", json={"username": "k", "password": "long enough"})
+    photo = c.get("/api/photos").json()["photos"][0]
+    assert c.get(f"/api/photos/{photo['id']}/image?size=large").headers["content-type"] == "image/webp"
+    done = c.post("/api/photos/change", json={"ids": [photo["id"]], "date": SUMMER, "description": "Café"})
+    assert done.status_code == 200, done.text
+    file = tmp_path / "data/library" / done.json()["path"]
+    written = tags(metadata.sidecar(file) if ext == "bmp" else file)
+    assert written["XMP-dc:Description"] == "Café"
+    assert "1978:07:01 00:00:00" in (written.get("ExifIFD:DateTimeOriginal"), written.get("XMP-exif:DateTimeOriginal"))
+    Image.open(file).load()
+
+
+def test_dates():
+    assert dates.from_path("a/19780230_000000_sc.jpg") == (None, None)
+    assert dates.from_path("a/19780203_101112_hp.jpg") == ({"k": "day", "y": 1978, "m": 2, "d": 3, "t": "10:11:12"}, "hp")
+    assert dates.label(dates.clean({"k": "about", "y": "1977"})) == "About 1977"
+    assert dates.moment(SUMMER) == datetime(1978, 7, 1)
+    for bad in ({"k": "year", "y": 78}, {"k": "season", "y": 1978, "s": 5}, {"k": "day", "y": 1978, "m": 2, "d": 29}, None):
+        with pytest.raises(dates.BadDate):
+            dates.clean(bad)
