@@ -203,7 +203,7 @@ def test_sorting_and_people(site):
     site.owner.post("/api/photos/change", json={"ids": [site.second], "add_person": "June"})
     people = {p["name"]: p["id"] for p in site.owner.get("/api/library").json()["people"]}
     joined = site.owner.patch(f"/api/people/{people['Jun']}", json={"name": "June"}).json()["id"]
-    assert site.owner.get("/api/library").json()["people"] == [{"id": joined, "name": "June", "count": 2}]
+    assert site.owner.get("/api/library").json()["people"] == [{"id": joined, "name": "June", "count": 2, "face": None}]
     assert tags(site.library / "Undated/scan_0147.jpg")["XMP-iptcExt:PersonInImage"] == "June"
     assert names(q="june", sort="name") == ["19660601_000000_sc.png", "scan_0147.jpg", "scan_0148.jpg"]  # a month too
 
