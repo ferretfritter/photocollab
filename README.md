@@ -34,6 +34,20 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
 - **Changes to review** holds every photo with a suggestion. Each change can be undone
   from the message that follows it.
 
+## Faces
+
+PhotoCollab looks for faces in every photo by itself, on the server's processor, a fraction of a
+second per photo. Nothing is sent anywhere, and no graphics card is needed.
+
+- **Faces to name** lists people without a name, those in the most photos first. Naming a face names
+  that person in every photo where they are recognized, and in new photos later. Undo takes it all back.
+- If it is less sure, it asks, for example **Mary?**, and nothing is written until you agree.
+- If it is wrong, remove the person from that photo with **✕**. That face is not given the name again.
+- The same person as a child and as an adult is often listed twice. Give both the same name.
+- A relative can suggest a name for a face in the albums they see. Approving it names every photo.
+
+Set `FIND_FACES` to `false` to turn this off.
+
 ## Files
 
 Copies are in `library/` inside the data folder, as `yyyy/mm/yyyymmdd_hhmmss_source.ext`.
@@ -91,11 +105,19 @@ Setting a place replaces everything the file said about its place. Until then, t
 Everything is in the data folder. `library/` and `photocollab.db` matter; `cache/` is
 rebuilt when needed. Stop the app before copying the database.
 
+## Credits
+
+Faces are found with [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
+(MIT) and compared with [SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface)
+(Apache 2.0), both from the OpenCV Zoo. The portraits in `tests/faces` are public domain, from NASA and
+the White House.
+
 ## Development
 
 Needs [uv](https://docs.astral.sh/uv/) and ExifTool.
 
 ```sh
+uv run python photocollab/models.py models   # once, about 40 MB
 uv run pytest -n 4
 SOURCE_DIR=./photos DATA_DIR=./data uv run uvicorn photocollab.main:create_app --factory --reload
 ```

@@ -1,0 +1,252 @@
+import json
+import sqlite3
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from photocollab.config import Config
+from photocollab.faces import Engine, Face
+from photocollab.main import create_app
+from tests.test_app import HEADERS, decide, detail, make_photo, suggest, tags
+
+MODELS = Path(__file__).parent.parent / "models"
+SAMPLES = Path(__file__).parent / "faces"  # official NASA and White House portraits, both in the public domain
+MARY, JUN = np.eye(8)[0], np.eye(8)[1]
+
+
+def like(look, other, alike):
+    return alike * look + (1 - alike**2) ** .5 * other
+
+
+class PretendEngine:
+    """Finds the faces that a test put in a photo, which it tells apart by their color."""
+
+    def __init__(self, looks):
+        self.looks = looks
+
+    def find(self, path):
+        with Image.open(path) as image:
+            shade = round(image.convert("RGB").getpixel((5, 5))[0] / 20)
+        return [Face(.1 + .3 * i, .2, .2, .3, 100 + shade, np.asarray(look, np.float32))
+                for i, look in enumerate(self.looks.get(shade, []))]
+
+
+@pytest.fixture
+def site(tmp_path):
+    looks = {1: [MARY], 2: [like(MARY, np.eye(8)[2], .9), JUN], 3: [like(MARY, np.eye(8)[3], .9)], 5: [np.eye(8)[4]]}
+    for shade in range(1, 7):
+        make_photo(tmp_path / f"photos/{shade}.jpg", shade * 20)
+    app = create_app(Config(source=tmp_path / "photos", data=tmp_path / "data", scan_minutes=0))
+    app.state.library.scan()
+    finder = app.state.finder
+    finder.engine = PretendEngine(looks)
+    owner, carol = TestClient(app, headers=HEADERS), TestClient(app, headers=HEADERS)
+    owner.post("/api/setup", json={"username": "Owner", "password": "long enough"})
+    ids = {int(p["name"].split(".")[0]): p["id"] for p in owner.get("/api/photos").json()["photos"]}
+    album = owner.post("/api/albums", json={"name": "Lake"}).json()["id"]
+    user = owner.post("/api/users", json={"username": "Carol", "password": "long enough"}).json()["id"]
+    owner.patch(f"/api/albums/{album}", json={"add": [ids[1], ids[2]], "users": [user]})
+    carol.post("/api/login", json={"username": "Carol", "password": "long enough"})
+    return SimpleNamespace(app=app, looks=looks, finder=finder, owner=owner, carol=carol, ids=ids, source=tmp_path / "photos",
+                           library=tmp_path / "data/library")
+
+
+def faces(client, photo_id):
+    return detail(client, photo_id)["faces"]
+
+
+def name(site, face, who):
+    return site.owner.post(f"/api/faces/{face['id']}/name", json={"name": who})
+
+
+def test_naming_a_face_names_it_everywhere_and_can_be_undone(site):
+    site.owner.post("/api/photos/change", json={"ids": [site.ids[2]], "add_person": "Mary"})  # tagged before faces existed
+    site.finder.look()
+    assert detail(site.owner, site.ids[2])["people"] == ["Mary"]
+    listed = site.owner.get("/api/faces").json()
+    assert [f["photos"] for f in listed["faces"]] == [3, 1, 1] and listed["total"] == 3
+    face = faces(site.owner, site.ids[1])[0]
+    assert face["photos"] == 3 and not face["name"]
+    assert site.owner.get("/api/photos", params={"view": "face", "value": face["id"]}).json()["total"] == 3
+    assert site.owner.get(f"/api/faces/{face['id']}/image").headers["content-type"] == "image/webp"
+
+    done = name(site, face, "mary").json()
+    assert len(done["changes"]) == 3 and done["left"] == 0
+    for shade in (1, 2, 3):
+        assert detail(site.owner, site.ids[shade])["people"] == ["Mary"]
+        assert tags(site.library / f"Undated/{shade}.jpg")["XMP-iptcExt:PersonInImage"] == "Mary"
+    person = site.owner.get("/api/library").json()["people"][0]
+    assert person["count"] == 3 and person["face"]
+    assert [f["name"] for f in faces(site.owner, site.ids[2])] == ["Mary", None]
+
+    assert site.owner.post("/api/undo", json={"ids": done["changes"]}).status_code == 200
+    assert [detail(site.owner, site.ids[s])["people"] for s in (1, 2, 3)] == [[], ["Mary"], []]
+    assert faces(site.owner, site.ids[1])[0]["photos"] == 3
+    assert "XMP-iptcExt:PersonInImage" not in tags(site.library / "Undated/1.jpg")
+
+
+def test_new_photos_of_a_named_person_are_tagged(site):
+    site.finder.look()
+    name(site, faces(site.owner, site.ids[1])[0], "Mary")
+    site.looks[8] = [like(MARY, np.eye(8)[5], .8)]
+    site.looks[9] = [like(MARY, np.eye(8)[6], .42)]
+    make_photo(site.source / "new.jpg", 160)
+    make_photo(site.source / "unsure.jpg", 180)
+    site.app.state.library.scan()
+    site.finder.look()
+    ids = {p["name"]: p["id"] for p in site.owner.get("/api/photos").json()["photos"]}
+    assert detail(site.owner, ids["new.jpg"])["people"] == ["Mary"]
+    assert tags(site.library / "Undated/new.jpg")["XMP-iptcExt:PersonInImage"] == "Mary"
+    unsure = detail(site.owner, ids["unsure.jpg"])
+    assert not unsure["people"] and unsure["faces"][0]["guess"] == "Mary"  # it asks instead
+
+
+def test_taking_a_name_off_sticks(site):
+    site.finder.look()
+    name(site, faces(site.owner, site.ids[1])[0], "Mary")
+    site.owner.post("/api/photos/change", json={"ids": [site.ids[3]], "remove_person": "Mary"})
+    site.finder._join_groups()
+    face = faces(site.owner, site.ids[3])[0]
+    assert not face["name"] and not face["guess"] and face["photos"] == 1
+    assert detail(site.owner, site.ids[3])["people"] == [] and detail(site.owner, site.ids[1])["people"] == ["Mary"]
+    assert name(site, face, "June").status_code == 200
+    assert name(site, face, "Ann").status_code == 400
+    assert detail(site.owner, site.ids[3])["people"] == ["June"]
+
+
+def test_joining_two_people_keeps_their_faces(site):
+    site.finder.look()
+    name(site, faces(site.owner, site.ids[1])[0], "Mary")
+    name(site, faces(site.owner, site.ids[2])[1], "Jun")
+    people = {p["name"]: p["id"] for p in site.owner.get("/api/library").json()["people"]}
+    site.owner.patch(f"/api/people/{people['Mary']}", json={"name": "Maria"})
+    assert [f["name"] for f in faces(site.owner, site.ids[2])] == ["Maria", "Jun"]
+    site.owner.patch(f"/api/people/{people['Jun']}", json={"name": "June"})
+    assert [f["name"] for f in faces(site.owner, site.ids[2])] == ["Maria", "June"]
+
+
+def test_a_relative_suggests_and_the_owner_approves(site):
+    site.finder.look()
+    face = faces(site.carol, site.ids[1])[0]
+    assert face["photos"] == 2  # the third is not shared
+    listed = site.carol.get("/api/faces").json()
+    assert sorted(f["photos"] for f in listed["faces"]) == [1, 2]
+    hidden = faces(site.owner, site.ids[5])[0]
+    for path in (f"/api/faces/{hidden['id']}", f"/api/faces/{hidden['id']}/image"):
+        assert site.carol.get(path).status_code == 404
+    assert site.carol.post(f"/api/faces/{face['id']}/name", json={"name": "Mary"}).status_code == 403
+    assert site.carol.post(f"/api/faces/{face['id']}/hide", json={}).status_code == 403
+    assert site.carol.post("/api/faces/show", json={"ids": [face["id"]]}).status_code == 403
+    sent = {"value": "Mary", "face": hidden["id"]}
+    assert site.carol.post(f"/api/photos/{site.ids[1]}/suggestions/person", json=sent).status_code == 404
+    sent["face"] = face["id"]
+    assert site.carol.post(f"/api/photos/{site.ids[1]}/suggestions/person", json=sent).status_code == 200
+
+    done = decide(site.owner, detail(site.owner, site.ids[1])["suggestions"][0]).json()
+    assert done["faces"] == [{"id": face["id"], "name": "Mary"}]
+    assert faces(site.owner, site.ids[1])[0]["name"] == "Mary"
+    rest = name(site, face, "Mary").json()
+    assert len(rest["changes"]) == 2
+    site.owner.post("/api/undo", json={"ids": [done["change"], *rest["changes"]]})
+    assert not faces(site.owner, site.ids[1])[0]["name"]
+    assert detail(site.owner, site.ids[1])["suggestions"][0]["status"] == "pending"
+
+
+def test_a_guess_never_names_someone_a_relative_cannot_see(site):
+    site.looks[6] = [like(MARY, np.eye(8)[5], .42)]
+    site.finder.look()
+    name(site, faces(site.owner, site.ids[6])[0], "Secret")
+    assert faces(site.owner, site.ids[1])[0]["guess"] == "Secret"
+    assert faces(site.carol, site.ids[1])[0]["guess"] is None
+
+
+def test_hiding_faces(site):
+    site.finder.look()
+    face = faces(site.owner, site.ids[1])[0]
+    ids = site.owner.post(f"/api/faces/{face['id']}/hide", json={"group": True}).json()["ids"]
+    assert len(ids) == 3 and not faces(site.owner, site.ids[1])
+    site.looks[8] = [MARY]
+    make_photo(site.source / "new.jpg", 160)
+    site.app.state.library.scan()
+    site.finder.look()
+    assert site.owner.get("/api/faces").json()["total"] == 2  # the new one is hidden too
+    site.owner.post("/api/faces/show", json={"ids": ids})
+    assert faces(site.owner, site.ids[1])[0]["photos"] == 3
+
+
+def test_groups_join_later_but_never_two_people_in_one_photo(site):
+    site.finder.look()
+    with site.app.state.db.write() as con:
+        con.execute("UPDATE faces SET group_id = id + 100")
+    name(site, faces(site.owner, site.ids[1])[0], "Mary")
+    while site.finder._join_groups():
+        pass
+    assert [detail(site.owner, site.ids[s])["people"] for s in (1, 2, 3)] == [["Mary"]] * 3
+    site.looks[8] = [MARY, like(MARY, np.eye(8)[5], .95)]
+    make_photo(site.source / "twins.jpg", 160)
+    site.app.state.library.scan()
+    site.finder.look()
+    twins = next(p["id"] for p in site.owner.get("/api/photos").json()["photos"] if p["name"] == "twins.jpg")
+    assert sorted(str(f["name"]) for f in faces(site.owner, twins)) == ["Mary", "None"]
+
+
+def test_problems_do_not_stop_the_search(site, monkeypatch):
+    def fail(path):
+        raise OSError("unreadable")
+    monkeypatch.setattr(site.finder.engine, "find", fail)
+    site.finder.look()
+    monkeypatch.undo()
+    with site.app.state.db.read() as con:
+        assert con.execute("SELECT count(*) FROM face_scans WHERE problem = 'unreadable'").fetchone()[0] == 6
+
+
+def test_a_database_from_before_faces_still_opens(site, tmp_path):
+    site.owner.post("/api/photos/change", json={"ids": [site.ids[1]], "add_person": "Mary"})
+    suggest(site.carol, site.ids[1], "comment", "hello")
+    with sqlite3.connect(tmp_path / "data/photocollab.db") as con:
+        con.execute("ALTER TABLE suggestions RENAME TO old")
+        con.execute("CREATE TABLE suggestions AS SELECT id, photo_id, user_id, kind, value, status, created_at FROM old")
+        con.executescript("DROP TABLE old; DROP TABLE face_scans; DROP TABLE faces;")
+        before, = con.execute("SELECT before FROM changes").fetchone()
+        con.execute("UPDATE changes SET before = ?", (json.dumps({k: v for k, v in json.loads(before).items() if k != "faces"}),))
+    app = create_app(Config(source=site.source, data=tmp_path / "data", scan_minutes=0))
+    app.state.finder.engine = site.finder.engine
+    app.state.finder.look()
+    client = TestClient(app, headers=HEADERS)
+    client.post("/api/login", json={"username": "Owner", "password": "long enough"})
+    photo = detail(client, site.ids[1])
+    assert photo["people"] == ["Mary"] and photo["faces"][0]["guess"] == "Mary"  # one tag and one face
+    assert len(photo["suggestions"]) == 1
+    assert client.post("/api/undo", json={"ids": [1]}).status_code == 200
+    assert detail(client, site.ids[1])["people"] == []
+
+
+@pytest.mark.skipif(not MODELS.exists(), reason="run python photocollab/models.py models")
+def test_real_faces(tmp_path):
+    engine = Engine(MODELS)
+
+    def look(sample, change=lambda image: image):
+        with Image.open(SAMPLES / sample) as image:
+            changed = change(image)
+            changed.save(tmp_path / "a.jpg")
+        faces = engine.find(tmp_path / "a.jpg")
+        assert len(faces) == 1
+        return faces[0]
+
+    first, other = look("collins.jpg"), look("obama.jpg")
+    assert first.look @ other.look < .3
+    for change in (lambda i: i.convert("L"), lambda i: i.resize((180, 180)), lambda i: i.resize((2400, 2400)),
+                   lambda i: Image.blend(i, Image.new("RGB", i.size, (210, 150, 110)), .4)):
+        assert first.look @ look("collins.jpg", change).look > .6
+    middle = lambda face: (face.x + face.w / 2, face.y + face.h / 2)
+    x, y = middle(first)
+    for angle, place in ((90, (y, 1 - x)), (180, (1 - x, 1 - y)), (270, (1 - y, x))):  # scanned sideways or upside down
+        turned = look("collins.jpg", lambda i: i.rotate(angle, expand=True))
+        assert first.look @ turned.look > .9 and turned.turn == 4 - angle // 90
+        assert middle(turned) == pytest.approx(place, abs=.03)
+    Image.new("RGB", (900, 600), (90, 120, 90)).save(tmp_path / "empty.jpg")
+    assert engine.find(tmp_path / "empty.jpg") == []

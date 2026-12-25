@@ -46,7 +46,21 @@ CREATE TABLE IF NOT EXISTS changes (
   id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
   before TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS changes_photo ON changes (photo_id);
+CREATE TABLE IF NOT EXISTS face_scans (
+  photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE, problem TEXT);
+CREATE TABLE IF NOT EXISTS faces (
+  id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE, group_id INTEGER NOT NULL,
+  person_id INTEGER REFERENCES people ON DELETE SET NULL, x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
+  score REAL NOT NULL, look BLOB NOT NULL, turn INTEGER NOT NULL DEFAULT 0,
+  hidden INTEGER NOT NULL DEFAULT 0, fixed INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS faces_photo ON faces (photo_id);
+CREATE INDEX IF NOT EXISTS faces_group ON faces (group_id);
+CREATE INDEX IF NOT EXISTS faces_person ON faces (person_id);
 """
+# Columns added to tables that older versions already made.
+ADDED = {"suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL"},
+         "photos": {"location": "TEXT", "location_label": "TEXT NOT NULL DEFAULT ''",
+                    "location_checked": "INTEGER NOT NULL DEFAULT 0"}}
 
 
 class Database:
@@ -61,15 +75,13 @@ class Database:
     @staticmethod
     def _migrate(con) -> None:
         """Bring a database made by an earlier version up to date."""
-        def columns(table):
-            return {row["name"] for row in con.execute(f"PRAGMA table_info({table})")}
-
         con.execute("BEGIN IMMEDIATE")
         try:
-            for name, kind in (("location", "TEXT"), ("location_label", "TEXT NOT NULL DEFAULT ''"),
-                               ("location_checked", "INTEGER NOT NULL DEFAULT 0")):
-                if name not in columns("photos"):
-                    con.execute(f"ALTER TABLE photos ADD COLUMN {name} {kind}")
+            for table, added in ADDED.items():
+                there = {row["name"] for row in con.execute(f"PRAGMA table_info({table})")}
+                for column, kind in added.items():
+                    if column not in there:
+                        con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
             made = con.execute("SELECT sql FROM sqlite_master WHERE name = 'suggestions'").fetchone()["sql"]
             limit = " CHECK (kind IN ('date', 'person', 'comment'))"  # it kept out new kinds of suggestions
             if limit in made:
