@@ -56,14 +56,21 @@ const state = {
 const isOwner = () => state.user.role === 'owner';
 let listRequest = 0;
 
-async function loadPhotos(more) {
-  const request = ++listRequest;
-  const query = new URLSearchParams({ view: state.view, value: state.value, q: state.q, sort: state.sort, down: state.down, offset: more ? state.photos.length : 0, limit: more ? 200 : Math.min(500, Math.max(200, state.photos.length)) });
-  const result = await api('GET', '/photos?' + query);
-  if (request !== listRequest) return false;
-  state.total = result.total;
-  const known = new Set(state.photos.map((p) => p.id));
-  state.photos = more ? state.photos.concat(result.photos.filter((p) => !known.has(p.id))) : result.photos;
+// Loads the list, keeping as many photos as are shown now. `more` adds a page, `until` keeps going to that photo,
+// and `all` to the end.
+async function loadPhotos({ more, until, all } = {}) {
+  const request = ++listRequest, want = all ? Infinity : more ? state.photos.length + 200 : Math.max(200, state.photos.length);
+  let photos = more ? state.photos : [], total, before;
+  do {
+    before = photos.length;
+    const query = new URLSearchParams({ view: state.view, value: state.value, q: state.q, sort: state.sort, down: state.down, offset: before, limit: until ? 500 : Math.min(500, want - before) });
+    const result = await api('GET', '/photos?' + query);
+    if (request !== listRequest) return false;
+    const known = new Set(photos.map((p) => p.id));
+    photos = photos.concat(result.photos.filter((p) => !known.has(p.id)));
+    total = result.total;
+  } while (photos.length > before && photos.length < total && (until ? !photos.some((p) => p.id === until) : photos.length < want));
+  Object.assign(state, { photos, total });
   return true;
 }
 
@@ -86,11 +93,31 @@ async function refresh() {
   render();
 }
 
+const clearSearch = () => { if ($('#search')) $('#search').value = ''; };
+
 async function go(view, value = '') {
   Object.assign(state, { view, value: String(value), q: '', big: false, selecting: false, photos: [] });
   state.selected.clear();
+  clearSearch();
   $('.left')?.classList.remove('open');
   await reload();
+}
+
+const inAllPhotos = () => state.view === 'all' && !state.q;
+const showChosen = () => document.querySelector('.tile [aria-pressed=true]')?.scrollIntoView({ block: 'center' });
+
+// Opens All photos at this photo, to see what is around it.
+function showInAll(id) {
+  return attempt(async () => {
+    Object.assign(state, { view: 'all', value: '', q: '', big: false, selecting: false, photos: [] });
+    state.selected.clear();
+    clearSearch();
+    if (!await loadPhotos({ until: id })) return;
+    if (id !== state.photo?.id) await loadPhoto(id);
+    render();
+    $('.right').classList.remove('open');
+    showChosen();
+  });
 }
 
 async function reload() {
@@ -214,11 +241,26 @@ function emptyView() {
   return h('.empty', {}, h('strong', {}, head), h('p.muted', {}, text));
 }
 
+// The right-click menu of a photo. All photos has nothing to offer in it, so the browser's own menu stays there.
+function photoMenu(event, id) {
+  if (inAllPhotos() || state.selecting) return;
+  event.preventDefault();
+  $('.menu')?.remove();
+  const item = button('Show in all photos', () => { menu.remove(); showInAll(id); }, 'link'), menu = h('.menu', { popover: 'auto' }, item);
+  menu.addEventListener('toggle', (e) => e.newState === 'closed' && menu.remove());
+  document.body.append(menu);
+  menu.showPopover();
+  const box = event.target.getBoundingClientRect(), x = event.clientX || box.left + 20, y = event.clientY || box.top + 20;
+  menu.style.left = Math.min(x, innerWidth - menu.offsetWidth - 8) + 'px';
+  menu.style.top = Math.min(y, innerHeight - menu.offsetHeight - 8) + 'px';
+  item.focus();
+}
+
 function tile(photo) {
   const ratio = Math.min(2.4, Math.max(.6, photo.width / photo.height)), on = state.selecting ? state.selected.has(photo.id) : photo.id === state.photo?.id;
   const alt = `${photo.date_label || 'No date yet'}, ${photo.name}`;
   return h('.tile', { style: `flex: ${ratio} 1 ${Math.round(172 * ratio)}px; max-width: ${Math.round(215 * ratio)}px`, 'data-id': photo.id },
-    h('button', { type: 'button', 'aria-pressed': String(on), 'aria-label': alt, onclick: (e) => choose(photo.id, e), ondblclick: () => !state.selecting && showBig(photo.id) },
+    h('button', { type: 'button', 'aria-pressed': String(on), 'aria-label': alt, onclick: (e) => choose(photo.id, e), ondblclick: () => !state.selecting && showBig(photo.id), oncontextmenu: (e) => photoMenu(e, photo.id) },
       h('img', { src: `/api/photos/${photo.id}/image`, alt: '', loading: 'lazy', decoding: 'async' }),
       photo.pending > 0 && h('span.badge', {}, plural(photo.pending, 'change')), state.selecting && h('span.tick', { 'aria-hidden': 'true' }, on ? '✓' : '')),
     h('p', {}, photo.date_label || 'No date yet'));
@@ -244,7 +286,7 @@ async function maybeMore() {
   const main = $('main');
   if (loadingMore || state.big || state.photos.length >= state.total || !state.photos.length || main.scrollTop + main.clientHeight < main.scrollHeight - 1200) return;
   loadingMore = true;
-  await attempt(async () => { if (await loadPhotos(true)) renderMain(); });
+  await attempt(async () => { if (await loadPhotos({ more: true })) renderMain(); });
   loadingMore = false;
 }
 
@@ -277,8 +319,8 @@ function selectionBar() {
     done(`Added ${plural(ids.length, 'photo')} to ${chosen.name}.`);
   }) }, h('option', { value: '' }, 'Add to album'), state.library.albums.map((a) => h('option', { value: a.id }, a.name)));
   const done = async (text, undo) => { state.selecting = false; state.selected.clear(); await refresh(); toast(text, undo); };
-  return h('.selection.row', {}, h('strong', {}, `${ids.length} selected`),
-    button(`Select all ${state.photos.length} shown`, () => { state.photos.forEach((p) => state.selected.add(p.id)); renderMain(); }), add,
+  return h('.selection.row', {}, h('strong', {}, `${ids.length.toLocaleString()} selected`),
+    button(`Select all ${state.total.toLocaleString()}`, () => attempt(async () => { if (!await loadPhotos({ all: true })) return; state.photos.forEach((p) => state.selected.add(p.id)); renderMain(); })), add,
     button('Set date', () => bulkDate(ids, done), 'button', { disabled: none }), button('Tag person', () => bulkPerson(ids, done), 'button', { disabled: none }),
     album && button('Remove from album', () => attempt(async () => { await inBatches(ids, (batch) => api('PATCH', '/albums/' + album, { remove: batch })); await done(`Removed ${plural(ids.length, 'photo')} from the album.`); }), 'button', { disabled: none }));
 }
@@ -297,7 +339,7 @@ function bigView() {
     if (next) await open(next.id);
   };
   const at = state.photos.findIndex((p) => p.id === state.photo.id);
-  return h('.big', {}, h('.row', {}, button('Back to photos', () => { state.big = false; renderMain(); document.querySelector('.tile [aria-pressed=true]')?.scrollIntoView({ block: 'center' }); }), h('span.grow'),
+  return h('.big', {}, h('.row', {}, button('Back to photos', () => { state.big = false; renderMain(); showChosen(); }), h('span.grow'),
     button('Details', () => $('.right').classList.add('open'), 'button.phone'), button('Previous', step(-1), 'button', { disabled: at < 1 }), button('Next', step(1), 'button', { disabled: at < 0 || at >= state.photos.length - 1 })),
   h('img', { src: `/api/photos/${state.photo.id}/image?size=large`, alt: state.photo.description || state.photo.name }));
 }
@@ -345,7 +387,8 @@ function renderDetails() {
   pane.replaceChildren(
     h('.photo', {}, button('Back to photos', () => pane.classList.remove('open'), 'button.phone'),
       h('img', { src: `/api/photos/${photo.id}/image`, width: photo.width, height: photo.height, style: 'width: auto; height: auto', alt: photo.description || photo.name }),
-      h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), button('Enlarge', () => showBig(photo.id), 'link'))),
+      h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), button('Enlarge', () => showBig(photo.id), 'link')),
+      inAllPhotos() ? '' : button('Show in all photos', () => showInAll(photo.id), 'link')),
     isOwner() && pending.length ? reviewSection(photo, pending) : '', dateSection(photo, pending), peopleSection(photo, pending), commentSection(photo, draft), fileSection(photo));
   pane.scrollTop = top;
 }

@@ -113,3 +113,6 @@ dialog ul { margin: 0; padding: 0; list-style: none; }
   .right .photo > .phone { margin-bottom: 10px; }
 }
 @media (max-width: 520px) { .tile > button { height: 214px; } }
+.menu { position: fixed; inset: auto; margin: 0; padding: 4px; border: 1px solid var(--edge); border-radius: 8px; background: #fff; box-shadow: 0 6px 20px #0003; }
+.menu .link { padding: 8px 14px; border-radius: 6px; }
+.menu .link:hover, .menu .link:focus-visible { background: var(--tint); text-decoration: none; }
