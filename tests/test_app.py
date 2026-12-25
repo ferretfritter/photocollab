@@ -312,7 +312,17 @@ def test_scan_reports_what_it_may_not_open_and_retries(tmp_path):
     ("1950s/1954_1962/CANADA-10.jpg", "1954 to 1962"),
     ("1960s/1960_1962/SCANCAFE_ORDERS_1___2_000002.jpg", "1960 to 1962"),
     ("1960s/1963_1964/19650900-.jpg", "September 1965"),
-    ("1960s/1964_1963/x.jpg", ""),
+    ("1960s/1964_1963/x.jpg", "1964"),
+    ("1980s/1986/19860800-San_Diego/02226_p_16alqppwug2110.jpg", "August 1986"),
+    ("1970s/1970-1973 - Manassas/SCANCAFE_ORDERS_1_&_2_001160.jpg", "1970 to 1973"),
+    ("1970s/1970 - Kansas/SCANCAFE_ORDERS_1_&_2_001161.jpg", "1970"),
+    ("1960s/1969/Holland_April_1969/SCANCAFE_ORDERS_1_&_2_000938.jpg", "April 1969"),
+    ("1990s/1991/00/praying mantis/01010_p_16alqppwug0545.jpg", "1991"),
+    ("1990s/1991/06/lake/01010_p_16alqppwug0545.jpg", "June 1991"),
+    ("2000s/2003-07-05 at 18-08-00 NOT SCANCAFE.jpg", "July 5, 2003 at 18:08"),
+    ("2000s/hammock 20040829?.jpg", "August 29, 2004"),
+    ("1980s/ABROAD/10.jpg", ""),
+    ("1990s/lake2.jpg", ""),
     ("orders/SCANCAFE_ORDERS_1___2_000002.jpg", ""),
     ("orders/20491203-1.jpg", ""),
 ])
@@ -356,7 +366,7 @@ def test_year_ranges(tmp_path):
         return {p["name"]: p["date_label"] for p in owner.get("/api/photos").json()["photos"]}
 
     expected = {"19600101_000000_sc.jpg": "1960 to 1962", "19600101_000001_sc.jpg": "1960 to 1962",
-                "19611228_120000_sc.jpg": "December 28, 1961 at 12:00"}
+                "19611228_000000_sc.jpg": "December 28, 1961"}
     for _ in range(2):  # a second look must not make the date inside the file vaguer
         app.state.library.scan()
         assert names() == expected
@@ -496,3 +506,19 @@ def test_a_library_from_before_places_is_brought_up_to_date(site):
     app.state.library.scan()
     after = detail(owner, site.second)
     assert (after["location"]["lat"], after["location"]["lon"]) == (39.7, -84.2) and after["modified_at"] == modified
+
+
+@pytest.mark.parametrize("name, inside, label", [
+    ("dad 19970117 00432_p.jpg", "1997:01:17 18:20:00", "January 17, 1997 at 18:20"),
+    ("19591227-120100_s_sc.jpg", "1959:12:27 12:01:00", "December 27, 1959"),
+    ("19581200-120100_s_sc.jpg", "1958:12:01 12:01:00", "December 1958"),
+    ("19581200-120100_s_sc.jpg", "1958:12:25 12:01:00", "December 25, 1958"),
+    ("19581200-120100_s_sc.jpg", "1961:12:25 09:01:00", "December 1958"),
+    ("1960/a.jpg", "1960:06:01 12:00:00", "June 1960"),
+    ("1960/a.jpg", "1960:01:01 00:00:00", "1960"),
+    ("a.jpg", "2011:05:06 10:00:00", ""),
+    ("19581200-1.jpg", "not a date", "December 1958"),
+])
+def test_date_inside_the_file_only_adds_detail(tmp_path, name, inside, label):
+    library = create_app(Config(source=tmp_path, data=tmp_path / "data", scan_minutes=0)).state.library
+    assert dates.label(library._guess_date(name, {"DateTimeOriginal": inside})[0]) == label

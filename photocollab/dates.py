@@ -80,9 +80,13 @@ def moment(value: dict) -> datetime:
 
 
 def within(value: dict, wider: dict) -> bool:
-    """Whether a date only makes a year or a range of years more exact."""
-    return (wider["k"] in ("year", "range") and value["k"] in ("day", "month", "season")
-            and wider["y"] <= value["y"] <= wider.get("to", wider["y"]))
+    """Whether a date says the same as another one, only more exactly."""
+    if wider["k"] in ("year", "range"):
+        return value["k"] in ("day", "month", "season") and wider["y"] <= value["y"] <= wider.get("to", wider["y"])
+    if wider["k"] == "month":
+        return value["k"] == "day" and (value["y"], value["m"]) == (wider["y"], wider["m"])
+    return (wider["k"] == value["k"] == "day" and "t" in value and "t" not in wider
+            and {**wider, "t": value["t"]} == value)
 
 
 def partial(value: dict) -> str:
@@ -101,7 +105,8 @@ def from_moment(when: datetime) -> dict:
 
 _YEAR = r"(1[89]\d\d|20\d\d)"
 _MONTH = "(" + "|".join(name for month in MONTHS for name in (month, month[:3])) + "|Sept)"
-_DATED_NAME = re.compile(_YEAR + r"(\d\d)(\d\d)(?!\d)")
+_CAMERA_NAME = re.compile(_YEAR + r"-(\d\d)-(\d\d) at (\d\d)-(\d\d)-(\d\d)(?!\d)")
+_DATED_NAME = re.compile(r"(?<!\d)" + _YEAR + r"(\d\d)(\d\d)(?!\d)")
 _MONTH_YEAR = re.compile(rf"(?<![a-z]){_MONTH}[ ._-]*{_YEAR}(?!\d)", re.IGNORECASE)
 _YEAR_MONTH = re.compile(rf"(?<!\d){_YEAR}[ ._-]*{_MONTH}(?![a-z])", re.IGNORECASE)
 
@@ -110,9 +115,9 @@ def _month_number(name: str) -> int:
     return next(i for i, month in enumerate(MONTHS, 1) if month.lower().startswith(name.lower()[:3]))
 
 
-def _written_dates(folders: list[str], stem: str):
-    """Dates in a hand-made filename or its folders, the most trustworthy first. Some may not be real dates."""
-    if match := _DATED_NAME.match(stem):
+def _written_in(text: str):
+    """Dates written out in one filename or folder name."""
+    if match := _DATED_NAME.search(text):
         year, month, day = match.groups()
         if month == "00":
             yield {"k": "year", "y": year}
@@ -120,23 +125,30 @@ def _written_dates(folders: list[str], stem: str):
             yield {"k": "month", "y": year, "m": month}
         else:
             yield {"k": "day", "y": year, "m": month, "d": day}
-    if match := _MONTH_YEAR.search(stem):
+    if match := _MONTH_YEAR.search(text):
         yield {"k": "month", "y": match[2], "m": _month_number(match[1])}
-    if match := _YEAR_MONTH.search(stem):
+    if match := _YEAR_MONTH.search(text):
         yield {"k": "month", "y": match[1], "m": _month_number(match[2])}
-    if len(folders) >= 2 and re.fullmatch(_YEAR, folders[-2]) and re.fullmatch(r"\d{1,2}", folders[-1]):
-        if int(folders[-1]):
-            yield {"k": "month", "y": folders[-2], "m": folders[-1]}
-        else:
-            yield {"k": "year", "y": folders[-2]}
-    if folders and re.fullmatch(_YEAR, folders[-1]):
-        yield {"k": "year", "y": folders[-1]}
-    if folders and (match := re.fullmatch(_YEAR + r"\s*[_-]\s*" + _YEAR, folders[-1])):
-        yield {"k": "range", "y": match[1], "to": match[2]}
+
+
+def _written_dates(folders: list[str], stem: str):
+    """Dates in a hand-made filename or its folders, the most trustworthy first. Some may not be real dates."""
+    if match := _CAMERA_NAME.match(stem):
+        yield {"k": "day", "y": match[1], "m": match[2], "d": match[3], "t": ":".join(match.groups()[3:])}
+    yield from _written_in(stem)
+    for depth in range(len(folders) - 1, -1, -1):
+        folder, parent = folders[depth], folders[depth - 1] if depth else ""
+        if match := re.match(_YEAR + r"\s*[_-]\s*" + _YEAR + r"(?!\d)", folder):
+            yield {"k": "range", "y": match[1], "to": match[2]}
+        yield from _written_in(folder)
+        if re.fullmatch(r"\d{1,2}", folder) and re.fullmatch(_YEAR, parent) and int(folder):
+            yield {"k": "month", "y": parent, "m": folder}
+        if match := re.match(_YEAR + r"(?![\ds])", folder):  # but not a decade such as 1960s
+            yield {"k": "year", "y": match[1]}
 
 
 def from_path(path: str) -> tuple[dict | None, str | None]:
-    """Read a date and a source from yyyymmdd_hhmmss_source, another dated filename, or a yyyy/mm, yyyy or yyyy_yyyy folder.
+    """Read a date and a source from yyyymmdd_hhmmss_source, another dated filename, or the folders it is in.
 
     Only yyyymmdd_hhmmss_source has a real time. In names such as 19591227-120100_p_sc the time just numbers the scans.
     """
