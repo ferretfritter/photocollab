@@ -299,7 +299,7 @@ class Library:
                 middle_x, middle_y = (face["x"] + face["w"] / 2) * width, (face["y"] + face["h"] / 2) * height
                 half = max(face["w"] * width, face["h"] * height) * .7
                 box = [round(v) for v in (middle_x - half, middle_y - half, middle_x + half, middle_y + half)]
-                cut = image.convert("RGB").crop(box)
+                cut = image.convert("RGB").crop(box).rotate(90 * face["turn"], expand=True)
                 cut.thumbnail((240, 240))
                 cut.save(partial, "WEBP", quality=85)
             os.replace(partial, target)

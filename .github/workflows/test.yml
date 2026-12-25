@@ -14,7 +14,9 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl
       - run: uv run --frozen python photocollab/models.py models
       - run: uv run --frozen pytest -n 4
-      - run: docker build .
+      - run: docker build -t photocollab .
+      - name: Open the face models inside the image
+        run: docker run --rm photocollab python -c "from photocollab import config, faces; faces.Engine(config.Config().models)"
 
   publish:
     needs: test

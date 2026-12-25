@@ -314,7 +314,7 @@ function faceForm(face, cancel) {
 function withFaces(photo, image, all) {
   const name = (f) => () => { state.big = false; $('.right').classList.add('open'); edit({ face: f.id }); renderMain(); };
   const see = (f) => () => { const p = state.library.people.find((x) => x.name === f.name); if (p) go('person', p.id); };
-  return h('.framed', {}, image, photo.faces.filter((f) => all || !f.name).map((f) => h('button.face', { type: 'button', style: `left: ${f.x * 100}%; top: ${f.y * 100}%; width: ${f.w * 100}%; height: ${f.h * 100}%`,
+  return h('.framed', {}, image, photo.faces.filter((f) => all || !f.name).map((f) => h('button.face' + (f.name ? '' : '.unknown'), { type: 'button', style: `left: ${f.x * 100}%; top: ${f.y * 100}%; width: ${f.w * 100}%; height: ${f.h * 100}%`,
     title: f.name || 'Name this person', 'aria-label': f.name || 'Name this person', onclick: f.name ? see(f) : name(f) }, all && h('span', {}, f.name || 'Who is this?'))));
 }
 

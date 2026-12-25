@@ -39,6 +39,7 @@ class Face:
     h: float
     score: float  # how certain it is, times how large it is, to choose the best picture of someone
     look: np.ndarray
+    turn: int = 0  # quarter turns to the left that make it upright
 
 
 class Engine:
@@ -99,7 +100,7 @@ class Engine:
             x, y, w, h = self._turn_back([float(v) for v in box], turn)
             left, top = max(0.0, x), max(0.0, y)
             faces.append(Face(left, top, min(1.0, x + w) - left, min(1.0, y + h) - top,
-                              float(row[14]) * min(size, 200), look / np.linalg.norm(look)))
+                              float(row[14]) * min(size, 200), look / np.linalg.norm(look), turn))
         return faces
 
     def _straighten(self, photo: Image.Image, row: np.ndarray) -> np.ndarray:
@@ -188,7 +189,8 @@ class FaceFinder(Job):
                     return
                 self._look_at(photo["id"], photo["path"])
                 self.status["done"] += 1
-            self._join_groups()
+            while self._join_groups():
+                pass
 
     def _look_at(self, photo_id: int, path: str) -> None:
         found, problem = [], None
@@ -230,15 +232,15 @@ class FaceFinder(Job):
             state = con.execute("SELECT min(hidden) AS hidden, max(person_id) AS person FROM faces WHERE group_id = ?",
                                 (group,)).fetchone()
             face_id = con.execute(
-                "INSERT INTO faces (photo_id, group_id, x, y, w, h, score, look, hidden) VALUES (?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO faces (photo_id, group_id, x, y, w, h, score, look, turn, hidden) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (photo_id, group, face.x, face.y, face.w, face.h, face.score, face.look.astype(np.float32).tobytes(),
-                 state["hidden"] or 0)).lastrowid
+                 face.turn, state["hidden"] or 0)).lastrowid
             if state["person"]:
                 joined.append((face_id, con.execute("SELECT name FROM people WHERE id = ?", (state["person"],)).fetchone()["name"]))
         return joined
 
-    def _join_groups(self) -> None:
-        """Join groups that turned out to be alike now that they have more faces."""
+    def _join_groups(self) -> bool:
+        """Join groups that turned out to be alike now that they have more faces. True if any were joined."""
         joined = []
         with self.db.write() as con:
             rows = con.execute("SELECT id, photo_id, group_id, person_id, hidden, look FROM faces"
@@ -267,6 +269,7 @@ class FaceFinder(Job):
                 con.execute("UPDATE faces SET group_id = ? WHERE group_id = ?", (a, b))
         for face_id, name in joined:
             self._tag(face_id, name)
+        return bool(used)
 
     def _tag(self, face_id: int, name: str) -> None:
         """Name a recognized face and tag the person in its photo."""
