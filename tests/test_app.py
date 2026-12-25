@@ -244,3 +244,52 @@ def test_dates():
     for bad in ({"k": "year", "y": 78}, {"k": "season", "y": 1978, "s": 5}, {"k": "day", "y": 1978, "m": 2, "d": 29}, None):
         with pytest.raises(dates.BadDate):
             dates.clean(bad)
+
+
+def test_scan_goes_into_every_folder_and_says_what_it_found(tmp_path):
+    source = tmp_path / "photos"
+    library = create_app(Config(source=source, data=tmp_path / "data", scan_minutes=0)).state.library
+
+    def scan():
+        library.scan()
+        assert library.status["error"] is None
+        return library.status["added"], library.status["note"]
+
+    assert "is missing" in scan()[1]
+    source.mkdir()
+    added, note = scan()
+    assert added == 0 and "has no files in it" in note
+    (source / "box").mkdir()
+    (source / "box/notes.txt").write_text("x")
+    assert "only other files (.txt)" in scan()[1]
+
+    make_photo(source / "a/b/c/d/e/deep.JPG", 10)
+    make_photo(source / "future.jpg", 100)
+    os.utime(source / "future.jpg", (time.time() + 90_000,) * 2)
+    make_photo(tmp_path / "elsewhere/linked.jpg", 200)
+    (source / "link").symlink_to(tmp_path / "elsewhere")
+    (source / "a/loop").symlink_to(source)
+    added, note = scan()
+    assert added == 3 and note.startswith("Found 3 photos")
+    assert scan()[0] == 0
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root can open everything")
+def test_scan_reports_what_it_may_not_open_and_retries(tmp_path):
+    source = tmp_path / "photos"
+    make_photo(source / "locked/one.jpg", 10)
+    make_photo(source / "two.jpg", 200)
+    library = create_app(Config(source=source, data=tmp_path / "data", scan_minutes=0)).state.library
+    (source / "locked").chmod(0)
+    (source / "two.jpg").chmod(0)
+    library.scan()
+    assert library.status["added"] == 0 and library.status["problems"] == 1
+    assert "not allowed to open 1 folder: locked" in library.status["note"]
+    source.chmod(0)
+    library.scan()
+    assert "not allowed to open the photo folder" in library.status["note"]
+    source.chmod(0o755)
+    (source / "locked").chmod(0o755)
+    (source / "two.jpg").chmod(0o644)
+    library.scan()
+    assert library.status["added"] == 2 and library.status["problems"] == 0

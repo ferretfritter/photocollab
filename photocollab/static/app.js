@@ -496,7 +496,7 @@ function renderScan() {
   const box = $('#scan'), scan = state.library.scan;
   if (!box || !scan) return;
   box.replaceChildren(h('p.small.muted', { role: 'status' }, scan.running ? (scan.total ? `Copying new photos: ${scan.done.toLocaleString()} of ${scan.total.toLocaleString()}` : 'Looking for new photos')
-    : scan.error || (scan.problems ? `${plural(scan.problems, 'file')} could not be read. The container log lists them.` : '')),
+    : [scan.error || scan.note, scan.problems ? `${plural(scan.problems, 'file')} could not be read. The container log lists them.` : ''].filter(Boolean).join(' ')),
   scan.running ? '' : button('Check for new photos', () => attempt(async () => { await api('POST', '/scan'); state.library.scan.running = true; renderScan(); watchScan(); }), 'link'));
 }
 

@@ -7,6 +7,7 @@ import re
 import shutil
 import threading
 import time
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -55,7 +56,7 @@ class Library:
     def __init__(self, config: Config, db: Database):
         self.config, self.db = config, db
         self.scan_lock = threading.Lock()
-        self.status = {"running": False, "done": 0, "total": 0, "added": 0, "problems": 0, "finished_at": None,
+        self.status = {"running": False, "done": 0, "total": 0, "added": 0, "problems": 0, "finished_at": None, "note": None,
                        "error": None}
         for folder in (config.library, config.cache):
             folder.mkdir(parents=True, exist_ok=True)
@@ -89,10 +90,7 @@ class Library:
         if not self.scan_lock.acquire(blocking=False):
             return
         try:
-            self.status.update(running=True, done=0, total=0, added=0, problems=0, error=None)
-            if not self.config.source.is_dir():
-                self.status["error"] = "The photo folder is not available."
-                return
+            self.status.update(running=True, done=0, total=0, added=0, problems=0, error=None, note=None)
             new = self._new_files()
             self.status["total"] = len(new)
             for start in range(0, len(new), 50):
@@ -113,25 +111,71 @@ class Library:
             self.scan_lock.release()
 
     def _new_files(self) -> list[tuple[str, os.stat_result]]:
+        """New or changed photos in the source folder and every folder inside it."""
         with self.db.read() as con:
-            seen = {row["original"]: (row["size"], row["mtime"]) for row in con.execute("SELECT * FROM seen_files")}
-        found = []
-        for folder, folders, files in os.walk(self.config.source):
+            # Files the system would not let us copy are tried again, because that is usually fixed without changing them.
+            seen = {row["original"]: (row["size"], row["mtime"]) for row in con.execute(
+                "SELECT * FROM seen_files WHERE problem IS NULL OR problem NOT LIKE '[Errno%'")}
+        found, blocked, others, visited, photos = [], [], Counter(), set(), 0
+
+        def cannot_open(error: OSError) -> None:
+            log.warning("Could not open %s: %s", error.filename, error.strerror)
+            if isinstance(error, FileNotFoundError):  # missing, or removed while we were looking
+                return
+            blocked.append(os.path.relpath(error.filename, self.config.source))
+
+        for folder, folders, files in os.walk(self.config.source, onerror=cannot_open, followlinks=True):
+            here = os.stat(folder)
+            if (here.st_dev, here.st_ino) in visited:  # a link back to a folder already covered
+                folders.clear()
+                continue
+            visited.add((here.st_dev, here.st_ino))
             folders[:] = sorted(f for f in folders if not f.startswith((".", "@")))
             for file in sorted(files):
                 path = Path(folder, file)
-                if file.startswith(".") or path.suffix.lower() not in FORMATS:
+                if file.startswith("."):
                     continue
+                if path.suffix.lower() not in FORMATS:
+                    others[path.suffix.lower() or "no extension"] += 1
+                    continue
+                photos += 1
                 try:
                     stat = path.stat()
                     name = str(path.relative_to(self.config.source))
                     name.encode()
-                except (OSError, UnicodeEncodeError):
+                except (OSError, UnicodeEncodeError) as error:
+                    log.warning("Could not look at %r: %s", str(path), error)
+                    self.status["problems"] += 1
                     continue
-                still_copying = time.time() - stat.st_mtime < 5
+                still_copying = 0 <= time.time() - stat.st_mtime < 5
                 if not still_copying and seen.get(name) != (stat.st_size, stat.st_mtime):
                     found.append((name, stat))
+        self.status["note"] = self._describe(len(visited), photos, blocked, others)
+        log.info("Looked in %d folders: %d photos, %d new", len(visited), photos, len(found))
         return found
+
+    @staticmethod
+    def _describe(folders: int, photos: int, blocked: list[str], others: Counter) -> str:
+        """What the last look at the source folder found, in words that help fix a wrong setup."""
+        if not folders and not blocked:
+            return "The photo folder is missing. Check the line ending in :/photos in the compose file."
+        if "." in blocked:
+            return (f"PhotoCollab is not allowed to open the photo folder. Give user {os.getuid()} "
+                    "permission to read it and the folders inside it.")
+        parts = []
+        if photos:
+            parts.append(f"Found {photos:,} photo{'s' * (photos != 1)} in {folders:,} folder{'s' * (folders != 1)}.")
+        elif others:
+            kinds = ", ".join(kind for kind, _ in others.most_common(4))
+            parts.append(f"No photos in {folders:,} folder{'s' * (folders != 1)}, only other files ({kinds}).")
+        elif not blocked:
+            parts.append(f"The photo folder has no files in it ({folders - 1:,} folder{'s' * (folders != 2)} inside). Check the "
+                         "path before :/photos in the compose file. If your photos are in a TrueNAS dataset inside that "
+                         "path, point to that dataset itself.")
+        if blocked:
+            names = ", ".join(sorted(blocked)[:3]) + (" and others" if len(blocked) > 3 else "")
+            parts.append(f"User {os.getuid()} is not allowed to open {len(blocked):,} folder{'s' * (len(blocked) != 1)}: {names}.")
+        return " ".join(parts)
 
     def _import_one(self, name: str, stat, tags: dict) -> None:
         original = self.config.source / name
