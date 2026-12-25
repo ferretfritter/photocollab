@@ -8,7 +8,7 @@ RUN pip install --no-cache-dir "uv==0.9.*"
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-cache
-# The face models, in their own layer because they rarely change.
+# The models, in their own layer because they rarely change.
 COPY photocollab/models.py /tmp/models.py
 RUN python /tmp/models.py /app/models
 COPY photocollab photocollab

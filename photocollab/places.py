@@ -1,0 +1,128 @@
+"""Where photos were taken: a name, a pin on the map, or both.
+
+Towns are looked up in a list that comes with the app, so nothing about the photos is sent anywhere.
+"""
+import gzip
+import math
+import re
+import unicodedata
+from bisect import bisect_right
+from collections import defaultdict
+from functools import cache
+from pathlib import Path
+
+TOWNS = Path(__file__).parent / "places.tsv.gz"  # made by tools/build_places.py, largest towns first
+NEAR_KM = 50
+
+
+class BadPlace(ValueError):
+    """The place cannot be used; the message is shown to the user."""
+
+
+def clean(value) -> dict:
+    """A place as it is stored: {"name", "lat", "lon"}, where a place without a pin has None for both numbers."""
+    if not isinstance(value, dict):
+        raise BadPlace("That place is not valid.")
+    name = re.sub(r"[\x00-\x20\x7f]+", " ", str(value.get("name") or "")).strip()
+    if len(name) > 200:
+        raise BadPlace("That place name is too long.")
+    lat, lon = value.get("lat"), value.get("lon")
+    if lat is None and lon is None:
+        if not name:
+            raise BadPlace("Choose a town or enter a name.")
+        return {"name": name, "lat": None, "lon": None}
+    try:
+        lat, lon = float(lat), float(lon)
+    except (TypeError, ValueError):
+        raise BadPlace("Those coordinates are not valid.") from None
+    if not (abs(lat) <= 90 and abs(lon) <= 180):  # also refuses "nan"
+        raise BadPlace("Those coordinates are not on the map.")
+    return {"name": name, "lat": round(lat, 6), "lon": round(lon, 6)}
+
+
+def join(*parts) -> str:
+    """The parts of an address on one line, without gaps or repeats."""
+    return ", ".join(dict.fromkeys(str(part).strip() for part in parts if str(part or "").strip()))
+
+
+def label(place: dict | None) -> str:
+    return "" if not place else place["name"] or pin_label(place)
+
+
+def pin_label(place: dict) -> str:
+    """The pin in words, such as "Dayton, Ohio, United States" or "Near Dayton, Ohio, United States"."""
+    if place["lat"] is None:
+        return ""
+    town, km = nearest(place["lat"], place["lon"])
+    if not town:
+        return f"{place['lat']}, {place['lon']}"
+    return ("" if km < .05 else "Near ") + join(town["town"], town["region"], town["country"])
+
+
+def town_at(place: dict | None) -> dict | None:
+    """The town a pin was put on by choosing its name. A pin that is only nearby does not count."""
+    if not place or place["lat"] is None:
+        return None
+    town, km = nearest(place["lat"], place["lon"])
+    return town if town and km < .05 else None
+
+
+def plain(text: str) -> str:
+    """Text as it is compared, so that "Zürich" is found by "zurich" and "St. Louis" by "st louis"."""
+    letters = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return re.sub(r"[.'\u2019]", "", letters).lower()
+
+
+@cache
+def _towns() -> tuple[bytes, list[int], dict]:
+    """The list as text, where each line starts, and the lines and pins in each square degree."""
+    text = b"\n" + gzip.decompress(TOWNS.read_bytes())
+    starts, squares, at = [], defaultdict(list), 1
+    for line in text[1:].splitlines(keepends=True):
+        lat, lon = map(float, line.rsplit(b"\t", 2)[1:])
+        squares[math.floor(lat), math.floor(lon)].append((lat, lon, at))
+        starts.append(at)
+        at += len(line)
+    return text, starts, dict(squares)
+
+
+def _town(at: int) -> dict:
+    text = _towns()[0]
+    _, _, town, region, country, lat, lon = text[at:text.index(b"\n", at)].decode().split("\t")
+    return {"town": town, "region": region, "country": country, "lat": float(lat), "lon": float(lon)}
+
+
+def nearest(lat: float, lon: float) -> tuple[dict | None, float]:
+    """The closest town within NEAR_KM, and how many kilometres away it is."""
+    squares, best, closest = _towns()[2], NEAR_KM / 111.2, None
+    narrow = math.cos(math.radians(lat))
+    for row in range(math.floor(lat) - 1, math.floor(lat) + 2):
+        for column in range(math.floor(lon) - 1, math.floor(lon) + 2):
+            for there, east, at in squares.get((row, (column + 180) % 360 - 180), ()):
+                away = math.hypot(there - lat, ((east - lon + 180) % 360 - 180) * narrow)
+                if away < best:
+                    best, closest = away, at
+    return (_town(closest) if closest else None), best * 111.2
+
+
+def search(query: str, limit: int = 8) -> list[dict]:
+    """Towns whose name starts with the query, such as "dayton", "dayton oh" or "Dayton, Ohio", largest first."""
+    text, starts, _ = _towns()
+    first, comma, rest = plain(query[:100]).partition(",")
+    words = re.findall(r"[^\s,]+", first)
+    if not words:
+        return []
+    found = {}
+    for split in range(len(words), 0, -1):  # take as much of it as possible as the town's name
+        more = [word.encode() for word in words[split:] + re.findall(r"[^\s,]+", rest)]
+        name = re.escape(" ".join(words[:split]).encode())
+        for match in re.finditer(rb"\n(" + name + rb"[^\t\n]*)\t([^\t\n]*)", text):
+            where = b" " + match[2]
+            if (more or comma) and not re.match(name + rb"(?![^\t\n ])", match[1]):
+                continue  # once the region is being typed, the name is complete
+            if all(b" " + word in where for word in more):
+                at = starts[bisect_right(starts, match.start() + 1) - 1]
+                found.setdefault(at, _town(at))
+                if len(found) >= limit:
+                    return list(found.values())
+    return list(found.values())

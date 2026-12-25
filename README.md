@@ -1,7 +1,7 @@
 # PhotoCollab
 
 Label and date old family photos together. Relatives sign in, add comments, dates
-("summer 1978" is fine) and names. The owner approves, edits or disapproves each
+("summer 1978" is fine), places and names. The owner approves, edits or disapproves each
 suggestion, and approved ones are written into the photo files.
 
 The originals are never changed. PhotoCollab reads them from a read-only folder and
@@ -34,6 +34,30 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
 - **Changes to review** holds every photo with a suggestion. Each change can be undone
   from the message that follows it.
 
+## Faces
+
+PhotoCollab looks for faces in every photo by itself, on the server's processor, a fraction of a
+second per photo. Nothing is sent anywhere, and no graphics card is needed.
+
+- **Faces to name** lists people without a name, those in the most photos first. Naming a face names
+  that person in every photo where they are recognized, and in new photos later. Undo takes it all back.
+- If it is less sure, it asks, for example **Mary?**, and nothing is written until you agree.
+- If it is wrong, remove the person from that photo with **✕**. That face is not given the name again.
+- The same person as a child and as an adult is often listed twice. Give both the same name.
+- A relative can suggest a name for a face in the albums they see. Approving it names every photo.
+
+Set `FIND_FACES` to `false` to turn this off.
+
+### Searching
+
+The search box looks in names, places, comments, descriptions, dates and filenames, and also at what
+the photos show. Type a thing or a scene, such as **pool**, **birthday cake** or **kids in the snow**.
+The best matches come first. Photos found by what they show are a guess, so some will be wrong and
+some will be missed.
+
+Each new photo is looked at once, which happens on your server without a graphics card. Nothing is sent
+anywhere or written into the photos. Set `FIND_CONTENTS` to `false` to turn this off.
+
 ## Files
 
 Copies are in `library/` inside the data folder, as `yyyy/mm/yyyymmdd_hhmmss_source.ext`.
@@ -53,6 +77,19 @@ names such as `19591227-120100_s_sc`, `19600600-JUN1960S10` and `1962 - dec`, wh
 record the day of the scan there, so dates from 2000 on are ignored unless
 `TRUST_EXIF_DATES` is `true`.
 
+### Places
+
+A place is a pin on the map, a name such as "Grandma's house", or both. The pin comes from a
+town in a list inside the app, or from coordinates pasted from any map. Nothing is sent to an
+online service. **Open map** opens OpenStreetMap at the pin, so that site then sees the coordinates.
+
+GPS coordinates and place names already in a photo are read when it is copied in. Photos
+copied in by an earlier version are read once, at the next scan. A pin set by choosing a town is in the
+middle of that town.
+
+The towns are from [GeoNames](https://www.geonames.org), licensed
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), and rebuilt with `tools/build_places.py`.
+
 ### What is written into a photo
 
 Nothing is written until a change is approved or saved. Then the file gets:
@@ -61,6 +98,9 @@ Nothing is written until a change is approved or saved. Then the file gets:
 | --- | --- |
 | Date | `EXIF:DateTimeOriginal`, `XMP-exif:DateTimeOriginal`, and `XMP-photoshop:DateCreated` with only the parts that are known |
 | Approximate date | The keyword `Approximate date: Summer 1978` in `XMP-dc:Subject` |
+| Coordinates | `EXIF:GPSLatitude`, `EXIF:GPSLongitude` and the same in `XMP-exif` |
+| Place name | `XMP-iptcCore:Location` |
+| Town, if one was chosen | `XMP-photoshop:City`, `State` and `Country` |
 | People | `XMP-iptcExt:PersonInImage` |
 | Description | `XMP-dc:Description`, `EXIF:ImageDescription` |
 | Source | `XMP-photoshop:Source` |
@@ -68,16 +108,30 @@ Nothing is written until a change is approved or saved. Then the file gets:
 JPEG, PNG, TIFF, WebP, HEIC, GIF and BMP are supported. GIF gets only the XMP tags, and
 BMP cannot hold any, so its details go in an `.xmp` file beside it.
 
+Setting a place replaces everything the file said about its place. Until then, that is left as it was.
+
 ## Backups
 
 Everything is in the data folder. `library/` and `photocollab.db` matter; `cache/` is
 rebuilt when needed. Stop the app before copying the database.
+
+## Credits
+
+Faces are found with [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
+(MIT) and compared with [SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface)
+(Apache 2.0), both from the OpenCV Zoo. The portraits in `tests/faces` are public domain, from NASA and
+the White House.
+
+Photos are compared with words by [SigLIP 2](https://huggingface.co/google/siglip2-base-patch16-256) from
+Google (Apache 2.0), in the [ONNX version](https://huggingface.co/onnx-community/siglip2-base-patch16-256-ONNX)
+by the ONNX Community.
 
 ## Development
 
 Needs [uv](https://docs.astral.sh/uv/) and ExifTool.
 
 ```sh
+uv run python photocollab/models.py models   # once, about @SZ@ MB
 uv run pytest -n 4
 SOURCE_DIR=./photos DATA_DIR=./data uv run uvicorn photocollab.main:create_app --factory --reload
 ```

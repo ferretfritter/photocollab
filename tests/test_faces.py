@@ -183,8 +183,8 @@ def test_groups_join_later_but_never_two_people_in_one_photo(site):
     with site.app.state.db.write() as con:
         con.execute("UPDATE faces SET group_id = id + 100")
     name(site, faces(site.owner, site.ids[1])[0], "Mary")
-    site.finder._join_groups()
-    site.finder._join_groups()
+    while site.finder._join_groups():
+        pass
     assert [detail(site.owner, site.ids[s])["people"] for s in (1, 2, 3)] == [["Mary"]] * 3
     site.looks[8] = [MARY, like(MARY, np.eye(8)[5], .95)]
     make_photo(site.source / "twins.jpg", 160)
@@ -246,7 +246,7 @@ def test_real_faces(tmp_path):
     x, y = middle(first)
     for angle, place in ((90, (y, 1 - x)), (180, (1 - x, 1 - y)), (270, (1 - y, x))):  # scanned sideways or upside down
         turned = look("collins.jpg", lambda i: i.rotate(angle, expand=True))
-        assert first.look @ turned.look > .9
+        assert first.look @ turned.look > .9 and turned.turn == 4 - angle // 90
         assert middle(turned) == pytest.approx(place, abs=.03)
     Image.new("RGB", (900, 600), (90, 120, 90)).save(tmp_path / "empty.jpg")
     assert engine.find(tmp_path / "empty.jpg") == []
