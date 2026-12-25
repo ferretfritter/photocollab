@@ -3,6 +3,8 @@
 The Docker image holds them, so the app itself never downloads anything.
 YuNet (MIT) finds faces and SFace (Apache 2.0) compares them. Both come from
 https://github.com/opencv/opencv_zoo and run on this machine only.
+SigLIP 2 by Google (Apache 2.0) compares photos with words. It comes from
+https://huggingface.co/onnx-community/siglip2-base-patch16-256-ONNX and also runs here.
 """
 import hashlib
 import sys
@@ -11,9 +13,14 @@ from pathlib import Path
 
 ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/4.10.0/models/"
 FINDER, COMPARER = "face_detection_yunet_2023mar.onnx", "face_recognition_sface_2021dec.onnx"
+SIGLIP = "https://huggingface.co/onnx-community/siglip2-base-patch16-256-ONNX/resolve/d1114256522a37ffa257a0a58017348ab0058db2/"
+PICTURES, TEXTS, TOKENIZER = "siglip2_base_256_vision.onnx", "siglip2_base_256_text.onnx", "siglip2_tokenizer.json"
 MODELS = {
     FINDER: (ZOO + "face_detection_yunet/" + FINDER, "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"),
     COMPARER: (ZOO + "face_recognition_sface/" + COMPARER, "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"),
+    PICTURES: (SIGLIP + "onnx/@V@", "@VH@"),
+    TEXTS: (SIGLIP + "onnx/text_model_quantized.onnx", "@TH@"),
+    TOKENIZER: (SIGLIP + "tokenizer.json", "@KH@"),
 }
 
 

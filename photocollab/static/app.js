@@ -59,10 +59,11 @@ async function undoAll(ids) {
 // ---- state ----------------------------------------------------------------
 
 const state = {
-  user: null, library: null, view: 'all', value: '', q: '', sort: 'taken', down: false,
+  user: null, library: null, view: 'all', value: '', q: '', sort: 'taken', down: false, searchSort: 'match', guessed: 0,
   photos: [], total: 0, photo: null, big: false, selecting: false, selected: new Set(), anchor: null, edit: null,
   faces: [], face: null, // the page of faces to name, and the one whose photos are shown
 };
+const sortedBy = () => (state.q ? state.searchSort : state.sort); // a search starts with the best matches
 const isOwner = () => state.user.role === 'owner';
 let listRequest = 0;
 
@@ -71,17 +72,17 @@ let listRequest = 0;
 async function loadPhotos({ more, until, all } = {}) {
   if (state.view === 'faces' && !state.q) return loadFaces();
   const request = ++listRequest, want = all ? Infinity : more ? state.photos.length + 200 : Math.max(200, state.photos.length);
-  let photos = more ? state.photos : [], total, before;
+  let photos = more ? state.photos : [], total, guessed, before;
   do {
     before = photos.length;
-    const query = new URLSearchParams({ view: state.view, value: state.value, q: state.q, sort: state.sort, down: state.down, offset: before, limit: until ? 500 : Math.min(500, want - before) });
+    const query = new URLSearchParams({ view: state.view, value: state.value, q: state.q, sort: sortedBy(), down: state.down, offset: before, limit: until ? 500 : Math.min(500, want - before) });
     const result = await api('GET', '/photos?' + query);
     if (request !== listRequest) return false;
     const known = new Set(photos.map((p) => p.id));
     photos = photos.concat(result.photos.filter((p) => !known.has(p.id)));
-    total = result.total;
+    ({ total, guessed } = result);
   } while (photos.length > before && photos.length < total && (until ? !photos.some((p) => p.id === until) : photos.length < want));
-  Object.assign(state, { photos, total });
+  Object.assign(state, { photos, total, guessed });
   return true;
 }
 
@@ -208,7 +209,7 @@ function render() {
 
 function buildShell() {
   let timer;
-  const search = h('input.field', { id: 'search', type: 'search', placeholder: 'Search people, notes, dates or filenames', 'aria-label': 'Search photos', oninput: () => {
+  const search = h('input.field', { id: 'search', type: 'search', placeholder: 'Search people, notes or things, like pool', 'aria-label': 'Search photos', oninput: () => {
     clearTimeout(timer);
     timer = setTimeout(() => { Object.assign(state, { q: search.value.trim(), big: false, photos: [] }); reload(); }, 250);
   } });
@@ -243,14 +244,15 @@ function renderMain() {
   if (state.big && state.photo) return main.replaceChildren(bigView());
   if (state.view === 'faces' && !state.q) { main.replaceChildren(facesView()); main.scrollTop = top; return; }
   const count = plural(state.total, 'photo');
-  const sort = h('select.field', { id: 'sort', onchange: (e) => { state.sort = e.target.value; reload(); } }, [['taken', 'Date taken'], ['added', 'Date added'], ['modified', 'Date modified'], ['name', 'Filename']].map(([value, text]) => h('option', { value, selected: value === state.sort }, text)));
+  const sort = h('select.field', { id: 'sort', onchange: (e) => { state[state.q ? 'searchSort' : 'sort'] = e.target.value; reload(); } }, [...(state.q ? [['match', 'Best match']] : []), ['taken', 'Date taken'], ['added', 'Date added'], ['modified', 'Date modified'], ['name', 'Filename']].map(([value, text]) => h('option', { value, selected: value === sortedBy() }, text)));
   main.replaceChildren(
-    h('.titlebar', {}, h('div', {}, h('h2', {}, title()), h('p.muted', {}, album && isOwner() ? `${count}, ${sharedWith(album)}` : count)),
+    h('.titlebar', {}, h('div', {}, h('h2', {}, title()), h('p.muted', {}, album && isOwner() ? `${count}, ${sharedWith(album)}` : count),
+      state.q && state.guessed > 0 && h('p.small.muted', {}, `${state.guessed === state.total ? 'These were' : `${state.guessed.toLocaleString()} of these ${state.guessed === 1 ? 'was' : 'were'}`} picked by what the photo seems to show, so some may be wrong.`)),
       album && isOwner() && button('Album settings', () => albumDialog(album)),
       !state.q && state.view === 'person' && isOwner() && button('Rename', renamePerson),
       isOwner() && state.total > 0 && button(state.selecting ? 'Cancel selection' : 'Select', () => { state.selecting = !state.selecting; state.selected.clear(); state.anchor = null; renderMain(); }),
       h('label.row', {}, 'Sort by', sort),
-      button(state.sort === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
+      sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
     !state.q && state.view === 'face' && state.face && !state.face.name ? h('.whois', {}, faceForm(state.face)) : '',
     state.selecting ? selectionBar() : '', state.photos.length ? grid() : emptyView());
   main.scrollTop = top;
@@ -319,7 +321,7 @@ function withFaces(photo, image, all) {
 }
 
 function emptyView() {
-  const [head, text] = state.q ? ['No photos match', 'Try a name, a year or part of a filename.']
+  const [head, text] = state.q ? ['No photos match', `Try a name, a year, or something in the photo, such as beach.${state.library.contents?.running ? ' Not every photo has been looked at yet.' : ''}`]
     : state.view === 'review' ? ['All caught up', isOwner() ? 'New suggestions from relatives will show up here.' : 'Nothing is waiting for the owner.']
       : state.view === 'album' && isOwner() ? ['This album is empty', 'Open All photos, choose Select, and add photos to it.']
         : !state.library.all ? (isOwner() ? ['No photos yet', 'Photos are copied in from the folder you connected. This starts by itself.'] : ['Nothing is shared with you yet', 'Ask the owner to share an album.']) : ['No photos here', ''];
@@ -352,7 +354,7 @@ function tile(photo) {
 }
 
 function grid() {
-  const byYear = state.sort === 'taken' && !['year', 'undated'].includes(state.view), wrap = h('div');
+  const byYear = sortedBy() === 'taken' && !['year', 'undated'].includes(state.view), wrap = h('div');
   let last, row;
   for (const photo of state.photos) {
     const group = byYear ? photo.year ?? 'Undated' : '';
@@ -632,13 +634,12 @@ function renderScan() {
   if (!box || !scan) return;
   box.replaceChildren(h('p.small.muted', { role: 'status' }, scan.running ? (scan.total ? `Copying new photos: ${scan.done.toLocaleString()} of ${scan.total.toLocaleString()}` : 'Looking for new photos')
     : [scan.error || scan.note, scan.problems ? `${plural(scan.problems, 'file')} could not be read. The container log lists them.` : ''].filter(Boolean).join(' ')),
-  finderNote(), scan.running ? '' : button('Check for new photos', () => attempt(async () => { await api('POST', '/scan'); state.library.scan.running = true; renderScan(); watchScan(); }), 'link'));
+  ...finderNote(), scan.running ? '' : button('Check for new photos', () => attempt(async () => { await api('POST', '/scan'); state.library.scan.running = true; renderScan(); watchScan(); }), 'link'));
 }
 
 function finderNote() {
-  const finder = state.library.finder;
-  if (finder?.error) return h('p.small.error', {}, finder.error);
-  return finder?.running ? h('p.small.muted', {}, `Looking for faces: ${finder.done.toLocaleString()} of ${plural(finder.total, 'photo')}`) : '';
+  return [[state.library.contents, 'Learning what photos show'], [state.library.finder, 'Looking for faces']].map(([job, text]) => (job?.error ? h('p.small.error', {}, job.error)
+    : job?.running ? h('p.small.muted', {}, `${text}: ${job.done.toLocaleString()} of ${plural(job.total, 'photo')}`) : ''));
 }
 
 let watching = false;
@@ -647,7 +648,7 @@ async function watchScan() {
   watching = true;
   try {
     loadNames().then(renderMain).catch(() => {});
-    while (state.user && (state.library.scan?.running || state.library.finder?.running)) {
+    while (state.user && (state.library.scan?.running || state.library.finder?.running || state.library.contents?.running)) {
       await new Promise((resolve) => setTimeout(resolve, state.library.scan.running ? 2000 : 5000));
       const before = state.library.all;
       state.library = await api('GET', '/library');

@@ -17,6 +17,7 @@ class Config:
     trust_exif_dates: bool = field(default_factory=lambda: _flag("TRUST_EXIF_DATES"))
 
     find_faces: bool = field(default_factory=lambda: _flag("FIND_FACES", "true"))
+    find_contents: bool = field(default_factory=lambda: _flag("FIND_CONTENTS", "true"))
     models: Path = field(default_factory=lambda: Path(os.environ.get("MODELS_DIR", Path(__file__).parent.parent / "models")))
 
     @property

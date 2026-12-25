@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from . import auth, background, dates
 from .config import Config
+from .contents import ContentFinder
 from .db import Database
 from .faces import FaceFinder, guesses
 from .library import SIZES, Library, Refused, clean_name, clean_source, clean_text
@@ -106,7 +107,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     db = Database(config.database)
     library = Library(config, db)
     finder = FaceFinder(config, db, library)
-    jobs = [finder] if config.find_faces else []
+    contents = ContentFinder(config, db, library)
+    jobs = [job for job, wanted in ((contents, config.find_contents), (finder, config.find_faces)) if wanted]
     by_address, by_name = auth.Throttle(10), auth.Throttle(50)
     stopping = threading.Event()
 
@@ -125,7 +127,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         stopping.set()
 
     app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    app.state.db, app.state.library, app.state.finder = db, library, finder
+    app.state.db, app.state.library, app.state.finder, app.state.contents = db, library, finder, contents
 
     @app.exception_handler(Refused)
     @app.exception_handler(dates.BadDate)
@@ -308,16 +310,26 @@ def create_app(config: Config | None = None) -> FastAPI:
             if is_owner:
                 result["loose"] = count("p.id NOT IN (SELECT photo_id FROM album_photos)")
                 result["scan"] = library.status
-                result["finder"] = finder.status
+                result["finder"], result["contents"] = finder.status, contents.status
         return result
 
     UNNAMED = "person_id IS NULL AND NOT hidden"
     PENDING = "p.id IN (SELECT photo_id FROM suggestions WHERE status = 'pending')"
 
+    def shown(q: str, where: str, args: list) -> dict[int, float]:
+        """Photos that show what is searched for. A search for a person's name is only about that person."""
+        wanted = q.strip().lower()
+        with db.read() as con:
+            names = [row[0].lower() for row in con.execute(
+                "SELECT DISTINCT people.name FROM people JOIN photo_people ON person_id = people.id"
+                f" JOIN photos p ON p.id = photo_id WHERE {where}", args)]
+        return {} if any(wanted in (name, *name.split()) for name in names) else contents.search(q[:200])
+
     @app.get("/api/photos")
-    def photos(view: str = "all", value: str = "", q: str = "", sort: str = "taken", down: bool = False,
+    def photos(view: str = "all", value: str = "", q: str = "", sort: str = "", down: bool = False,
                offset: int = 0, limit: int = 200, user=Depends(signed_in)):
         where, args = visible(user)
+        looks = {}
         number = int(value) if value.isdecimal() and len(value) < 10 else 0
         if q.strip():
             like = "%" + q.strip()[:100].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -326,7 +338,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             tests.append("p.id IN (SELECT photo_id FROM photo_people JOIN people ON person_id = people.id"
                          " WHERE name LIKE ? ESCAPE '\\')")
             tests.append("p.id IN (SELECT photo_id FROM suggestions WHERE kind = 'comment' AND value LIKE ? ESCAPE '\\')")
-            where, args = f"{where} AND ({' OR '.join(tests)})", args + [like] * len(tests)
+            texts, words = f"({' OR '.join(tests)})", [like] * len(tests)
+            looks = shown(q, where, args) if config.find_contents else {}
         else:
             extra = {"all": "1", "review": PENDING, "undated": "p.date IS NULL",
                      "loose": "p.id NOT IN (SELECT photo_id FROM album_photos)",
@@ -337,14 +350,23 @@ def create_app(config: Config | None = None) -> FastAPI:
             if not extra:
                 raise HTTPException(404, "That view was not found.")
             where, args = f"{where} AND {extra}", args + ([number] if "?" in extra else [])
-        order = SORTS.get(sort, SORTS["taken"]).format("DESC" if down else "ASC")
+        order, order_args, guessed = SORTS.get(sort, SORTS["taken"]).format("DESC" if down else "ASC"), [], 0
         with db.read() as con:
+            if q.strip():  # photos with the words in their details, and photos that show what the words say
+                con.execute("CREATE TEMP TABLE shown (photo_id INTEGER PRIMARY KEY, fit REAL NOT NULL)")
+                con.executemany("INSERT INTO shown VALUES (?, ?)", looks.items())
+                if sort == "match":
+                    order = f"{texts} DESC, (SELECT fit FROM shown WHERE photo_id = p.id) DESC, {SORTS['taken'].format('ASC')}"
+                    order_args = words
+                guessed = con.execute(f"SELECT count(*) FROM photos p WHERE {where} AND p.id IN (SELECT photo_id FROM shown)"
+                                      f" AND NOT {texts}", args + words).fetchone()[0]
+                where, args = f"{where} AND ({texts} OR p.id IN (SELECT photo_id FROM shown))", args + words
             total = con.execute(f"SELECT count(*) FROM photos p WHERE {where}", args).fetchone()[0]
             rows = con.execute(
                 "SELECT p.id, p.name, p.width, p.height, p.date_label, p.year, (SELECT count(*) FROM suggestions s"
                 f" WHERE s.photo_id = p.id AND s.status = 'pending') AS pending FROM photos p WHERE {where}"
-                f" ORDER BY {order} LIMIT ? OFFSET ?", [*args, max(1, min(limit, 500)), max(0, offset)])
-            return {"total": total, "photos": [dict(row) for row in rows]}
+                f" ORDER BY {order} LIMIT ? OFFSET ?", [*args, *order_args, max(1, min(limit, 500)), max(0, offset)])
+            return {"total": total, "guessed": guessed, "photos": [dict(row) for row in rows]}
 
     @app.get("/api/photos/{photo_id}")
     def photo(photo_id: int, user=Depends(signed_in)):

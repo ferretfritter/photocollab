@@ -10,6 +10,8 @@ dependencies = [
     "pillow-heif>=0.21",
     "opencv-python-headless>=5.1.0.95",
     "numpy>=2.5.5",
+    "onnxruntime>=1.32.0",
+    "tokenizers>=1.0.1",
 ]
 
 [dependency-groups]
