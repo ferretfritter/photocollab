@@ -3,6 +3,7 @@
 services:
   photocollab:
     image: ghcr.io/ferretfritter/photocollab:latest
+    pull_policy: always                     # get the newest version at every start
     user: "568:568"                         # the TrueNAS apps user
     restart: unless-stopped
     ports:
