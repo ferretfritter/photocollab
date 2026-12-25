@@ -55,7 +55,7 @@ class Engine:
     def text(self, words: str) -> np.ndarray:
         with self.lock:
             if not self.texts:
-                self.tokenizer = Tokenizer.from_file(str(self.folder / models.TOKENIZER))
+                self.tokenizer = Tokenizer.from_file(str(self.folder / models.TOKENIZER)).compile()
                 self.texts = self._load(models.TEXTS)
         looks = []
         for wording in (words.lower(), f"a photo of {words.lower()}"):  # the two together do a little better than either

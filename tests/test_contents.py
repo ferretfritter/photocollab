@@ -116,6 +116,8 @@ def test_each_photo_is_looked_at_once_and_a_broken_one_is_not_tried_again(site):
 @pytest.mark.skipif(not (MODELS / models.PICTURES).exists(), reason="the models are not downloaded")
 def test_the_real_model_tells_photos_apart():
     engine = Engine(MODELS)
+    assert engine.text("pool").shape == (768,)
+    assert engine.tokenizer.encode("a swimming pool", add_special_tokens=False).ids[:4] == [235250, 18829, 8719, 0]  # as in training
     collins, obama = engine.picture(SAMPLES / "collins.jpg"), engine.picture(SAMPLES / "obama.jpg")
     astronaut, president = engine.text("an astronaut in a space suit"), engine.text("a man in a suit and tie")
     assert collins @ astronaut > ALIKE > obama @ astronaut
