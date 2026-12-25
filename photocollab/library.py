@@ -91,6 +91,7 @@ class Library:
             return
         try:
             self.status.update(running=True, done=0, total=0, added=0, problems=0, error=None, note=None)
+            self._redate()
             new = self._new_files()
             self.status["total"] = len(new)
             for start in range(0, len(new), 50):
@@ -176,6 +177,31 @@ class Library:
             names = ", ".join(sorted(blocked)[:3]) + (" and others" if len(blocked) > 3 else "")
             parts.append(f"User {os.getuid()} is not allowed to open {len(blocked):,} folder{'s' * (len(blocked) != 1)}: {names}.")
         return " ".join(parts)
+
+    def _redate(self) -> None:
+        """File photos again if their name now says more than when they were imported. Photos people changed are left alone."""
+        untouched, moved = "SELECT * FROM photos WHERE modified_at = added_at", 0
+        with self.db.read() as con:
+            rows = con.execute(f"{untouched} ORDER BY original").fetchall()
+        for row in rows:
+            date, _ = dates.from_path(row["original"])
+            if not date or date == (json.loads(row["date"]) if row["date"] else None):
+                continue
+            with self.change() as con:
+                if not con.execute(f"{untouched} AND id = ?", (row["id"],)).fetchone():
+                    continue
+                path = self.choose_path(con, date, row["source"], row["original"], row["id"])
+                con.execute("UPDATE photos SET path = ?, name = ?, date = ?, date_label = ?, taken = ?, year = ? WHERE id = ?",
+                            (path, Path(path).name, *self._date_columns(date), row["id"]))
+                if path != row["path"]:
+                    current, final = self.config.library / row["path"], self.config.library / path
+                    final.parent.mkdir(parents=True, exist_ok=True)
+                    self._new = final
+                    shutil.copyfile(current, final)
+                    self._old = current
+            moved += 1
+        if moved:
+            log.info("Read better dates from the names of %d photos", moved)
 
     def _import_one(self, name: str, stat, tags: dict) -> None:
         original = self.config.source / name

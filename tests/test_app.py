@@ -293,3 +293,46 @@ def test_scan_reports_what_it_may_not_open_and_retries(tmp_path):
     (source / "two.jpg").chmod(0o644)
     library.scan()
     assert library.status["added"] == 2 and library.status["problems"] == 0
+
+
+@pytest.mark.parametrize("path, label", [
+    ("1940s/1949/12/19491203-120100_p_sc_15alqpp3xg_d5-5.jpg", "December 3, 1949"),
+    ("1950s/1958/12/19581200-120100_s_sc_14alqppbkt_d1-2.jpg", "December 1958"),
+    ("1960s/19650701-120000_s_sc_14alqppbkt_d2-2.jpg", "July 1965"),
+    ("1960s/1961/19610100-JAN1961S18NEW YEARS.jpg", "January 1961"),
+    ("1960s/1962/19620000-01258_p_15alqpp3xg1256_r.jpg", "1962"),
+    ("1950s/1958/00/1958-01235_p_15alqpp3xg1233_r.jpg", "1958"),
+    ("1950s/1959/19590405.jpg", "April 5, 1959"),
+    ("1960s/1961/jul1961.jpg", "July 1961"),
+    ("1960s/1962/1962 - dec.jpg", "December 1962"),
+    ("1960s/1960/JUN1960S3-1959PENCIL.jpg", "June 1960"),
+    ("1960s/1960/19601399-x.jpg", "1960"),
+    ("1950s/1954_1962/CANADA-10.jpg", ""),
+    ("orders/SCANCAFE_ORDERS_1___2_000002.jpg", ""),
+    ("orders/20491203-1.jpg", ""),
+])
+def test_dates_in_hand_made_names(path, label):
+    assert dates.label(dates.from_path(path)[0]) == label
+
+
+def test_photos_already_imported_are_filed_again_unless_someone_changed_them(tmp_path, monkeypatch):
+    source = tmp_path / "photos"
+    for i in range(3):
+        make_photo(source / f"1950s/19591227-120{i}00_s_sc_x_d1-2.jpg", 10 + 90 * i)
+    app = create_app(Config(source=source, data=tmp_path / "data", scan_minutes=0))
+    library, owner = app.state.library, TestClient(app, headers=HEADERS)
+    owner.post("/api/setup", json={"username": "Owner", "password": "long enough"})
+    with monkeypatch.context() as old:
+        old.setattr(dates, "from_path", lambda path: (None, None))
+        library.scan()
+    photos = owner.get("/api/photos").json()["photos"]
+    assert all(p["name"].startswith("19591227-") and not p["date_label"] for p in photos)
+    changed = next(p["id"] for p in photos if "-120000" in p["name"])
+    owner.post("/api/photos/change", json={"ids": [changed], "date": SUMMER})
+
+    library.scan()
+    assert {p["name"]: p["date_label"] for p in owner.get("/api/photos").json()["photos"]} == {
+        "19780701_000000_sc.jpg": "Summer 1978", "19591227_000000_sc.jpg": "December 27, 1959",
+        "19591227_000001_sc.jpg": "December 27, 1959"}
+    assert sorted(p.name for p in (tmp_path / "data/library").rglob("*.jpg")) == [
+        "19591227_000000_sc.jpg", "19591227_000001_sc.jpg", "19780701_000000_sc.jpg"]

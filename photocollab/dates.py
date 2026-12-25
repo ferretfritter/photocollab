@@ -88,8 +88,45 @@ def from_moment(when: datetime) -> dict:
     return clean(value)
 
 
+_YEAR = r"(1[89]\d\d|20\d\d)"
+_MONTH = "(" + "|".join(name for month in MONTHS for name in (month, month[:3])) + "|Sept)"
+_DATED_NAME = re.compile(_YEAR + r"(\d\d)(\d\d)(?!\d)")
+_MONTH_YEAR = re.compile(rf"(?<![a-z]){_MONTH}[ ._-]*{_YEAR}(?!\d)", re.IGNORECASE)
+_YEAR_MONTH = re.compile(rf"(?<!\d){_YEAR}[ ._-]*{_MONTH}(?![a-z])", re.IGNORECASE)
+
+
+def _month_number(name: str) -> int:
+    return next(i for i, month in enumerate(MONTHS, 1) if month.lower().startswith(name.lower()[:3]))
+
+
+def _written_dates(folders: list[str], stem: str):
+    """Dates in a hand-made filename or its folders, the most trustworthy first. Some may not be real dates."""
+    if match := _DATED_NAME.match(stem):
+        year, month, day = match.groups()
+        if month == "00":
+            yield {"k": "year", "y": year}
+        elif day in ("00", "01"):  # both are used to mean that the day is not known
+            yield {"k": "month", "y": year, "m": month}
+        else:
+            yield {"k": "day", "y": year, "m": month, "d": day}
+    if match := _MONTH_YEAR.search(stem):
+        yield {"k": "month", "y": match[2], "m": _month_number(match[1])}
+    if match := _YEAR_MONTH.search(stem):
+        yield {"k": "month", "y": match[1], "m": _month_number(match[2])}
+    if len(folders) >= 2 and re.fullmatch(_YEAR, folders[-2]) and re.fullmatch(r"\d{1,2}", folders[-1]):
+        if int(folders[-1]):
+            yield {"k": "month", "y": folders[-2], "m": folders[-1]}
+        else:
+            yield {"k": "year", "y": folders[-2]}
+    if folders and re.fullmatch(_YEAR, folders[-1]):
+        yield {"k": "year", "y": folders[-1]}
+
+
 def from_path(path: str) -> tuple[dict | None, str | None]:
-    """Read a date and a source from yyyymmdd_hhmmss_source or a yyyy/mm folder."""
+    """Read a date and a source from yyyymmdd_hhmmss_source, another dated filename, or a yyyy or yyyy/mm folder.
+
+    Only yyyymmdd_hhmmss_source has a real time. In names such as 19591227-120100_p_sc the time just numbers the scans.
+    """
     *folders, name = path.split("/")
     stem = name.rsplit(".", 1)[0]
     match = re.fullmatch(r"(\d{8})_(\d{6})(?:_([A-Za-z0-9-]+))?", stem)
@@ -98,9 +135,9 @@ def from_path(path: str) -> tuple[dict | None, str | None]:
             return from_moment(datetime.strptime(match[1] + match[2], "%Y%m%d%H%M%S")), (match[3] or "").lower() or None
         except ValueError:
             pass
-    if len(folders) >= 2 and re.fullmatch(r"\d{4}", folders[-2]) and re.fullmatch(r"\d{1,2}", folders[-1]):
+    for value in _written_dates(folders, stem):
         try:
-            return clean({"k": "month", "y": folders[-2], "m": folders[-1]}), None
+            return clean(value), None
         except BadDate:
-            pass
+            continue
     return None, None
