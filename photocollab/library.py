@@ -185,7 +185,8 @@ class Library:
             rows = con.execute(f"{untouched} ORDER BY original").fetchall()
         for row in rows:
             date, _ = dates.from_path(row["original"])
-            if not date or date == (json.loads(row["date"]) if row["date"] else None):
+            old = json.loads(row["date"]) if row["date"] else None
+            if not date or date == old or old and dates.within(old, date):
                 continue
             with self.change() as con:
                 if not con.execute(f"{untouched} AND id = ?", (row["id"],)).fetchone():
@@ -229,15 +230,17 @@ class Library:
     def _guess_date(self, name: str, tags: dict) -> tuple[dict | None, str | None]:
         """A date from the filename or folder, else one in the file that is not just the scan date."""
         date, source = dates.from_path(name)
-        if date:
+        if date and date["k"] not in ("year", "range"):
             return date, source
         try:
             when = datetime.strptime(str(tags.get("DateTimeOriginal", ""))[:19], "%Y:%m:%d %H:%M:%S")
             if self.config.trust_exif_dates or when.year < 2000:
-                return dates.from_moment(when), source
+                exact = dates.from_moment(when)
+                if not date or dates.within(exact, date) and (when.month, when.day) != (1, 1):
+                    return exact, source
         except ValueError:
             pass
-        return None, source
+        return date, source
 
     def _add(self, name: str, incoming: Path, digest: str, tags: dict) -> None:
         with Image.open(incoming) as image:

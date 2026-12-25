@@ -44,11 +44,12 @@ is used.
 
 An approximate date is filed at the start of its period: summer 1978 becomes
 `1978/07/19780701_000000_sc.jpg`. Winter, spring, summer and fall start in January, April,
-July and October.
+July and October. A range such as 1960 to 1962 is filed under its first year.
 
 When a photo is copied in, its date comes from its filename (`yyyymmdd_hhmmss`, or hand-made
 names such as `19591227-120100_s_sc`, `19600600-JUN1960S10` and `1962 - dec`, where day `00` or
-`01` means that only the month is known), then a `yyyy/mm` or `yyyy` folder, then the date inside the file. Scanners often
+`01` means that only the month is known), then a `yyyy/mm`, `yyyy` or
+`yyyy_yyyy` folder, then the date inside the file. Scanners often
 record the day of the scan there, so dates from 2000 on are ignored unless
 `TRUST_EXIF_DATES` is `true`.
 

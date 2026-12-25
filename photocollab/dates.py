@@ -1,8 +1,9 @@
 """Exact and approximate dates.
 
-A date is a dict: k is the precision ("day", "month", "season", "year" or
-"about"), y the year, and m, d, s and t the month, day, season and "HH:MM:SS"
-time where the precision uses them. A season is stored as its first month.
+A date is a dict: k is the precision ("day", "month", "season", "year",
+"about" or "range"), y the year, and m, d, s and t the month, day, season and
+"HH:MM:SS" time where the precision uses them. A season is stored as its first
+month. A range of years also has its last year, to.
 """
 import re
 from calendar import monthrange
@@ -33,9 +34,11 @@ def clean(value) -> dict:
     if not isinstance(value, dict):
         raise BadDate("Enter a date.")
     kind = value.get("k")
-    if kind not in ("day", "month", "season", "year", "about"):
+    if kind not in ("day", "month", "season", "year", "about", "range"):
         raise BadDate("Choose how exact the date is.")
     result = {"k": kind, "y": _int(value.get("y"), FIRST_YEAR, date.today().year, "year")}
+    if kind == "range":
+        result["to"] = _int(value.get("to"), result["y"] + 1, date.today().year, "last year, after the first one")
     if kind == "season":
         result["s"] = _int(value.get("s"), 1, 10, "season")
         if result["s"] not in SEASONS:
@@ -64,6 +67,8 @@ def label(value: dict | None) -> str:
         return f"{MONTHS[value['m'] - 1]} {year}"
     if value["k"] == "season":
         return f"{SEASONS[value['s']]} {year}"
+    if value["k"] == "range":
+        return f"{year} to {value['to']}"
     return f"About {year}" if value["k"] == "about" else str(year)
 
 
@@ -72,6 +77,12 @@ def moment(value: dict) -> datetime:
     month = value["s"] if value["k"] == "season" else value.get("m", 1)
     hour, minute, second = map(int, (value.get("t") or "00:00:00").split(":"))
     return datetime(value["y"], month, value.get("d", 1), hour, minute, second)
+
+
+def within(value: dict, wider: dict) -> bool:
+    """Whether a date only makes a year or a range of years more exact."""
+    return (wider["k"] in ("year", "range") and value["k"] in ("day", "month", "season")
+            and wider["y"] <= value["y"] <= wider.get("to", wider["y"]))
 
 
 def partial(value: dict) -> str:
@@ -120,10 +131,12 @@ def _written_dates(folders: list[str], stem: str):
             yield {"k": "year", "y": folders[-2]}
     if folders and re.fullmatch(_YEAR, folders[-1]):
         yield {"k": "year", "y": folders[-1]}
+    if folders and (match := re.fullmatch(_YEAR + r"\s*[_-]\s*" + _YEAR, folders[-1])):
+        yield {"k": "range", "y": match[1], "to": match[2]}
 
 
 def from_path(path: str) -> tuple[dict | None, str | None]:
-    """Read a date and a source from yyyymmdd_hhmmss_source, another dated filename, or a yyyy or yyyy/mm folder.
+    """Read a date and a source from yyyymmdd_hhmmss_source, another dated filename, or a yyyy/mm, yyyy or yyyy_yyyy folder.
 
     Only yyyymmdd_hhmmss_source has a real time. In names such as 19591227-120100_p_sc the time just numbers the scans.
     """

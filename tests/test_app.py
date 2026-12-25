@@ -307,7 +307,10 @@ def test_scan_reports_what_it_may_not_open_and_retries(tmp_path):
     ("1960s/1962/1962 - dec.jpg", "December 1962"),
     ("1960s/1960/JUN1960S3-1959PENCIL.jpg", "June 1960"),
     ("1960s/1960/19601399-x.jpg", "1960"),
-    ("1950s/1954_1962/CANADA-10.jpg", ""),
+    ("1950s/1954_1962/CANADA-10.jpg", "1954 to 1962"),
+    ("1960s/1960_1962/SCANCAFE_ORDERS_1___2_000002.jpg", "1960 to 1962"),
+    ("1960s/1963_1964/19650900-.jpg", "September 1965"),
+    ("1960s/1964_1963/x.jpg", ""),
     ("orders/SCANCAFE_ORDERS_1___2_000002.jpg", ""),
     ("orders/20491203-1.jpg", ""),
 ])
@@ -336,3 +339,27 @@ def test_photos_already_imported_are_filed_again_unless_someone_changed_them(tmp
         "19591227_000001_sc.jpg": "December 27, 1959"}
     assert sorted(p.name for p in (tmp_path / "data/library").rglob("*.jpg")) == [
         "19591227_000000_sc.jpg", "19591227_000001_sc.jpg", "19780701_000000_sc.jpg"]
+
+
+def test_year_ranges(tmp_path):
+    source = tmp_path / "photos"
+    make_photo(source / "1960_1962/a.jpg", 10)
+    make_photo(source / "1960_1962/b.jpg", 100, ["-EXIF:DateTimeOriginal=1961:12:28 12:00:00"])
+    make_photo(source / "1960_1962/c.jpg", 200, ["-EXIF:DateTimeOriginal=1975:05:06 10:00:00"])
+    app = create_app(Config(source=source, data=tmp_path / "data", scan_minutes=0))
+    owner = TestClient(app, headers=HEADERS)
+    owner.post("/api/setup", json={"username": "Owner", "password": "long enough"})
+
+    def names():
+        return {p["name"]: p["date_label"] for p in owner.get("/api/photos").json()["photos"]}
+
+    expected = {"19600101_000000_sc.jpg": "1960 to 1962", "19600101_000001_sc.jpg": "1960 to 1962",
+                "19611228_120000_sc.jpg": "December 28, 1961 at 12:00"}
+    for _ in range(2):  # a second look must not make the date inside the file vaguer
+        app.state.library.scan()
+        assert names() == expected
+    first = owner.get("/api/photos").json()["photos"][0]["id"]
+    change = lambda to: owner.post("/api/photos/change", json={"ids": [first], "date": {"k": "range", "y": 1970, "to": to}})
+    assert change(1970).status_code == 400
+    assert change(1972).status_code == 200
+    assert "Approximate date: 1970 to 1972" in str(tags(tmp_path / "data/library/1970/01/19700101_000000_sc.jpg"))

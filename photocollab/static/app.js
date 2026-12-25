@@ -308,12 +308,12 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 
 // A date editor. `value()` returns the date, and `preview` may add a line about it.
 function dateEditor(start, preview) {
-  const now = { k: 'day', y: '', m: 6, d: 1, s: 7, t: '', ...start }, fields = h('.row', { style: 'align-items: flex-end' }), note = h('p.small.muted.wrap', { 'aria-live': 'polite' }), choices = h('.choices');
+  const now = { k: 'day', y: '', m: 6, d: 1, s: 7, t: '', to: '', ...start }, fields = h('.row', { style: 'align-items: flex-end' }), note = h('p.small.muted.wrap', { 'aria-live': 'polite' }), choices = h('.choices');
   let turn = 0;
-  const value = () => { const { k, y, m, d, s, t } = now; return { k, y: +y, ...(k === 'day' ? { m: +m, d: +d, t } : k === 'month' ? { m: +m } : k === 'season' ? { s: +s } : {}) }; };
+  const value = () => { const { k, y, m, d, s, t } = now; return { k, y: +y, ...(k === 'day' ? { m: +m, d: +d, t } : k === 'month' ? { m: +m } : k === 'season' ? { s: +s } : k === 'range' ? { to: +now.to } : {}) }; };
   const say = async () => {
     const mine = ++turn;
-    if (!/^\d{4}$/.test(String(now.y))) { note.textContent = 'Enter a four-digit year.'; return; }
+    if (![now.y, ...(now.k === 'range' ? [now.to] : [])].every((y) => /^\d{4}$/.test(String(y)))) { note.textContent = 'Enter a four-digit year.'; return; }
     note.textContent = '';
     if (!preview) return;
     const text = await preview(value()).catch((e) => e.message);
@@ -322,12 +322,13 @@ function dateEditor(start, preview) {
   const control = (key, text, node, width) => { node.id = 'date-' + key; node.value = now[key]; node.classList.add('field'); node.addEventListener('input', () => { now[key] = node.value; say(); }); return h('label', { style: `flex: ${width}` }, text, node); };
   const options = (pairs) => h('select', {}, pairs.map(([v, text]) => h('option', { value: v }, text)));
   const draw = () => {
-    choices.replaceChildren(...[['day', 'Exact day'], ['month', 'Month'], ['season', 'Season'], ['year', 'Year'], ['about', 'About a year']].map(([k, text]) => h('button', { type: 'button', 'aria-pressed': String(k === now.k), onclick: () => { now.k = k; draw(); } }, text)));
+    choices.replaceChildren(...[['day', 'Exact day'], ['month', 'Month'], ['season', 'Season'], ['year', 'Year'], ['about', 'About a year'], ['range', 'Range of years']].map(([k, text]) => h('button', { type: 'button', 'aria-pressed': String(k === now.k), onclick: () => { now.k = k; draw(); } }, text)));
     fields.replaceChildren(...[
       now.k === 'season' && control('s', 'Season', options([[1, 'Winter'], [4, 'Spring'], [7, 'Summer'], [10, 'Fall']]), '1 1 110px'),
       ['day', 'month'].includes(now.k) && control('m', 'Month', options(MONTHS.map((name, i) => [i + 1, name])), '1 1 110px'),
       now.k === 'day' && control('d', 'Day', h('input', { inputMode: 'numeric', maxLength: 2 }), '0 1 64px'),
-      control('y', 'Year', h('input', { inputMode: 'numeric', maxLength: 4 }), '0 1 84px'),
+      control('y', now.k === 'range' ? 'First year' : 'Year', h('input', { inputMode: 'numeric', maxLength: 4 }), '0 1 84px'),
+      now.k === 'range' && control('to', 'Last year', h('input', { inputMode: 'numeric', maxLength: 4 }), '0 1 84px'),
       now.k === 'day' && control('t', 'Time, if known', h('input', { type: 'time' }), '0 1 130px')].filter(Boolean));
     say();
   };
