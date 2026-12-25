@@ -50,7 +50,7 @@ header .account { margin-left: auto; }
 .nav { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 4px 10px; border: 0; border-radius: 8px; background: none; text-align: left; }
 .nav:hover { background: var(--well); }
 .nav[aria-current=true] { background: var(--tint); color: var(--deep); font-weight: 600; }
-.nav span:first-child { flex: 1; overflow-wrap: anywhere; }
+.nav .name { flex: 1; overflow-wrap: anywhere; }
 .count { font-size: 13px; font-weight: 400; color: var(--muted); }
 .count.hot { min-width: 24px; padding: 1px 7px; border-radius: 12px; background: var(--rust); color: #fff; font-weight: 600; text-align: center; }
 
@@ -85,9 +85,33 @@ main { background: var(--well); padding: 18px 20px 90px; }
 .person { display: inline-flex; align-items: center; min-height: 40px; border: 1px solid #bdbdb7; border-radius: 20px; background: #fff; }
 .person button { min-height: 38px; padding: 0 12px; border: 0; background: none; }
 .person button + button { padding: 0 12px 0 2px; color: var(--muted); }
+.results:empty { display: none; }
+.results { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.results button { padding: 9px 12px; border: 0; background: #fff; text-align: left; overflow-wrap: anywhere; }
+.results button + button { border-top: 1px solid var(--line); }
+.results button:hover, .results button:focus-visible { background: var(--tint); }
+.results button:focus-visible { outline-offset: -3px; }
+.results span { display: block; }
 .facts { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 6px 10px; font-size: 14px; }
 .facts dt { color: var(--muted); }
 .facts dd { overflow-wrap: anywhere; }
+
+.avatar { flex: none; width: 30px; height: 30px; border-radius: 50%; object-fit: cover; background: #d9d9d4; }
+.person .avatar { margin-left: 5px; }
+.person .avatar + button { padding-left: 8px; }
+.person.unnamed { border-style: dashed; }
+form .avatar { width: 64px; height: 64px; }
+.framed { position: relative; width: fit-content; max-width: 100%; margin: 0 auto; }
+.big .framed { margin-top: 12px; }
+.big .framed img { margin: 0; }
+.face { position: absolute; padding: 0; border: 2px solid #fff; border-radius: 8px; background: none; box-shadow: 0 0 0 1px rgb(0 0 0 / .45); }
+.face:hover { border-color: #7c9bff; }
+.face span { position: absolute; top: 100%; left: 50%; transform: translate(-50%, 5px); padding: 1px 7px; border-radius: 6px; background: var(--ink); color: #fff; font-size: 13px; white-space: nowrap; }
+.faces { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 14px; }
+.faces button { display: flex; flex-direction: column; align-items: center; padding: 14px 8px; border: 1px solid var(--line); border-radius: 12px; background: #fff; overflow-wrap: anywhere; }
+.faces button:hover { background: var(--tint); }
+.faces img { width: 96px; height: 96px; margin-bottom: 8px; border-radius: 50%; object-fit: cover; background: #d9d9d4; }
+.whois { max-width: 460px; margin-bottom: 18px; padding: 16px; border-radius: 12px; background: #fff; }
 
 .signin { min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; background: var(--well); }
 .signin form { width: min(380px, 100%); padding: 28px; border-radius: 12px; background: #fff; }
@@ -105,6 +129,7 @@ dialog ul { margin: 0; padding: 0; list-style: none; }
 
 @media (max-width: 1080px) { .app { grid-template-columns: 200px minmax(0, 1fr) 320px; } }
 @media (max-width: 820px) {
+  .face.unknown span { display: none; }
   .phone { display: inline-block; }
   .app { grid-template-columns: minmax(0, 1fr); }
   .left, .right { display: none; }

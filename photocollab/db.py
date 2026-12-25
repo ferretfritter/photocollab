@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS photos (
   path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
   date TEXT, date_label TEXT NOT NULL DEFAULT '', taken TEXT, year INTEGER,
   source TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
-  added_at REAL NOT NULL, modified_at REAL NOT NULL);
+  added_at REAL NOT NULL, modified_at REAL NOT NULL,
+  location TEXT, location_label TEXT NOT NULL DEFAULT '', location_checked INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS photos_taken ON photos (taken);
 CREATE INDEX IF NOT EXISTS photos_year ON photos (year);
 CREATE TABLE IF NOT EXISTS seen_files (
@@ -37,7 +38,7 @@ CREATE TABLE IF NOT EXISTS album_users (
   user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, PRIMARY KEY (album_id, user_id));
 CREATE TABLE IF NOT EXISTS suggestions (
   id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
-  user_id INTEGER NOT NULL REFERENCES users, kind TEXT NOT NULL CHECK (kind IN ('date', 'person', 'comment')),
+  user_id INTEGER NOT NULL REFERENCES users, kind TEXT NOT NULL,
   value TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'declined', 'note')),
   created_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS suggestions_photo ON suggestions (photo_id, status);
@@ -45,7 +46,23 @@ CREATE TABLE IF NOT EXISTS changes (
   id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
   before TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS changes_photo ON changes (photo_id);
+CREATE TABLE IF NOT EXISTS face_scans (
+  photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE, problem TEXT);
+CREATE TABLE IF NOT EXISTS contents (
+  photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE, model TEXT NOT NULL, look BLOB, problem TEXT);
+CREATE TABLE IF NOT EXISTS faces (
+  id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE, group_id INTEGER NOT NULL,
+  person_id INTEGER REFERENCES people ON DELETE SET NULL, x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
+  score REAL NOT NULL, look BLOB NOT NULL, turn INTEGER NOT NULL DEFAULT 0,
+  hidden INTEGER NOT NULL DEFAULT 0, fixed INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS faces_photo ON faces (photo_id);
+CREATE INDEX IF NOT EXISTS faces_group ON faces (group_id);
+CREATE INDEX IF NOT EXISTS faces_person ON faces (person_id);
 """
+# Columns added to tables that older versions already made.
+ADDED = {"suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL"},
+         "photos": {"location": "TEXT", "location_label": "TEXT NOT NULL DEFAULT ''",
+                    "location_checked": "INTEGER NOT NULL DEFAULT 0"}}
 
 
 class Database:
@@ -55,6 +72,31 @@ class Database:
         with self.read() as con:
             con.execute("PRAGMA journal_mode = WAL")
             con.executescript(SCHEMA)
+            self._migrate(con)
+
+    @staticmethod
+    def _migrate(con) -> None:
+        """Bring a database made by an earlier version up to date."""
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            for table, added in ADDED.items():
+                there = {row["name"] for row in con.execute(f"PRAGMA table_info({table})")}
+                for column, kind in added.items():
+                    if column not in there:
+                        con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+            made = con.execute("SELECT sql FROM sqlite_master WHERE name = 'suggestions'").fetchone()["sql"]
+            limit = " CHECK (kind IN ('date', 'person', 'comment'))"  # it kept out new kinds of suggestions
+            if limit in made:
+                con.execute(made.replace(limit, "").replace("suggestions", "suggestions_new", 1))
+                con.execute("INSERT INTO suggestions_new SELECT * FROM suggestions")
+                con.execute("DROP TABLE suggestions")
+                con.execute("ALTER TABLE suggestions_new RENAME TO suggestions")
+                con.execute("CREATE INDEX suggestions_photo ON suggestions (photo_id, status)")
+            con.execute("CREATE INDEX IF NOT EXISTS photos_location ON photos (location_label)")
+            con.execute("COMMIT")
+        except BaseException:
+            con.execute("ROLLBACK")
+            raise
 
     def _connect(self) -> sqlite3.Connection:
         con = sqlite3.connect(self.path, timeout=30, isolation_level=None, check_same_thread=False)
