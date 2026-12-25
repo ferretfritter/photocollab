@@ -27,7 +27,7 @@ def vector(**parts):
 class PretendEngine:
     """Knows what a test put in each photo by its color. Words are found on their own axis."""
 
-    shows = {1: vector(pool=.2), 2: vector(pool=.4), 3: vector(snow=.3), 4: vector(pool=ALIKE - .01)}
+    shows = {1: vector(pool=.2), 2: vector(pool=.22), 3: vector(snow=.3), 4: vector(pool=ALIKE - .01, dog=.1), 6: vector(pool=.5)}
 
     def picture(self, path):
         with Image.open(path) as image:
@@ -37,7 +37,7 @@ class PretendEngine:
         return self.shows[shade]
 
     def text(self, words):
-        return np.eye(4, dtype=np.float32)[["pool", "snow", "dog"].index(words) if words in ("pool", "snow", "dog") else 2]
+        return np.eye(4, dtype=np.float32)[["pool", "snow", "dog"].index(words) if words in ("pool", "snow", "dog") else 3] * (1 if words in ("pool", "snow", "dog") else 0)
 
 
 @pytest.fixture
@@ -69,7 +69,8 @@ def test_photos_are_found_by_what_they_show(site):
     assert search(site.owner, " Pool ") == ([2, 1], 2)  # the best match first
     assert search(site.owner, "pool", limit=1, offset=1) == ([1], 2)
     assert search(site.owner, "pool", sort="name") == ([1, 2], 2)
-    assert search(site.owner, "dog") == ([], 0)
+    assert search(site.owner, "dog") == ([4], 1)
+    assert search(site.owner, "cat") == ([], 0)
     assert site.owner.get(f"/api/photos/{site.ids[1]}").json()["modified_at"] == before
     assert site.contents.status["done"] == 5
 
@@ -78,6 +79,14 @@ def test_relatives_find_only_photos_shared_with_them(site):
     site.contents.look()
     assert search(site.carol, "pool") == ([1], 1)
     assert search(site.carol, "snow") == ([3], 1)
+
+
+def test_much_worse_matches_are_left_out_but_not_because_of_photos_a_relative_cannot_see(site):
+    make_photo(site.app.state.library.config.source / "6.jpg", 120)
+    site.app.state.library.scan()
+    site.contents.look()
+    assert search(site.owner, "pool") == ([6], 1)
+    assert search(site.carol, "pool") == ([1], 1)
 
 
 def test_photos_with_the_words_come_first(site):

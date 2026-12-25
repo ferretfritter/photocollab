@@ -334,7 +334,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             names = [row[0].lower() for row in con.execute(
                 "SELECT DISTINCT people.name FROM people JOIN photo_people ON person_id = people.id"
                 f" JOIN photos p ON p.id = photo_id WHERE {where}", args)]
-        return {} if any(wanted in (name, *name.split()) for name in names) else contents.search(q[:200])
+            if any(wanted in (name, *name.split()) for name in names):
+                return {}
+            among = [row[0] for row in con.execute(f"SELECT p.id FROM photos p WHERE {where}", args)]
+        return contents.search(q[:200], among)
 
     @app.get("/api/photos")
     def photos(view: str = "all", value: str = "", q: str = "", sort: str = "", down: bool = False,

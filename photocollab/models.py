@@ -5,6 +5,7 @@ YuNet (MIT) finds faces and SFace (Apache 2.0) compares them. Both come from
 https://github.com/opencv/opencv_zoo and run on this machine only.
 SigLIP 2 by Google (Apache 2.0) compares photos with words. It comes from
 https://huggingface.co/onnx-community/siglip2-base-patch16-256-ONNX and also runs here.
+Its half for words is the small version, as that is just as good. The small version of the half for photos is much worse.
 """
 import hashlib
 import sys
@@ -18,9 +19,9 @@ PICTURES, TEXTS, TOKENIZER = "siglip2_base_256_vision.onnx", "siglip2_base_256_t
 MODELS = {
     FINDER: (ZOO + "face_detection_yunet/" + FINDER, "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"),
     COMPARER: (ZOO + "face_recognition_sface/" + COMPARER, "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"),
-    PICTURES: (SIGLIP + "onnx/@V@", "@VH@"),
-    TEXTS: (SIGLIP + "onnx/text_model_quantized.onnx", "@TH@"),
-    TOKENIZER: (SIGLIP + "tokenizer.json", "@KH@"),
+    PICTURES: (SIGLIP + "onnx/vision_model.onnx", "f5cb16728a704703f05516ded628397e11dbca4de2eb5db04b0c0bcee988aa7a"),
+    TEXTS: (SIGLIP + "onnx/text_model_quantized.onnx", "6f59b39d880c413042314b79302b74d0dd93b273caf8fbfdb1eb2df61a7fefd4"),
+    TOKENIZER: (SIGLIP + "tokenizer.json", "cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322"),
 }
 
 

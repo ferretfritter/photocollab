@@ -132,7 +132,7 @@ by the ONNX Community.
 Needs [uv](https://docs.astral.sh/uv/) and ExifTool.
 
 ```sh
-uv run python photocollab/models.py models   # once, about @SZ@ MB
+uv run python photocollab/models.py models   # once, about 730 MB
 uv run pytest -n 4
 SOURCE_DIR=./photos DATA_DIR=./data uv run uvicorn photocollab.main:create_app --factory --reload
 ```
