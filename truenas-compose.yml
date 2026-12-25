@@ -1,8 +1,8 @@
 # Paste into TrueNAS: Apps > Discover > three-dot menu > Install via YAML
-# Change POOL and the folder names in the three /mnt lines to match yours.
+# Change POOL and the folder names in the two /mnt lines to match yours.
 services:
   photocollab:
-    build: /mnt/POOL/apps/photocollab-src   # the unzipped code
+    image: ghcr.io/ferretfritter/photocollab:latest
     user: "568:568"                         # the TrueNAS apps user
     restart: unless-stopped
     ports:

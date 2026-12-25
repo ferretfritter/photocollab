@@ -11,16 +11,14 @@ works on its own copies.
 
 1. Create a dataset or folder for PhotoCollab's data, and give the `apps` user (568)
    permission to change it. The same user needs to be able to read your photo folder.
-2. Copy this repository to the server, for example to `/mnt/POOL/apps/photocollab-src`.
-3. In **Apps > Discover**, open the three-dot menu and choose **Install via YAML**.
+2. In **Apps > Discover**, open the three-dot menu and choose **Install via YAML**.
    Name it `photocollab`, paste [truenas-compose.yml](truenas-compose.yml), and change
-   the three `/mnt/POOL/...` paths.
-4. Open `http://your-server:8080` and create the owner account. **Do this before you make
+   the two `/mnt/POOL/...` paths.
+3. Open `http://your-server:8080` and create the owner account. **Do this before you make
    the site reachable from the internet**, because the first visitor becomes the owner.
 
-Every change to `main` also publishes an image. To use it, replace the `build:` line with
-`image: ghcr.io/ferretfritter/photocollab:latest`. While the repository is private, TrueNAS has
-to sign in to `ghcr.io` with a GitHub token that can read packages.
+Every change to `main` publishes a new image, `ghcr.io/ferretfritter/photocollab:latest`.
+To run your own build instead, replace the `image:` line with `build:` and the path to this code.
 
 On any other Docker machine, edit the two paths in `docker-compose.yml` and run `docker compose up -d --build`.
 
