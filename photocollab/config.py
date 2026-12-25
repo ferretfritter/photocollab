@@ -4,8 +4,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
-def _flag(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+def _flag(name: str, default: str = "") -> bool:
+    return os.environ.get(name, default).strip().lower() in {"1", "true", "yes", "on"}
 
 
 @dataclass
@@ -15,6 +15,9 @@ class Config:
     default_source: str = field(default_factory=lambda: os.environ.get("DEFAULT_SOURCE", "sc"))
     scan_minutes: int = field(default_factory=lambda: int(os.environ.get("SCAN_MINUTES", "60")))
     trust_exif_dates: bool = field(default_factory=lambda: _flag("TRUST_EXIF_DATES"))
+
+    find_faces: bool = field(default_factory=lambda: _flag("FIND_FACES", "true"))
+    models: Path = field(default_factory=lambda: Path(os.environ.get("MODELS_DIR", Path(__file__).parent.parent / "models")))
 
     @property
     def library(self) -> Path:

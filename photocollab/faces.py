@@ -1,0 +1,285 @@
+"""Finding faces, and grouping the ones that look like the same person.
+
+Every face belongs to a group. Naming a face names its group, and a new face that
+joins a named group gets that name. A person can have several groups, for example
+as a child and as an adult.
+"""
+import logging
+import os
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image, ImageOps
+
+from . import models
+from .background import Job
+from .config import Config
+from .db import Database
+from .library import Library, Refused
+
+log = logging.getLogger("photocollab")
+
+SAME = 0.5  # how alike a face and a group must be to count as one person; strangers rarely pass 0.35
+MAYBE = 0.38  # alike enough to ask "is this Mary?"
+SURE = 0.75  # how certain the finder must be that something is a face
+SMALLEST = 30  # pixels across, in a photo made LARGE
+SMALL, LARGE, FULL = 640, 1600, 4000
+
+
+@dataclass
+class Face:
+    """Where a face is, as fractions of the upright photo, and what it looks like."""
+    x: float
+    y: float
+    w: float
+    h: float
+    score: float  # how certain it is, times how large it is, to choose the best picture of someone
+    look: np.ndarray
+
+
+class Engine:
+    """The two models. Big faces are missed in a large picture and small ones in a small picture, so it looks at both."""
+
+    def __init__(self, folder: Path):
+        cv2.setNumThreads(max(1, (os.cpu_count() or 2) // 2))  # leave room for the website
+        self.finder = cv2.FaceDetectorYN.create(str(folder / models.FINDER), "", (SMALL, SMALL), SURE, 0.3, 500)
+        self.comparer = cv2.FaceRecognizerSF.create(str(folder / models.COMPARER), "")
+
+    def _find(self, image: np.ndarray) -> np.ndarray:
+        """Rows of left, top, width, height, five points on the face, and certainty."""
+        self.finder.setInputSize((image.shape[1], image.shape[0]))
+        found = self.finder.detect(image)[1]
+        return np.empty((0, 15), np.float32) if found is None else found
+
+    @staticmethod
+    def _shrink(image: Image.Image, longest: int) -> np.ndarray:
+        image = image.copy()
+        image.thumbnail((longest, longest), Image.Resampling.LANCZOS)
+        return np.ascontiguousarray(np.asarray(image)[:, :, ::-1])
+
+    def _turn(self, image: np.ndarray) -> tuple[int, float]:
+        """How many quarter turns make the faces upright. Scans are often sideways, and the
+        finder also accepts upside-down faces, but it is always surest of upright ones."""
+        sure = [float(self._find(np.ascontiguousarray(np.rot90(image, turn)))[:, 14].sum()) for turn in range(4)]
+        best = int(np.argmax(sure))
+        return best, sure[best]
+
+    def find(self, path: Path) -> list[Face]:
+        with Image.open(path) as opened:
+            opened.draft("RGB", (FULL, FULL))
+            photo = ImageOps.exif_transpose(opened.convert("RGB"))
+        photo.thumbnail((FULL, FULL))
+        small, large = self._shrink(photo, SMALL), self._shrink(photo, LARGE)
+        turn, sure = self._turn(small)
+        if not sure:
+            turn, sure = self._turn(large)
+        if not sure:
+            return []
+        photo = photo.rotate(90 * turn, expand=True)
+        width, height = photo.size
+        rows = []
+        for image in (small, large):
+            image = np.ascontiguousarray(np.rot90(image, turn))
+            found = self._find(image).copy()
+            found[:, :14] *= width / image.shape[1]
+            rows.append(found)
+        rows = np.concatenate(rows)
+        keep = cv2.dnn.NMSBoxes(rows[:, :4].tolist(), rows[:, 14].tolist(), 0, 0.3)
+        faces = []
+        for row in rows[np.asarray(keep, int).ravel()]:
+            size = float(row[2])
+            if size * LARGE / max(width, height, LARGE) < SMALLEST:
+                continue
+            look = self.comparer.feature(self._straighten(photo, row))[0]
+            box = [row[0] / width, row[1] / height, row[2] / width, row[3] / height]
+            x, y, w, h = self._turn_back([float(v) for v in box], turn)
+            left, top = max(0.0, x), max(0.0, y)
+            faces.append(Face(left, top, min(1.0, x + w) - left, min(1.0, y + h) - top,
+                              float(row[14]) * min(size, 200), look / np.linalg.norm(look)))
+        return faces
+
+    def _straighten(self, photo: Image.Image, row: np.ndarray) -> np.ndarray:
+        """The face as the comparer wants it, cut out first so that a large face is made smaller smoothly."""
+        x, y, w, h = (float(v) for v in row[:4])
+        margin, scale = max(w, h) / 2, min(1.0, 160 / w)
+        left, top = int(x - margin), int(y - margin)
+        cut = photo.crop((left, top, int(x + w + margin), int(y + h + margin)))
+        cut = cut.resize([max(1, round(side * scale)) for side in cut.size], Image.Resampling.LANCZOS)
+        moved = row.copy()
+        moved[0:14:2] = (moved[0:14:2] - left) * scale
+        moved[1:14:2] = (moved[1:14:2] - top) * scale
+        moved[2:4] = w * scale, h * scale
+        return self.comparer.alignCrop(np.ascontiguousarray(np.asarray(cut)[:, :, ::-1]), moved)
+
+    @staticmethod
+    def _turn_back(box: list[float], turn: int) -> list[float]:
+        x, y, w, h = box
+        for _ in range(turn):  # undo one quarter turn to the left at a time
+            x, y, w, h = 1 - y - h, x, h, w
+        return [x, y, w, h]
+
+
+def _looks(rows) -> np.ndarray:
+    return np.frombuffer(b"".join(row["look"] for row in rows), np.float32).reshape(len(rows), -1)
+
+
+def _averages(rows, key) -> tuple[list, np.ndarray]:
+    """The average look of the faces that share a key."""
+    if not rows:
+        return [], np.empty((0, 0), np.float32)
+    keys = {}
+    index = np.array([keys.setdefault(key(row), len(keys)) for row in rows])
+    looks = _looks(rows)
+    total = np.zeros((len(keys), looks.shape[1]), np.float32)
+    np.add.at(total, index, looks)
+    return list(keys), total / np.maximum(np.linalg.norm(total, axis=1, keepdims=True), 1e-6)
+
+
+def guesses(con, groups: list[int]) -> dict[int, list[str]]:
+    """Names of people that unnamed groups look like, likeliest first."""
+    if not groups:
+        return {}
+    named, known = _averages(con.execute(
+        "SELECT name, group_id, look FROM faces JOIN people ON people.id = person_id").fetchall(),
+        lambda row: (row["name"], row["group_id"]))
+    marks = ",".join("?" * len(groups))
+    unnamed, looks = _averages(con.execute(  # a face someone took a name off is not guessed again
+        f"SELECT group_id, look FROM faces WHERE person_id IS NULL AND NOT fixed AND group_id IN ({marks})", groups).fetchall(),
+        lambda row: row["group_id"])
+    if not named or not unnamed:
+        return {}
+    result = {}
+    for group, alike in zip(unnamed, looks @ known.T):
+        order = [i for i in np.argsort(-alike) if alike[i] >= MAYBE]
+        result[group] = list(dict.fromkeys(named[i][0] for i in order))
+    return result
+
+
+class FaceFinder(Job):
+    """Finds the faces in every photo of the library."""
+
+    problem = "Looking for faces stopped and will be tried again. The container log has the details."
+
+    def __init__(self, config: Config, db: Database, library: Library):
+        super().__init__()
+        self.config, self.db, self.library = config, db, library
+        self.engine = None
+
+    def open(self) -> None:
+        self.engine = self.engine or Engine(self.config.models)
+
+    def look(self, stopping: threading.Event | None = None) -> None:
+        """Look at every photo that was not looked at yet."""
+        self.status.update(done=0)
+        while not (stopping and stopping.is_set()):
+            with self.db.read() as con:
+                waiting = "FROM photos WHERE id NOT IN (SELECT photo_id FROM face_scans)"
+                left = con.execute(f"SELECT count(*) {waiting}").fetchone()[0]
+                photos = con.execute(f"SELECT id, path {waiting} ORDER BY id LIMIT 200").fetchall()
+            if not photos:
+                break
+            self.status.update(running=True, total=self.status["done"] + left)
+            for photo in photos:
+                if stopping and stopping.is_set():
+                    return
+                self._look_at(photo["id"], photo["path"])
+                self.status["done"] += 1
+            self._join_groups()
+
+    def _look_at(self, photo_id: int, path: str) -> None:
+        found, problem = [], None
+        for _ in range(3):
+            try:
+                found, problem = self.engine.find(self.config.library / path), None
+                break
+            except FileNotFoundError as error:  # it was renamed while we were looking
+                problem = str(error)
+                with self.db.read() as con:
+                    path = con.execute("SELECT path FROM photos WHERE id = ?", (photo_id,)).fetchone()["path"]
+            except Exception as error:
+                problem = str(error)[:500] or type(error).__name__
+                break
+        if problem:
+            log.warning("Could not look for faces in %s: %s", path, problem)
+        with self.db.write() as con:
+            con.execute("INSERT OR REPLACE INTO face_scans VALUES (?, ?)", (photo_id, problem))
+            joined = self._add(con, photo_id, found)
+        for face_id, name in joined:
+            self._tag(face_id, name)
+
+    def _add(self, con, photo_id: int, found: list[Face]) -> list[tuple[int, str]]:
+        """Store the faces of one photo, and say which of them belong to someone with a name."""
+        if not found:
+            return []
+        rows = con.execute("SELECT group_id, look FROM faces WHERE NOT fixed OR person_id IS NOT NULL").fetchall()
+        groups, looks = _averages(rows, lambda row: row["group_id"])
+        choice = {}
+        if groups:
+            alike = np.stack([face.look for face in found]) @ looks.T
+            # The most alike pairs go first. Nobody is in one photo twice, so a group takes one face of it.
+            for i, j in sorted(np.argwhere(alike >= SAME).tolist(), key=lambda pair: -alike[pair[0], pair[1]]):
+                if i not in choice and groups[j] not in choice.values():
+                    choice[i] = groups[j]
+        joined = []
+        for i, face in enumerate(found):
+            group = choice.get(i) or new_group(con)
+            state = con.execute("SELECT min(hidden) AS hidden, max(person_id) AS person FROM faces WHERE group_id = ?",
+                                (group,)).fetchone()
+            face_id = con.execute(
+                "INSERT INTO faces (photo_id, group_id, x, y, w, h, score, look, hidden) VALUES (?,?,?,?,?,?,?,?,?)",
+                (photo_id, group, face.x, face.y, face.w, face.h, face.score, face.look.astype(np.float32).tobytes(),
+                 state["hidden"] or 0)).lastrowid
+            if state["person"]:
+                joined.append((face_id, con.execute("SELECT name FROM people WHERE id = ?", (state["person"],)).fetchone()["name"]))
+        return joined
+
+    def _join_groups(self) -> None:
+        """Join groups that turned out to be alike now that they have more faces."""
+        joined = []
+        with self.db.write() as con:
+            rows = con.execute("SELECT id, photo_id, group_id, person_id, hidden, look FROM faces"
+                               " WHERE NOT fixed OR person_id IS NOT NULL").fetchall()
+            groups, looks = _averages(rows, lambda row: row["group_id"])
+            photos, people, shown = {}, {}, {}
+            for row in rows:
+                photos.setdefault(row["group_id"], set()).add(row["photo_id"])
+                shown[row["group_id"]] = shown.get(row["group_id"], False) or not row["hidden"]
+                if row["person_id"]:
+                    people[row["group_id"]] = row["person_id"]
+            pairs = []
+            for start in range(0, len(groups), 1000):
+                alike = looks[start:start + 1000] @ looks.T
+                pairs += [(float(alike[i, j]), start + i, j) for i, j in np.argwhere(alike >= SAME).tolist() if start + i < j]
+            used = set()
+            for _, i, j in sorted(pairs, reverse=True):
+                a, b = groups[i], groups[j]
+                if a in used or b in used or photos[a] & photos[b] or shown[a] != shown[b] or a in people and b in people:
+                    continue
+                used |= {a, b}  # its average look has changed, so it waits for the next round
+                a, b = (b, a) if b in people else (a, b)
+                if a in people:
+                    name = con.execute("SELECT name FROM people WHERE id = ?", (people[a],)).fetchone()["name"]
+                    joined += [(row["id"], name) for row in rows if row["group_id"] == b and not row["hidden"]]
+                con.execute("UPDATE faces SET group_id = ? WHERE group_id = ?", (a, b))
+        for face_id, name in joined:
+            self._tag(face_id, name)
+
+    def _tag(self, face_id: int, name: str) -> None:
+        """Name a recognized face and tag the person in its photo."""
+        try:
+            with self.library.change() as con:
+                face = con.execute("SELECT * FROM faces WHERE id = ?", (face_id,)).fetchone()
+                still = con.execute("SELECT 1 FROM faces JOIN people ON people.id = person_id WHERE group_id = ? AND name = ?",
+                                    (face["group_id"], name)).fetchone()
+                if still and not face["person_id"] and not face["hidden"]:
+                    self.library.name_face(con, face, name)
+        except Refused as error:
+            log.warning("Could not tag %s: %s", name, error)
+
+
+def new_group(con) -> int:
+    return con.execute("SELECT coalesce(max(group_id), 0) + 1 FROM faces").fetchone()[0]
