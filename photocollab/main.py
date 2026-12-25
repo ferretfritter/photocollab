@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, dates
+from . import auth, dates, places
 from .config import Config
 from .db import Database
 from .library import SIZES, Library, Refused, clean_name, clean_source, clean_text
@@ -54,6 +54,8 @@ class PhotoChange(BaseModel):
     description: str | None = None
     add_person: str | None = None
     remove_person: str | None = None
+    location: dict | None = None
+    clear_location: bool = False
 
 
 class AlbumChange(BaseModel):
@@ -77,9 +79,14 @@ def new_password(password: str) -> str:
     return auth.hash_password(password)
 
 
+ONE_ANSWER = ("date", "location")  # a photo has one of these, so approving one sets the others aside
+
+
 def clean_value(kind: str, value):
     if kind == "date":
         return dates.clean(value)
+    if kind == "location":
+        return places.clean(value)
     if not isinstance(value, str):
         raise Refused("That suggestion is not valid.")
     if kind == "person":
@@ -116,6 +123,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.exception_handler(Refused)
     @app.exception_handler(dates.BadDate)
+    @app.exception_handler(places.BadPlace)
     async def refused(_, error):
         return JSONResponse({"detail": str(error)}, 400)
 
@@ -270,7 +278,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             years = [dict(row) for row in con.execute(
                 f"SELECT p.year, count(*) AS count FROM photos p WHERE {where} AND p.year IS NOT NULL"
                 " GROUP BY p.year ORDER BY p.year", args)]
-            result = {"albums": albums, "people": people, "years": years, "all": count(),
+            spots = [dict(row) for row in con.execute(
+                f"SELECT p.location_label AS name, count(*) AS count FROM photos p WHERE {where} AND p.location IS NOT NULL"
+                " GROUP BY p.location_label ORDER BY p.location_label COLLATE NOCASE", args)]
+            result = {"albums": albums, "people": people, "years": years, "places": spots, "all": count(),
                       "undated": count("p.date IS NULL"), "review": count(PENDING)}
             if is_owner:
                 result["loose"] = count("p.id NOT IN (SELECT photo_id FROM album_photos)")
@@ -286,12 +297,14 @@ def create_app(config: Config | None = None) -> FastAPI:
         number = int(value) if value.isdecimal() and len(value) < 10 else 0
         if q.strip():
             like = "%" + q.strip()[:100].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-            columns = ["p.name", "p.description", "p.date_label"] + (["p.original"] if user["role"] == "owner" else [])
+            columns = ["p.name", "p.description", "p.date_label", "p.location_label"] + (["p.original"] if user["role"] == "owner" else [])
             tests = [f"{column} LIKE ? ESCAPE '\\'" for column in columns]
             tests.append("p.id IN (SELECT photo_id FROM photo_people JOIN people ON person_id = people.id"
                          " WHERE name LIKE ? ESCAPE '\\')")
             tests.append("p.id IN (SELECT photo_id FROM suggestions WHERE kind = 'comment' AND value LIKE ? ESCAPE '\\')")
             where, args = f"{where} AND ({' OR '.join(tests)})", args + [like] * len(tests)
+        elif view == "place":
+            where, args = f"{where} AND p.location IS NOT NULL AND p.location_label = ?", args + [value]
         else:
             extra = {"all": "1", "review": PENDING, "undated": "p.date IS NULL",
                      "loose": "p.id NOT IN (SELECT photo_id FROM album_photos)",
@@ -309,6 +322,28 @@ def create_app(config: Config | None = None) -> FastAPI:
                 f" ORDER BY {order} LIMIT ? OFFSET ?", [*args, max(1, min(limit, 500)), max(0, offset)])
             return {"total": total, "photos": [dict(row) for row in rows]}
 
+    def describe(place: dict) -> dict:
+        """A place with the words that the screens show for it and for its pin."""
+        return {**place, "label": places.label(place), "pin": places.pin_label(place)}
+
+    @app.get("/api/places")
+    def find_places(q: str = "", user=Depends(signed_in)):
+        """Places already used in photos this person may see, then towns."""
+        where, args = visible(user)
+        words = places.plain(q[:100]).replace(",", " ").split()
+        if not words:
+            return []
+        with db.read() as con:
+            rows = con.execute(f"SELECT p.location, count(*) AS count FROM photos p WHERE {where} AND p.location IS NOT NULL"
+                               " GROUP BY p.location ORDER BY count DESC", args).fetchall()
+        used = []
+        for place in (describe(json.loads(row["location"])) for row in rows):
+            text = " " + places.plain(f"{place['name']} {place['pin']}")
+            if place["name"] and all(f" {word}" in text for word in words):
+                used.append(place)
+        towns = [describe({"name": "", "lat": town["lat"], "lon": town["lon"]}) for town in places.search(q)]
+        return used[:4] + towns
+
     @app.get("/api/photos/{photo_id}")
     def photo(photo_id: int, user=Depends(signed_in)):
         is_owner = user["role"] == "owner"
@@ -317,15 +352,19 @@ def create_app(config: Config | None = None) -> FastAPI:
             result = {key: row[key] for key in ("id", "name", "width", "height", "date_label", "source", "description",
                                                 "added_at", "modified_at")}
             result["date"] = json.loads(row["date"]) if row["date"] else None
+            result["location"] = describe(json.loads(row["location"])) if row["location"] else None
             result["people"] = library.people_of(con, photo_id)
             result["folder"] = row["path"].rsplit("/", 1)[0]
             result["suggestions"] = []
             for s in con.execute("SELECT s.*, username, role FROM suggestions s JOIN users ON users.id = user_id"
                                  " WHERE photo_id = ? ORDER BY s.id", (photo_id,)):
                 value = json.loads(s["value"])
+                shown = {"date": dates.label, "location": places.label}.get(s["kind"], str)
                 item = {"id": s["id"], "by": s["username"], "mine": s["user_id"] == user["id"], "kind": s["kind"],
                         "value": value, "status": s["status"], "at": s["created_at"],
-                        "label": dates.label(value) if s["kind"] == "date" else value}
+                        "label": shown(value)}
+                if s["kind"] == "location":
+                    item["value"] = describe(value)
                 if is_owner and s["kind"] == "date" and s["status"] == "pending":
                     item["path"] = library.choose_path(con, value, row["source"], row["original"], photo_id)
                 result["suggestions"].append(item)
@@ -362,14 +401,14 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.post("/api/photos/{photo_id}/suggestions/{kind}")
     def suggest(photo_id: int, kind: str, body: Value, user=Depends(signed_in)):
         is_owner = user["role"] == "owner"
-        if kind not in ("date", "person", "comment") or (is_owner and kind != "comment"):
+        if kind not in ("date", "location", "person", "comment") or (is_owner and kind != "comment"):
             raise HTTPException(404)
         value = clean_value(kind, body.value)
         with db.write() as con:
             find(con, user, photo_id)
-            if kind == "date":  # a new date replaces this person's earlier one
-                con.execute("DELETE FROM suggestions WHERE photo_id = ? AND user_id = ? AND kind = 'date'"
-                            " AND status = 'pending'", (photo_id, user["id"]))
+            if kind in ONE_ANSWER:  # a new date or place replaces this person's earlier one
+                con.execute("DELETE FROM suggestions WHERE photo_id = ? AND user_id = ? AND kind = ?"
+                            " AND status = 'pending'", (photo_id, user["id"], kind))
             if kind == "person":
                 if value.lower() in (name.lower() for name in library.people_of(con, photo_id)):
                     raise Refused(f"{value} is already tagged in this photo.")
@@ -388,16 +427,19 @@ def create_app(config: Config | None = None) -> FastAPI:
             if not done.rowcount:
                 raise HTTPException(404, "That suggestion can no longer be withdrawn.")
 
+    def set_aside(con, photo_id: int, kind: str) -> None:
+        con.execute("UPDATE suggestions SET status = 'declined' WHERE photo_id = ? AND kind = ? AND status = 'pending'",
+                    (photo_id, kind))
+
     def approve(con, photo_id: int, chosen: list) -> dict:
         """Accept (suggestion, value) pairs for one photo and write them into its file."""
         row = con.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
         change, new = library.snapshot(con, photo_id), {}
         people, description = library.people_of(con, photo_id), row["description"]
         for suggestion, value in chosen:
-            if suggestion["kind"] == "date":
-                new["date"] = value
-                con.execute("UPDATE suggestions SET status = 'declined' WHERE photo_id = ? AND kind = 'date'"
-                            " AND status = 'pending'", (photo_id,))
+            if suggestion["kind"] in ONE_ANSWER:
+                new[suggestion["kind"]] = value
+                set_aside(con, photo_id, suggestion["kind"])
             elif suggestion["kind"] == "person":
                 people.append(value)
                 new["people"] = people
@@ -431,8 +473,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             rows = [row for row in rows if row["id"] in body.ids]
             if len(rows) != len(set(body.ids)):
                 raise Refused("The suggestions changed. Look at them again.")
-            if sum(row["kind"] == "date" for row in rows) > 1:
-                raise Refused("Choose one of the dates first.")
+            for kind in ONE_ANSWER:
+                if sum(row["kind"] == kind for row in rows) > 1:
+                    raise Refused(f"Choose one of the {'dates' if kind == 'date' else 'places'} first.")
             return approve(con, photo_id, [(row, json.loads(row["value"])) for row in rows])
 
     # ---- the owner's own changes -----------------------------------------
@@ -442,6 +485,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         new = {}
         if body.clear_date or body.date is not None:
             new["date"] = None if body.clear_date else dates.clean(body.date)
+        if body.clear_location or body.location is not None:
+            new["location"] = None if body.clear_location else places.clean(body.location)
         if body.source is not None:
             new["source"] = clean_source(body.source)
         if body.description is not None:
@@ -457,9 +502,9 @@ def create_app(config: Config | None = None) -> FastAPI:
                     gone = (body.remove_person or "").lower()
                     each["people"] = [n for n in people if n.lower() != gone] + ([added] if added else [])
                 changes.append(library.snapshot(con, photo_id))
-                if new.get("date"):
-                    con.execute("UPDATE suggestions SET status = 'declined' WHERE photo_id = ? AND kind = 'date'"
-                                " AND status = 'pending'", (photo_id,))
+                for kind in ONE_ANSWER:
+                    if new.get(kind):
+                        set_aside(con, photo_id, kind)
                 path = library.update(con, photo_id, **each)
         return {"changes": changes, "path": path}
 

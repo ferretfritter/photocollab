@@ -1,7 +1,7 @@
 # PhotoCollab
 
 Label and date old family photos together. Relatives sign in, add comments, dates
-("summer 1978" is fine) and names. The owner approves, edits or disapproves each
+("summer 1978" is fine), places and names. The owner approves, edits or disapproves each
 suggestion, and approved ones are written into the photo files.
 
 The originals are never changed. PhotoCollab reads them from a read-only folder and
@@ -53,6 +53,19 @@ names such as `19591227-120100_s_sc`, `19600600-JUN1960S10` and `1962 - dec`, wh
 record the day of the scan there, so dates from 2000 on are ignored unless
 `TRUST_EXIF_DATES` is `true`.
 
+### Places
+
+A place is a pin on the map, a name such as "Grandma's house", or both. The pin comes from a
+town in a list inside the app, or from coordinates pasted from any map. Nothing is sent to an
+online service. **Open map** opens OpenStreetMap at the pin, so that site then sees the coordinates.
+
+GPS coordinates and place names already in a photo are read when it is copied in. Photos
+copied in by an earlier version are read once, at the next scan. A pin set by choosing a town is in the
+middle of that town.
+
+The towns are from [GeoNames](https://www.geonames.org), licensed
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), and rebuilt with `tools/build_places.py`.
+
 ### What is written into a photo
 
 Nothing is written until a change is approved or saved. Then the file gets:
@@ -61,12 +74,17 @@ Nothing is written until a change is approved or saved. Then the file gets:
 | --- | --- |
 | Date | `EXIF:DateTimeOriginal`, `XMP-exif:DateTimeOriginal`, and `XMP-photoshop:DateCreated` with only the parts that are known |
 | Approximate date | The keyword `Approximate date: Summer 1978` in `XMP-dc:Subject` |
+| Coordinates | `EXIF:GPSLatitude`, `EXIF:GPSLongitude` and the same in `XMP-exif` |
+| Place name | `XMP-iptcCore:Location` |
+| Town, if one was chosen | `XMP-photoshop:City`, `State` and `Country` |
 | People | `XMP-iptcExt:PersonInImage` |
 | Description | `XMP-dc:Description`, `EXIF:ImageDescription` |
 | Source | `XMP-photoshop:Source` |
 
 JPEG, PNG, TIFF, WebP, HEIC, GIF and BMP are supported. GIF gets only the XMP tags, and
 BMP cannot hold any, so its details go in an `.xmp` file beside it.
+
+Setting a place replaces everything the file said about its place. Until then, that is left as it was.
 
 ## Backups
 

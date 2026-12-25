@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import subprocess
 import time
 from datetime import datetime
@@ -9,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from photocollab import dates, metadata
+from photocollab import dates, metadata, places
 from photocollab.config import Config
 from photocollab.main import create_app
 
@@ -227,12 +228,13 @@ def test_formats(tmp_path, ext):
     c.post("/api/setup", json={"username": "k", "password": "long enough"})
     photo = c.get("/api/photos").json()["photos"][0]
     assert c.get(f"/api/photos/{photo['id']}/image?size=large").headers["content-type"] == "image/webp"
-    done = c.post("/api/photos/change", json={"ids": [photo["id"]], "date": SUMMER, "description": "Café"})
+    done = c.post("/api/photos/change", json={"ids": [photo["id"]], "date": SUMMER, "description": "Café", "location": DAYTON})
     assert done.status_code == 200, done.text
     file = tmp_path / "data/library" / done.json()["path"]
     written = tags(metadata.sidecar(file) if ext == "bmp" else file)
     assert written["XMP-dc:Description"] == "Café"
     assert "1978:07:01 00:00:00" in (written.get("ExifIFD:DateTimeOriginal"), written.get("XMP-exif:DateTimeOriginal"))
+    assert place_tags(metadata.sidecar(file) if ext == "bmp" else file) == (39.75895, -84.19161, None, "Dayton", "Ohio", "United States")
     Image.open(file).load()
 
 
@@ -363,3 +365,134 @@ def test_year_ranges(tmp_path):
     assert change(1970).status_code == 400
     assert change(1972).status_code == 200
     assert "Approximate date: 1970 to 1972" in str(tags(tmp_path / "data/library/1970/01/19700101_000000_sc.jpg"))
+
+
+DAYTON = {"name": "", "lat": 39.75895, "lon": -84.19161}
+HOUSE = {"name": "Grandma's house", "lat": 39.7, "lon": -84.2}
+PLACE_TAGS = ("Composite:GPSPosition", "XMP-iptcCore:Location", "XMP-photoshop:City", "XMP-photoshop:State", "XMP-photoshop:Country")
+
+
+def place_tags(path):
+    out = subprocess.run(["exiftool", "-json", "-G1", "-n", path], capture_output=True, text=True, check=True).stdout
+    found = json.loads(out)[0]
+    lat, lon = map(float, found["Composite:GPSPosition"].split()) if "Composite:GPSPosition" in found else (None, None)
+    return lat and round(lat, 5), lon and round(lon, 5), *(found.get(tag) for tag in PLACE_TAGS[1:])
+
+
+def test_suggest_and_approve_a_place(site):
+    file = site.library / "Undated/scan_0147.jpg"
+    assert suggest(site.carol, site.first, "location", {"name": "x", "lat": 1, "lon": 2}).status_code == 200
+    assert suggest(site.carol, site.first, "location", DAYTON).status_code == 200  # replaces the one before
+    suggest(site.ray, site.first, "location", HOUSE)
+    assert suggest(site.owner, site.first, "location", HOUSE).status_code == 404
+    seen = detail(site.ray, site.first)
+    assert [s["label"] for s in seen["suggestions"]] == ["Dayton, Ohio, United States", "Grandma's house"]
+    assert seen["location"] is None and place_tags(file) == (None,) * 6
+    assert site.owner.post(f"/api/photos/{site.first}/approve",
+                           json={"ids": [s["id"] for s in seen["suggestions"]]}).status_code == 400
+    change = decide(site.owner, seen["suggestions"][0]).json()["change"]
+    assert place_tags(file) == (39.75895, -84.19161, None, "Dayton", "Ohio", "United States")
+    assert [s["status"] for s in detail(site.owner, site.first)["suggestions"]] == ["approved", "declined"]
+
+    second = site.owner.post("/api/photos/change", json={"ids": [site.first], "location": HOUSE}).json()["changes"]
+    assert place_tags(file) == (39.7, -84.2, "Grandma's house", None, None, None)
+    assert detail(site.owner, site.first)["location"]["pin"].startswith("Near ")
+    assert site.owner.get("/api/library").json()["places"] == [{"name": "Grandma's house", "count": 1}]
+    assert site.owner.get("/api/photos", params={"view": "place", "value": "Grandma's house"}).json()["total"] == 1
+    assert site.owner.get("/api/photos", params={"q": "grandma"}).json()["total"] == 1
+
+    site.owner.post("/api/undo", json={"ids": second})
+    assert place_tags(file)[3] == "Dayton"
+    site.owner.post("/api/undo", json={"ids": [change]})
+    assert place_tags(file) == (None,) * 6
+    assert [s["status"] for s in detail(site.owner, site.first)["suggestions"]] == ["pending", "pending"]
+
+
+@pytest.mark.parametrize("bad", [
+    "Dayton", {}, {"name": " "}, {"lat": 91, "lon": 0}, {"lat": 1}, {"lat": "nan", "lon": 1}, {"lat": [], "lon": 1},
+    {"name": "x" * 201}])
+def test_places_that_make_no_sense_are_refused(site, bad):
+    assert suggest(site.carol, site.first, "location", bad).status_code == 400
+
+
+def test_place_search(site):
+    def names(client, q):
+        return [p["label"] for p in client.get("/api/places", params={"q": q}).json()]
+
+    assert names(site.carol, "dayton")[0] == "Dayton, Ohio, United States"
+    for q in ("dayton oh", "Dayton, Ohio", "dayton, oh, united states"):
+        assert names(site.carol, q) == ["Dayton, Ohio, United States"]
+    assert names(site.carol, "zurich")[0] == "Zürich, Zurich, Switzerland"
+    assert names(site.carol, "st louis mo")[0] == "St. Louis, Missouri, United States"
+    assert names(site.carol, "") == names(site.carol, ",") == names(site.carol, "(.*") == []
+    assert site.client(None).get("/api/places", params={"q": "dayton"}).status_code == 401
+    # A name used before is offered, but only to people who can see a photo that has it.
+    hidden = site.ids["19811225_091500_sc.jpg"]
+    site.owner.post("/api/photos/change", json={"ids": [hidden], "location": HOUSE})
+    assert names(site.owner, "grandmas") == ["Grandma's house"] and names(site.carol, "grandmas") == []
+    assert places.pin_label({"lat": 0.0, "lon": -140.0}) == "0.0, -140.0"
+
+
+def test_places_in_files_are_read_and_kept(tmp_path):
+    source = tmp_path / "photos"
+    gps = ["-EXIF:GPSLatitude=33.85", "-EXIF:GPSLatitudeRef=S", "-EXIF:GPSLongitude=151.21", "-EXIF:GPSLongitudeRef=E",
+           "-EXIF:GPSAltitude=12"]
+    make_photo(source / "gps.jpg", 10, gps)
+    make_photo(source / "xmp.jpg", 60, ["-XMP-exif:GPSLatitude=-33.85", "-XMP-exif:GPSLongitude=151.21"])
+    make_photo(source / "zero.jpg", 110, ["-EXIF:GPSLatitude=0", "-EXIF:GPSLatitudeRef=N", "-EXIF:GPSLongitude=0", "-EXIF:GPSLongitudeRef=E"])
+    make_photo(source / "iptc.jpg", 160, ["-IPTC:City=Dayton", "-IPTC:Province-State=Ohio"])
+    make_photo(source / "plain.jpg", 210)
+    config = Config(source=source, data=tmp_path / "data", scan_minutes=0)
+    app = create_app(config)
+    app.state.library.scan()
+    owner = TestClient(app, headers=HEADERS)
+    owner.post("/api/setup", json={"username": "Owner", "password": "long enough"})
+    ids = {p["name"]: p["id"] for p in owner.get("/api/photos").json()["photos"]}
+    pins = {name: detail(owner, i)["location"] for name, i in ids.items()}
+    assert [(pins[n]["lat"], pins[n]["lon"]) for n in ("gps.jpg", "xmp.jpg")] == [(-33.85, 151.21)] * 2
+    assert "Australia" in pins["gps.jpg"]["label"]
+    assert pins["iptc.jpg"]["label"] == "Dayton, Ohio" and pins["zero.jpg"] is pins["plain.jpg"] is None
+
+    # Changing something else leaves the file's own GPS details as they were.
+    owner.post("/api/photos/change", json={"ids": [ids["gps.jpg"]], "description": "Harbour"})
+    assert tags(tmp_path / "data/library/Undated/gps.jpg")["GPS:GPSAltitude"] == "12 m"
+    owner.post("/api/photos/change", json={"ids": [ids["iptc.jpg"]], "location": HOUSE})
+    assert "IPTC:City" not in tags(tmp_path / "data/library/Undated/iptc.jpg")
+    owner.post("/api/photos/change", json={"ids": [ids["gps.jpg"]], "clear_location": True})
+    assert not [t for t in tags(tmp_path / "data/library/Undated/gps.jpg") if "GPSL" in t or "GPSA" in t]
+
+
+def test_a_library_from_before_places_is_brought_up_to_date(site):
+    """The database as the first version made it, with photos that have a place nobody has read yet."""
+    suggest(site.carol, site.first, "comment", "The dock")
+    pin = ["-EXIF:GPSLatitude=39.7", "-EXIF:GPSLatitudeRef=N", "-EXIF:GPSLongitude=84.2", "-EXIF:GPSLongitudeRef=W"]
+    for name in ("scan_0147.jpg", "scan_0148.jpg"):
+        subprocess.run(["exiftool", "-q", "-overwrite_original", *pin, site.library / "Undated" / name], check=True)
+    con = sqlite3.connect(site.data / "photocollab.db")
+    made = con.execute("SELECT sql FROM sqlite_master WHERE name = 'suggestions'").fetchone()[0]
+    old = made.replace("kind TEXT NOT NULL,", "kind TEXT NOT NULL CHECK (kind IN ('date', 'person', 'comment')),")
+    assert old != made
+    con.executescript(f"""DROP INDEX photos_location;
+        ALTER TABLE photos DROP COLUMN location; ALTER TABLE photos DROP COLUMN location_label;
+        ALTER TABLE photos DROP COLUMN location_checked;
+        CREATE TABLE kept AS SELECT * FROM suggestions; DROP TABLE suggestions; {old};
+        INSERT INTO suggestions SELECT * FROM kept; DROP TABLE kept;""")
+    con.close()
+
+    app = create_app(Config(source=site.source, data=site.data, scan_minutes=0))
+    create_app(Config(source=site.source, data=site.data, scan_minutes=0))  # a second start changes nothing more
+    owner, carol = TestClient(app, headers=HEADERS), TestClient(app, headers=HEADERS)
+    owner.post("/api/login", json={"username": "Owner", "password": "long enough"})
+    carol.post("/api/login", json={"username": "Carol", "password": "long enough"})
+    assert detail(owner, site.first)["suggestions"][0]["label"] == "The dock"
+    assert suggest(carol, site.first, "location", DAYTON).status_code == 200
+
+    # Changed before the scan has read its place, and undone: the place in the file must come back.
+    change = owner.post("/api/photos/change", json={"ids": [site.first], "location": DAYTON}).json()["changes"]
+    owner.post("/api/undo", json={"ids": change})
+    assert place_tags(site.library / "Undated/scan_0147.jpg")[:2] == (39.7, -84.2)
+    modified = detail(owner, site.second)["modified_at"]
+    assert detail(owner, site.second)["location"] is None
+    app.state.library.scan()
+    after = detail(owner, site.second)
+    assert (after["location"]["lat"], after["location"]["lon"]) == (39.7, -84.2) and after["modified_at"] == modified

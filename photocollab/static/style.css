@@ -85,6 +85,13 @@ main { background: var(--well); padding: 18px 20px 90px; }
 .person { display: inline-flex; align-items: center; min-height: 40px; border: 1px solid #bdbdb7; border-radius: 20px; background: #fff; }
 .person button { min-height: 38px; padding: 0 12px; border: 0; background: none; }
 .person button + button { padding: 0 12px 0 2px; color: var(--muted); }
+.results:empty { display: none; }
+.results { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.results button { padding: 9px 12px; border: 0; background: #fff; text-align: left; overflow-wrap: anywhere; }
+.results button + button { border-top: 1px solid var(--line); }
+.results button:hover, .results button:focus-visible { background: var(--tint); }
+.results button:focus-visible { outline-offset: -3px; }
+.results span { display: block; }
 .facts { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 6px 10px; font-size: 14px; }
 .facts dt { color: var(--muted); }
 .facts dd { overflow-wrap: anywhere; }

@@ -15,7 +15,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 
-from . import dates, metadata
+from . import dates, metadata, places
 from .config import Config
 from .db import Database
 
@@ -92,6 +92,7 @@ class Library:
         try:
             self.status.update(running=True, done=0, total=0, added=0, problems=0, error=None, note=None)
             self._redate()
+            self._read_locations()
             new = self._new_files()
             self.status["total"] = len(new)
             for start in range(0, len(new), 50):
@@ -204,6 +205,27 @@ class Library:
         if moved:
             log.info("Read better dates from the names of %d photos", moved)
 
+    def _read_locations(self) -> None:
+        """Read the places in photos that were copied in before PhotoCollab knew about places."""
+        with self.db.read() as con:
+            rows = con.execute("SELECT id, path FROM photos WHERE NOT location_checked").fetchall()
+        for start in range(0, len(rows), 50):
+            batch = rows[start:start + 50]
+            try:
+                tags = metadata.read([self.config.library / row["path"] for row in batch])
+            except (metadata.MetadataError, OSError, ValueError) as error:
+                log.warning("Could not read places for a batch: %s", error)
+                continue
+            with self.db.write() as con:
+                for row in batch:
+                    found = tags.get(str(self.config.library / row["path"]))
+                    if found is not None:  # it is missing if the photo was just moved, and is then read next time
+                        self._save_found_location(con, row["id"], metadata.location(found))
+
+    def _save_found_location(self, con, photo_id: int, place: dict | None) -> None:
+        con.execute("UPDATE photos SET location = ?, location_label = ?, location_checked = 1"
+                    " WHERE id = ? AND NOT location_checked", (*self._location_columns(place), photo_id))
+
     def _import_one(self, name: str, stat, tags: dict) -> None:
         original = self.config.source / name
         incoming = self.config.library / f".incoming{Path(name).suffix.lower()}"
@@ -259,9 +281,10 @@ class Library:
                 path = self.choose_path(con, date, source, name)
                 photo_id = con.execute(
                     "INSERT INTO photos (sha256, original, path, name, width, height, date, date_label, taken, year, source,"
-                    " description, added_at, modified_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " description, added_at, modified_at, location, location_label, location_checked)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
                     (digest, name, path, Path(path).name, width, height, *self._date_columns(date), source,
-                     description, now, now)).lastrowid
+                     description, now, now, *self._location_columns(metadata.location(tags)))).lastrowid
                 self._set_people(con, photo_id, [str(p) for p in people])
                 placed = self.config.library / path
                 placed.parent.mkdir(parents=True, exist_ok=True)
@@ -321,6 +344,10 @@ class Library:
         return json.dumps(date), dates.label(date), dates.moment(date).isoformat(), date["y"]
 
     @staticmethod
+    def _location_columns(place: dict | None) -> tuple:
+        return (json.dumps(place, ensure_ascii=False) if place else None), places.label(place)
+
+    @staticmethod
     def _set_people(con, photo_id: int, names: list[str]) -> None:
         con.execute("DELETE FROM photo_people WHERE photo_id = ?", (photo_id,))
         for name in dict.fromkeys(clean_name(n) for n in names if str(n).strip()):
@@ -337,15 +364,24 @@ class Library:
     def snapshot(self, con, photo_id: int) -> int:
         """Remember how a photo is now, so the change about to be made can be undone."""
         photo = con.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
+        if not photo["location_checked"]:  # it must be known, or undoing would take the file's own place away
+            path = self.config.library / photo["path"]
+            try:
+                self._save_found_location(con, photo_id, metadata.location(metadata.read([path])[str(path)]))
+            except (metadata.MetadataError, KeyError, ValueError) as error:
+                log.error("Could not read %s: %s", photo["path"], error)
+                raise Refused("The photo's file could not be read, so nothing was changed.") from error
+            photo = con.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
         before = {"date": json.loads(photo["date"]) if photo["date"] else None, "source": photo["source"],
                   "description": photo["description"], "people": self.people_of(con, photo_id),
+                  "location": json.loads(photo["location"]) if photo["location"] else None,
                   "suggestions": {row["id"]: [row["status"], row["value"]] for row in con.execute(
                       "SELECT id, status, value FROM suggestions WHERE photo_id = ?", (photo_id,))}}
         return con.execute("INSERT INTO changes (photo_id, before, created_at) VALUES (?, ?, ?)",
                            (photo_id, json.dumps(before), time.time())).lastrowid
 
     def update(self, con, photo_id: int, **new) -> str:
-        """Set any of date, source, description and people, and write them all into the file.
+        """Set any of date, source, description, people and location, and write them all into the file.
 
         Call it once inside `change()`, which tidies up the file it replaces.
         """
@@ -356,6 +392,11 @@ class Library:
         description = new.get("description", photo["description"])
         if "people" in new:
             self._set_people(con, photo_id, new["people"])
+        old_place = json.loads(photo["location"]) if photo["location"] else None
+        place = new.get("location", old_place)
+        if place != old_place:
+            con.execute("UPDATE photos SET location = ?, location_label = ?, location_checked = 1 WHERE id = ?",
+                        (*self._location_columns(place), photo_id))
         renamed = date != old_date or source != photo["source"]
         path = self.choose_path(con, date, source, photo["original"], photo_id) if renamed else photo["path"]
         con.execute("UPDATE photos SET path = ?, name = ?, date = ?, date_label = ?, taken = ?, year = ?, source = ?,"
@@ -368,7 +409,7 @@ class Library:
         try:
             shutil.copyfile(current, working)
             metadata.write(working, date, self.people_of(con, photo_id), description, source,
-                           clear_date=bool(old_date and not date))
+                           clear_date=bool(old_date and not date), place=place, moved=place != old_place)
             if metadata.sidecar(working).exists():
                 os.replace(metadata.sidecar(working), metadata.sidecar(final))
             os.replace(working, final)
@@ -392,7 +433,7 @@ class Library:
         before = json.loads(change["before"])
         for suggestion_id, (status, value) in before["suggestions"].items():
             con.execute("UPDATE suggestions SET status = ?, value = ? WHERE id = ?", (status, value, suggestion_id))
-        self.update(con, change["photo_id"], date=before["date"], source=before["source"],
-                    description=before["description"], people=before["people"])
+        keys = ("date", "source", "description", "people", "location")  # changes made before places have no location
+        self.update(con, change["photo_id"], **{key: before[key] for key in keys if key in before})
         con.execute("DELETE FROM changes WHERE id = ?", (change_id,))
         return change["photo_id"]

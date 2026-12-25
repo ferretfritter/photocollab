@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS photos (
   path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
   date TEXT, date_label TEXT NOT NULL DEFAULT '', taken TEXT, year INTEGER,
   source TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
-  added_at REAL NOT NULL, modified_at REAL NOT NULL);
+  added_at REAL NOT NULL, modified_at REAL NOT NULL,
+  location TEXT, location_label TEXT NOT NULL DEFAULT '', location_checked INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS photos_taken ON photos (taken);
 CREATE INDEX IF NOT EXISTS photos_year ON photos (year);
 CREATE TABLE IF NOT EXISTS seen_files (
@@ -37,7 +38,7 @@ CREATE TABLE IF NOT EXISTS album_users (
   user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, PRIMARY KEY (album_id, user_id));
 CREATE TABLE IF NOT EXISTS suggestions (
   id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
-  user_id INTEGER NOT NULL REFERENCES users, kind TEXT NOT NULL CHECK (kind IN ('date', 'person', 'comment')),
+  user_id INTEGER NOT NULL REFERENCES users, kind TEXT NOT NULL,
   value TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'declined', 'note')),
   created_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS suggestions_photo ON suggestions (photo_id, status);
@@ -55,6 +56,33 @@ class Database:
         with self.read() as con:
             con.execute("PRAGMA journal_mode = WAL")
             con.executescript(SCHEMA)
+            self._migrate(con)
+
+    @staticmethod
+    def _migrate(con) -> None:
+        """Bring a database made by an earlier version up to date."""
+        def columns(table):
+            return {row["name"] for row in con.execute(f"PRAGMA table_info({table})")}
+
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            for name, kind in (("location", "TEXT"), ("location_label", "TEXT NOT NULL DEFAULT ''"),
+                               ("location_checked", "INTEGER NOT NULL DEFAULT 0")):
+                if name not in columns("photos"):
+                    con.execute(f"ALTER TABLE photos ADD COLUMN {name} {kind}")
+            made = con.execute("SELECT sql FROM sqlite_master WHERE name = 'suggestions'").fetchone()["sql"]
+            limit = " CHECK (kind IN ('date', 'person', 'comment'))"  # it kept out new kinds of suggestions
+            if limit in made:
+                con.execute(made.replace(limit, "").replace("suggestions", "suggestions_new", 1))
+                con.execute("INSERT INTO suggestions_new SELECT * FROM suggestions")
+                con.execute("DROP TABLE suggestions")
+                con.execute("ALTER TABLE suggestions_new RENAME TO suggestions")
+                con.execute("CREATE INDEX suggestions_photo ON suggestions (photo_id, status)")
+            con.execute("CREATE INDEX IF NOT EXISTS photos_location ON photos (location_label)")
+            con.execute("COMMIT")
+        except BaseException:
+            con.execute("ROLLBACK")
+            raise
 
     def _connect(self) -> sqlite3.Connection:
         con = sqlite3.connect(self.path, timeout=30, isolation_level=None, check_same_thread=False)
