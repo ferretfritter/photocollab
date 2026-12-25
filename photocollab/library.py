@@ -228,19 +228,25 @@ class Library:
                         (name, stat.st_size, stat.st_mtime, problem))
 
     def _guess_date(self, name: str, tags: dict) -> tuple[dict | None, str | None]:
-        """A date from the filename or folder, else one in the file that is not just the scan date."""
+        """A date from the filename or folder, or one in the file that is more exact and not just the scan date."""
         date, source = dates.from_path(name)
-        if date and date["k"] not in ("year", "range"):
-            return date, source
         try:
             when = datetime.strptime(str(tags.get("DateTimeOriginal", ""))[:19], "%Y:%m:%d %H:%M:%S")
-            if self.config.trust_exif_dates or when.year < 2000:
-                exact = dates.from_moment(when)
-                if not date or dates.within(exact, date) and (when.month, when.day) != (1, 1):
-                    return exact, source
+            if when.year >= 2000 and not self.config.trust_exif_dates:
+                return date, source
+            exact = dates.from_moment(when)
         except ValueError:
-            pass
-        return date, source
+            return date, source
+        if not date:
+            return exact, source
+        # The 1st of a month and noon are what people and programs fill in when they do not know.
+        if when.hour == 12 and not when.second:
+            exact.pop("t")
+        if when.day == 1 and date["k"] != "day":
+            if when.month == 1:
+                return date, source
+            exact = {"k": "month", "y": when.year, "m": when.month}
+        return (exact if dates.within(exact, date) else date), source
 
     def _add(self, name: str, incoming: Path, digest: str, tags: dict) -> None:
         with Image.open(incoming) as image:
