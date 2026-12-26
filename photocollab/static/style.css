@@ -103,7 +103,7 @@ main { background: var(--well); padding: 18px 20px 90px; }
 [aria-pressed=true] .tick { background: var(--blue); }
 .empty { padding: 70px 20px; text-align: center; }
 .empty strong { font-size: 20px; }
-.big img { display: block; max-width: 100%; max-height: calc(100dvh - 190px); margin: 12px auto 0; border-radius: 6px; }
+.big img { display: block; max-width: 100%; max-height: calc(100dvh - 240px); margin: 12px auto 0; border-radius: 6px; }
 
 .right { border-left: 1px solid var(--line); padding-bottom: 90px; }
 .right .photo { padding: 16px 20px; }
@@ -146,6 +146,10 @@ form .avatar { width: 64px; height: 64px; }
 .tag form { display: flex; gap: 4px; }
 .tag form .field { width: 170px; min-width: 0; min-height: 34px; padding: 4px 9px; }
 .tag form .button { min-height: 34px; padding: 0 11px; }
+.missing { justify-content: center; margin-top: 14px; }
+.drawing .tag, .drawing .drop { visibility: hidden; }
+.sheet { position: absolute; inset: 0; z-index: 3; cursor: crosshair; touch-action: none; }
+.drawn { position: absolute; border: 2px dashed #ffd23f; border-radius: 8px; box-shadow: 0 0 0 1px rgb(0 0 0 / .5); }
 .drop { position: absolute; display: grid; place-items: center; width: 22px; height: 22px; min-height: 0; padding: 0; border: 1px solid rgb(255 255 255 / .8); border-radius: 5px; background: rgb(28 29 31 / .8); color: #fff; font-size: 12px; line-height: 1; }
 .drop:hover, .drop:focus-visible { background: #000; }
 .tag .answers { flex: none; }

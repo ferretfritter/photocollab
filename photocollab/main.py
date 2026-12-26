@@ -111,6 +111,14 @@ class NotThemAfterAll(BaseModel):
     ids: list[int] = Field(max_length=100_000)
 
 
+class Box(BaseModel):
+    """Part of a photo, as fractions of its width and height."""
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    w: float = Field(gt=0, le=1)
+    h: float = Field(gt=0, le=1)
+
+
 class Hide(BaseModel):
     group: bool = False
 
@@ -832,6 +840,29 @@ def create_app(config: Config | None = None) -> FastAPI:
         with library.change() as con:
             change = library.remove_face(con, find_face(con, user, face_id))
         return {"changes": [change] if change else []}
+
+    @app.post("/api/photos/{photo_id}/faces")
+    def add_face(photo_id: int, box: Box, user=Depends(owner)):
+        """Add a face that was not found, in a box that the owner drew."""
+        with db.read() as con:
+            photo = find(con, user, photo_id)
+        w, h = min(box.w, 1 - box.x), min(box.h, 1 - box.y)
+        if min(w * photo["width"], h * photo["height"]) < 10:
+            raise Refused("That frame is too small.")
+        face_id, clear = finder.add_drawn(photo_id, (box.x, box.y, w, h))
+        with db.read() as con:
+            return {"id": face_id, "clear": clear, "name": find_face(con, user, face_id)["name"]}
+
+    @app.post("/api/photos/{photo_id}/faces/search")
+    def find_more_faces(photo_id: int, user=Depends(owner)):
+        """Look for faces in one photo again, harder than before."""
+        shown = "SELECT id FROM faces WHERE photo_id = ? AND NOT hidden"
+        with db.read() as con:
+            find(con, user, photo_id)
+            before = {row[0] for row in con.execute(shown, (photo_id,))}
+        finder.find_more(photo_id)
+        with db.read() as con:
+            return {"ids": [row[0] for row in con.execute(shown, (photo_id,)) if row[0] not in before]}
 
     @app.post("/api/faces/show")
     def show_faces(body: Faces, _=Depends(owner)):
