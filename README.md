@@ -43,7 +43,7 @@ same on the processor (CPU), only slower.
                  capabilities: [gpu]
    ```
 
-3. Click the panel at the bottom left. Each job says whether it is running on the GPU or the CPU, and why if the GPU
+3. Open **Settings > System**. It says whether the GPU or the CPU is in use, and why if the GPU
    could not be used. The card is only used if it gives the same results as the CPU,
    and if it fails while it is working, the CPU takes over.
 

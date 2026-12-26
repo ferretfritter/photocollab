@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from . import __version__, auth, background, dates, maps, places, profiles
+from . import __version__, auth, background, dates, maps, places, processor, profiles
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
@@ -203,6 +203,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         response.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'"
         if request.url.path.startswith("/api/") and "cache-control" not in response.headers:
             response.headers["Cache-Control"] = "no-store"
+        elif "cache-control" not in response.headers:
+            response.headers["Cache-Control"] = "no-cache"  # ask whether it changed, so that an update is seen at once
         return response
 
     # ---- who is asking ---------------------------------------------------
@@ -429,6 +431,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 result["loose"] = count("p.id NOT IN (SELECT photo_id FROM album_photos)")
                 result["scan"] = library.status
                 result["failed"], result["version"] = library.failed(con), __version__
+                result["gpu_image"] = processor.made_for_gpu()
                 result["writer"] = {**writer.status, "left": writer.left(con)}
                 for name, job in (("finder", finder), ("contents", contents)):
                     result[name] = {**job.status, "left": job.left(con)} if job in jobs else None

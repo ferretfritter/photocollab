@@ -495,8 +495,41 @@ function withFaces(photo, image, all) {
   const name = (f) => () => { state.big = false; $('.right').classList.add('open'); edit({ face: f.id }); renderMain(); };
   const see = (f) => () => { state.big = false; $('.right').classList.add('open'); edit({ who: f.name, seen: f.id }); renderMain(); };
   const target = state.view === 'face' && !state.q ? state.photos.find((p) => p.id === photo.id)?.face?.id : null; // the face being named
-  return h('.framed', {}, image, photo.faces.filter((f) => (f.name ? all : maySuggest())).map((f) => h('button.face' + (f.name ? '' : '.unknown') + (f.id === target ? '.target' : ''), { type: 'button', style: place(f),
-    title: f.name || 'Name this person', 'aria-label': f.name || 'Name this person', onclick: f.name ? see(f) : name(f) }, all && h('span', {}, f.name || 'Who is this?'))));
+  const labels = [], frames = photo.faces.filter((f) => (f.name ? all : maySuggest())).map((f) => {
+    const what = f.name || (f.guess ? `Name this person, maybe ${f.guess}` : 'Name this person'), mark = f.id === target ? '.target' : '', onclick = f.name ? see(f) : name(f);
+    const frame = h('button.face' + mark, { type: 'button', style: place(f), title: what, 'aria-label': what, onclick });
+    if (!all) return frame;
+    const lit = (on) => () => frame.classList.toggle('lit', on); // shows which face a label is for
+    labels.push({ face: f, node: h('.tag' + (f.name || f.guess ? '' : '.unknown') + mark, { onmouseenter: lit(true), onmouseleave: lit(false) },
+      h('button.name', { type: 'button', tabIndex: -1, 'aria-hidden': 'true', onclick }, f.name || (f.guess ? `${f.guess}?` : 'Who is this?')), !f.name && f.guess && yesOrNo(f, false)) });
+    return frame;
+  });
+  const framed = h('.framed', {}, image, frames, labels.map((l) => l.node));
+  if (labels.length) new ResizeObserver(() => placeLabels(framed, image, labels)).observe(image);
+  return framed;
+}
+
+// Puts each label at its face, where it covers no other label and as little as possible of the other faces.
+function placeLabels(framed, image, labels) {
+  const width = image.clientWidth, height = image.clientHeight, placed = [];
+  if (!width || !height) return;
+  const boxes = labels.map(({ face: f }) => ({ x: f.x * width, y: f.y * height, w: f.w * width, h: f.h * height }));
+  const shared = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  labels.forEach(({ node }, i) => {
+    const w = node.offsetWidth, tall = node.offsetHeight, box = boxes[i];
+    if (!w) return; // hidden on a phone
+    let best;
+    for (let row = 0; row < labels.length + 2; row++) for (const y of [box.y + box.h + 5 + row * (tall + 3), box.y - tall - 5 - row * (tall + 3)]) for (const aside of [0, -.25, .25, -.5, .5]) {
+      if (y < 0) continue;
+      const at = { x: Math.max(0, Math.min(width - w, box.x + box.w / 2 - w / 2 + aside * w)), y, w, h: tall };
+      const cost = 1000 * placed.reduce((sum, other) => sum + shared(at, other), 0) + boxes.reduce((sum, other) => sum + shared(at, other), 0)
+        + 3 * Math.abs(at.x + w / 2 - box.x - box.w / 2) + 12 * row * tall + (y < box.y ? tall : 0) + 4 * Math.max(0, y + tall - height);
+      if (!best || cost < best.cost) best = { ...at, cost };
+    }
+    placed.push(best);
+    Object.assign(node.style, { left: `${best.x}px`, top: `${best.y}px` });
+  });
+  framed.style.marginBottom = `${Math.max(0, ...placed.map((at) => at.y + at.h - height))}px`; // room for labels below the photo
 }
 
 function emptyView() {
@@ -1077,8 +1110,31 @@ function relativesSettings() {
     }, 'Add relative', labelled('Username', username), labelled('First password, at least 8 characters', password)))];
 }
 
+// Whether the graphics card is used, in one line and an explanation.
+function gpuState() {
+  const { contents, finder, gpu_image: gpuImage } = state.library, jobs = [contents, finder].filter(Boolean), all = jobs.map((job) => job.processor);
+  const failed = jobs.find((job) => !job.processor && job.error), why = all.find((one) => one?.why)?.why;
+  if (!jobs.length) return ['Not used', 'Finding faces and learning what photos show are both turned off.'];
+  if (failed) return ['Not working', failed.error];
+  if (!all.every(Boolean)) return ['Checking', 'PhotoCollab has just started and is checking what it can use.'];
+  if (all.every((one) => one.gpu)) return ['GPU active', `${all[0].gpu} is working. When PhotoCollab started, it gave the same results as the CPU.`];
+  if (why) return [all.some((one) => one.gpu) ? 'GPU partly in use' : 'GPU not in use', `${why}. The CPU does the work instead.`];
+  return ['CPU active', gpuImage ? 'No GPU is in use.' : 'This is the normal image, which only uses the CPU. The one with the tag gpu can use an NVIDIA graphics card.'];
+}
+
+function systemDetails() {
+  const [short, long] = gpuState(), { contents, finder } = state.library;
+  return [h('.spread', {}, h('h3', {}, 'Processing'), h('strong', { id: 'gpu-state' }, short)), h('p.wrap', {}, long),
+    [[contents, 'Learning what photos show'], [finder, 'Finding faces']].map(([job, name]) => job && h('.spread', {}, h('span', {}, name), h('span.muted', {}, !job.processor ? '' : job.processor.gpu ? 'GPU' : 'CPU')))];
+}
+
+function systemSettings() {
+  wake?.();
+  return [h('section.card', { id: 'system' }, systemDetails())];
+}
+
 // Each tab is a name, a heading and what it shows. Only the owner gets those after the first.
-const SETTINGS = [['profile', 'Your profile', profileSettings], ['relatives', 'Relatives', relativesSettings]];
+const SETTINGS = [['profile', 'Your profile', profileSettings], ['relatives', 'Relatives', relativesSettings], ['system', 'System', systemSettings]];
 
 function settingsView() {
   const tabs = isOwner() ? SETTINGS : SETTINGS.slice(0, 1), [name, , show] = tabs.find(([tab]) => tab === state.value) ?? tabs[0];
@@ -1124,6 +1180,7 @@ function renderTasks() {
     state.library.failed.count > 0 && h('span.task', {}, h('span.name.error', {}, `${plural(state.library.failed.count, 'problem')} with files`))),
   state.library.scan.running ? '' : button('Check for new photos', checkForPhotos, 'link', { id: 'tasks-check' }));
   if (typing) document.getElementById(typing)?.focus();
+  $('#system')?.replaceChildren(...systemDetails().flat().filter(Boolean));
   const details = $('#task-details');
   if (details && $('#dialog').open) details.replaceChildren(...taskDetails(list));
 }

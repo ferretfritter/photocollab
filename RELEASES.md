@@ -2,6 +2,18 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.2 (2026-12-26)
+
+### New
+- In an enlarged photo, the frame around a face shows who it may be, such as **Mary?**, with the green check and the
+  red x next to it. After a no, the next likely person is shown, if there is one. The answer is for that photo only.
+- **Settings > System** always shows whether the GPU or the CPU is in use, with the name of the card, or the reason why
+  it is not used.
+
+### Fixed
+- Names under the faces in an enlarged photo no longer cover each other or run off the side of the photo.
+- After an update, the browser shows the new version at once instead of sometimes keeping the old one for a while.
+
 ## 0.9.1 (2026-12-26)
 
 ### New

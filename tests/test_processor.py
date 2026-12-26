@@ -1,3 +1,4 @@
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -102,3 +103,24 @@ def test_work_ahead_stops_when_nobody_waits_for_it():
         if item == 5:
             break
     assert len(started) <= 10
+
+
+def test_every_job_is_opened_before_the_first_one_works():
+    """The owner can then see what all of them run on, also when nothing is waiting."""
+    seen, stopping = [], threading.Event()
+
+    class Known(background.Job):
+        def open(self):
+            self.status["processor"] = {"gpu": None, "why": None}
+
+        def look(self, stopping):
+            seen.append([job.status["processor"] is not None for job in jobs])
+            stopping.set()
+
+    class Broken(Known):
+        def open(self):
+            raise OSError("no model")
+
+    jobs = [Broken(), Known(), Known()]
+    background.run(jobs, stopping)
+    assert seen[0] == [False, True, True] and jobs[0].status["error"]
