@@ -379,4 +379,6 @@ def test_the_owner_sees_what_is_being_worked_on(site):
     site.finder.look()
     assert seen[0]["running"] and seen[0]["file"] == "1990/01/19900101_000000_sc.jpg"
     assert site.owner.get("/api/library").json()["finder"]["left"] == 0
-    assert not {"scan", "finder", "contents"} & site.carol.get("/api/library").json().keys()
+    assert site.owner.get("/api/library").json()["gpu_image"] is False
+    assert site.owner.get("/app.js").headers["cache-control"] == "no-cache"
+    assert not {"scan", "finder", "contents", "gpu_image"} & site.carol.get("/api/library").json().keys()

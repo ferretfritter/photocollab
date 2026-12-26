@@ -50,11 +50,16 @@ def _ask_driver() -> tuple[str | None, str | None]:
         return None, f"The NVIDIA driver does not work: {error}"
 
 
+def made_for_gpu() -> bool:
+    """Whether this is the image that can use a graphics card."""
+    return GPU in onnxruntime.get_available_providers()
+
+
 @functools.cache
 def graphics_card() -> tuple[str | None, str | None]:
     """The name of the graphics card to use, or None and why there is none. Without a reason, none is expected."""
     name, problem = _ask_driver()
-    if GPU not in onnxruntime.get_available_providers():
+    if not made_for_gpu():
         return None, f"There is a GPU ({name}), but this image cannot use it. The one with the tag gpu can" if name else None
     if name:
         onnxruntime.preload_dlls()  # CUDA itself, which is installed as Python packages

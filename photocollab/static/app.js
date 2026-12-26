@@ -1110,8 +1110,31 @@ function relativesSettings() {
     }, 'Add relative', labelled('Username', username), labelled('First password, at least 8 characters', password)))];
 }
 
+// Whether the graphics card is used, in one line and an explanation.
+function gpuState() {
+  const { contents, finder, gpu_image: gpuImage } = state.library, jobs = [contents, finder].filter(Boolean), all = jobs.map((job) => job.processor);
+  const failed = jobs.find((job) => !job.processor && job.error), why = all.find((one) => one?.why)?.why;
+  if (!jobs.length) return ['Not used', 'Finding faces and learning what photos show are both turned off.'];
+  if (failed) return ['Not working', failed.error];
+  if (!all.every(Boolean)) return ['Checking', 'PhotoCollab has just started and is checking what it can use.'];
+  if (all.every((one) => one.gpu)) return ['GPU active', `${all[0].gpu} is working. When PhotoCollab started, it gave the same results as the CPU.`];
+  if (why) return [all.some((one) => one.gpu) ? 'GPU partly in use' : 'GPU not in use', `${why}. The CPU does the work instead.`];
+  return ['CPU active', gpuImage ? 'No GPU is in use.' : 'This is the normal image, which only uses the CPU. The one with the tag gpu can use an NVIDIA graphics card.'];
+}
+
+function systemDetails() {
+  const [short, long] = gpuState(), { contents, finder } = state.library;
+  return [h('.spread', {}, h('h3', {}, 'Processing'), h('strong', { id: 'gpu-state' }, short)), h('p.wrap', {}, long),
+    [[contents, 'Learning what photos show'], [finder, 'Finding faces']].map(([job, name]) => job && h('.spread', {}, h('span', {}, name), h('span.muted', {}, !job.processor ? '' : job.processor.gpu ? 'GPU' : 'CPU')))];
+}
+
+function systemSettings() {
+  wake?.();
+  return [h('section.card', { id: 'system' }, systemDetails())];
+}
+
 // Each tab is a name, a heading and what it shows. Only the owner gets those after the first.
-const SETTINGS = [['profile', 'Your profile', profileSettings], ['relatives', 'Relatives', relativesSettings]];
+const SETTINGS = [['profile', 'Your profile', profileSettings], ['relatives', 'Relatives', relativesSettings], ['system', 'System', systemSettings]];
 
 function settingsView() {
   const tabs = isOwner() ? SETTINGS : SETTINGS.slice(0, 1), [name, , show] = tabs.find(([tab]) => tab === state.value) ?? tabs[0];
@@ -1157,6 +1180,7 @@ function renderTasks() {
     state.library.failed.count > 0 && h('span.task', {}, h('span.name.error', {}, `${plural(state.library.failed.count, 'problem')} with files`))),
   state.library.scan.running ? '' : button('Check for new photos', checkForPhotos, 'link', { id: 'tasks-check' }));
   if (typing) document.getElementById(typing)?.focus();
+  $('#system')?.replaceChildren(...systemDetails().flat().filter(Boolean));
   const details = $('#task-details');
   if (details && $('#dialog').open) details.replaceChildren(...taskDetails(list));
 }

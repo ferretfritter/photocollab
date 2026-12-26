@@ -55,6 +55,11 @@ def ahead(work: Callable, items: Iterable, workers: int) -> Iterator[tuple[objec
 
 
 def run(jobs: list[Job], stopping: threading.Event) -> None:
+    for job in jobs:  # all of them first, so that the owner can see at once what each one runs on
+        try:
+            job.open()
+        except Exception:
+            log.exception("%s did not start", type(job).__name__)  # it is tried again below, which also tells the owner
     while not stopping.is_set():
         wait = 10
         for job in jobs:
