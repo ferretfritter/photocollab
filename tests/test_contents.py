@@ -27,6 +27,7 @@ def vector(**parts):
 class PretendEngine:
     """Knows what a test put in each photo by its color. Words are found on their own axis."""
 
+    processor = {"gpu": None, "why": None}
     shows = {1: vector(pool=.2), 2: vector(pool=.22), 3: vector(snow=.3), 4: vector(pool=ALIKE - .01, dog=.1), 6: vector(pool=.5)}
 
     def picture(self, path):

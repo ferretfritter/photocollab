@@ -1012,6 +1012,9 @@ function settingsView() {
 
 // ---- importing ------------------------------------------------------------
 
+// What a job runs its models on, known once it has started. The reason is only there when a GPU was expected.
+const runsOn = (processor) => processor && (processor.gpu ? `Runs on the GPU, ${processor.gpu}` : `Runs on the CPU${processor.why ? `. ${processor.why}.` : ''}`);
+
 // The work PhotoCollab does by itself. `part` is how much is done, from 0 to 1.
 function tasks() {
   const { scan, contents, finder, writer, all } = state.library, list = [];
@@ -1020,7 +1023,7 @@ function tasks() {
       scan.done > scan.added + scan.problems && `${(scan.done - scan.added - scan.problems).toLocaleString()} skipped as exact copies of others`,
       scan.problems > 0 && `${plural(scan.problems, 'file')} could not be read`, scan.note, !scan.running && scan.finished_at && `Last checked ${new Date(scan.finished_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`] });
   for (const [job, name] of [[contents, 'Learning what photos show'], [finder, 'Finding faces']]) {
-    if (job) list.push({ name, now: name, job, part: all ? Math.max(0, 1 - job.left / all) : 1, detail: [`${(all - job.left).toLocaleString()} of ${plural(all, 'photo')} done`] });
+    if (job) list.push({ name, now: name, job, part: all ? Math.max(0, 1 - job.left / all) : 1, detail: [`${(all - job.left).toLocaleString()} of ${plural(all, 'photo')} done`, runsOn(job.processor)] });
   }
   if (writer.left || writer.running || writer.total || writer.error) {
     list.push({ name: "Writing people's details", now: "Writing people's details", job: writer, part: writer.running ? writer.done / writer.total : writer.left ? 0 : 1,

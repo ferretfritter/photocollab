@@ -4,21 +4,20 @@ One model turns photos and words into vectors that point the same way when the
 photo shows what the words say, so any words can be searched for.
 """
 import logging
-import os
 import re
 import threading
 from pathlib import Path
 
 import numpy as np
-import onnxruntime
 from PIL import Image
 from tokenizers import Tokenizer
 
 from . import models
-from .background import Job
+from .background import Job, ahead, workers
 from .config import Config
 from .db import Database
 from .library import Library
+from .processor import Model
 
 log = logging.getLogger("photocollab")
 
@@ -38,13 +37,12 @@ class Engine:
 
     def __init__(self, folder: Path):
         self.folder, self.lock = folder, threading.Lock()
-        self.pictures = self._load(models.PICTURES)
+        self.pictures = Model(folder / models.PICTURES)
         self.texts = self.tokenizer = None
 
-    def _load(self, name: str) -> onnxruntime.InferenceSession:
-        options = onnxruntime.SessionOptions()
-        options.intra_op_num_threads = max(1, (os.cpu_count() or 2) // 2)  # leave room for the website
-        return onnxruntime.InferenceSession(str(self.folder / name), options, providers=["CPUExecutionProvider"])
+    @property
+    def processor(self) -> dict:
+        return self.pictures.processor
 
     def picture(self, path: Path) -> np.ndarray:
         with Image.open(path) as image:
@@ -56,7 +54,7 @@ class Engine:
         with self.lock:
             if not self.texts:
                 self.tokenizer = Tokenizer.from_file(str(self.folder / models.TOKENIZER)).compile()
-                self.texts = self._load(models.TEXTS)
+                self.texts = Model(self.folder / models.TEXTS, gpu=False)  # small, and made for the CPU
         looks = []
         for wording in (words.lower(), f"a photo of {words.lower()}"):  # the two together do a little better than either
             tokens = self.tokenizer.encode(wording, add_special_tokens=False).ids
@@ -81,6 +79,7 @@ class ContentFinder(Job):
     def open(self) -> None:
         with self.lock:
             self.engine = self.engine or Engine(self.config.models)
+        self.status["processor"] = self.engine.processor
 
     WAITING = "FROM photos WHERE id NOT IN (SELECT photo_id FROM contents WHERE model = ?)"
 
@@ -96,14 +95,14 @@ class ContentFinder(Job):
                 photos = con.execute(f"SELECT id, path {self.WAITING} ORDER BY id LIMIT 200", (models.PICTURES,)).fetchall()
             if not photos:
                 break
-            self.status.update(running=True, total=self.status["done"] + left)
-            for photo in photos:
+            self.status.update(running=True, total=self.status["done"] + left, file=photos[0]["path"])
+            for photo, looking in ahead(self._look_at, photos, workers(self.engine.processor)):
                 if stopping and stopping.is_set():
                     return
                 self.status["file"] = photo["path"]
                 look = problem = None
                 try:
-                    look = self.engine.picture(self.library.picture(photo["id"], photo["path"], "thumb")).tobytes()
+                    look = looking.result().tobytes()
                 except Exception as error:
                     problem = str(error)[:500] or type(error).__name__
                     log.warning("Could not look at what %s shows: %s", photo["path"], problem)
@@ -111,6 +110,10 @@ class ContentFinder(Job):
                     con.execute("INSERT OR REPLACE INTO contents SELECT id, ?, ?, ? FROM photos WHERE id = ?",
                                 (models.PICTURES, look, problem, photo["id"]))
                 self.status["done"] += 1
+                self.status["processor"] = self.engine.processor
+
+    def _look_at(self, photo) -> np.ndarray:
+        return self.engine.picture(self.library.picture(photo["id"], photo["path"], "thumb"))
 
     def _looks(self) -> tuple[np.ndarray, np.ndarray]:
         """The photos that were looked at and their vectors, read again only when there are more."""

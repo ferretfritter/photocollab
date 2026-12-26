@@ -23,6 +23,32 @@ To run your own build instead, replace the `image:` line with `build:` and the p
 
 On any other Docker machine, edit the two paths in `docker-compose.yml` and run `docker compose up -d --build`.
 
+### Using an NVIDIA graphics card
+
+Finding faces and learning what photos show can run on an NVIDIA graphics card (GPU). Without one, everything works the
+same on the processor (CPU), only slower.
+
+1. In TrueNAS, open **Apps > Configuration > Settings** and turn on **Install NVIDIA Drivers**. It is only there if
+   TrueNAS sees a graphics card that it supports.
+2. Edit the app. Change the image to `ghcr.io/ferretfritter/photocollab:gpu`, and add this below `volumes`, with
+   `deploy` as far to the right as `volumes`:
+
+   ```yaml
+       deploy:
+         resources:
+           reservations:
+             devices:
+               - driver: nvidia
+                 count: 1
+                 capabilities: [gpu]
+   ```
+
+3. Click the panel at the bottom left. Each job says whether it is running on the GPU or the CPU, and why if the GPU
+   could not be used. If the card fails while it is working, the CPU takes over.
+
+This image is about 3 GB larger, because it contains NVIDIA's libraries. It needs driver 525 or newer, or 570 for the
+RTX 50 series. If the server has no working NVIDIA driver, the app does not start with these lines, so leave them out then.
+
 When you put it on the internet, use a reverse proxy with HTTPS that sets
 `X-Forwarded-Proto`, so that the sign-in cookie is only sent securely.
 
@@ -48,8 +74,8 @@ send any email.
 
 ## Faces
 
-PhotoCollab looks for faces in every photo by itself, on the server's processor, a fraction of a
-second per photo. Nothing is sent anywhere, and no graphics card is needed.
+PhotoCollab looks for faces in every photo by itself, on your own server, a fraction of a
+second per photo. Nothing is sent anywhere, and no graphics card is needed, but [one can help](#using-an-nvidia-graphics-card).
 
 - **Faces to name** lists people without a name, those in the most photos first. Naming a face names
   that person in every photo where they are recognized, and in new photos later. Undo takes it all back.

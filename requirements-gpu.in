@@ -1,0 +1,5 @@
+# The parts of the gpu image that replace onnxruntime. CUDA 12 works with the drivers of every TrueNAS with Docker apps, and this
+# cuDNN is the last that still knows cards older than the RTX 20 series. After a change:
+# uv pip compile --generate-hashes --python-version 3.13 --python-platform x86_64-manylinux_2_28 requirements-gpu.in -o requirements-gpu.txt
+onnxruntime-gpu[cuda,cudnn]==1.26.0
+nvidia-cudnn-cu12==9.10.2.21

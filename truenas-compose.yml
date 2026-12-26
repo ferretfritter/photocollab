@@ -15,3 +15,12 @@ services:
     volumes:
       - /mnt/POOL/photos:/photos:ro         # your originals, read-only
       - /mnt/POOL/apps/photocollab:/data    # PhotoCollab's copies and database
+    # To use an NVIDIA graphics card, change the image above to ghcr.io/ferretfritter/photocollab:gpu
+    # and remove the # in front of these lines:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]

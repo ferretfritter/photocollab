@@ -1,4 +1,8 @@
-FROM python:3.13-slim-trixie
+# docker build .                               the normal image
+# docker build --build-arg PROCESSOR=gpu .     the one that can use an NVIDIA graphics card, about 3 GB larger
+ARG PROCESSOR=cpu
+
+FROM python:3.13-slim-trixie AS cpu
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libimage-exiftool-perl \
@@ -11,6 +15,13 @@ RUN uv sync --frozen --no-dev --no-cache
 # The models, in their own layer because they rarely change.
 COPY photocollab/models.py /tmp/models.py
 RUN python /tmp/models.py /app/models
+
+FROM cpu AS gpu
+COPY requirements-gpu.txt ./
+RUN uv pip uninstall onnxruntime \
+ && uv pip install --no-cache --no-deps --require-hashes -r requirements-gpu.txt
+
+FROM ${PROCESSOR}
 COPY photocollab photocollab
 
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
