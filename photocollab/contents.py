@@ -82,20 +82,25 @@ class ContentFinder(Job):
         with self.lock:
             self.engine = self.engine or Engine(self.config.models)
 
+    WAITING = "FROM photos WHERE id NOT IN (SELECT photo_id FROM contents WHERE model = ?)"
+
+    def left(self, con) -> int:
+        return con.execute(f"SELECT count(*) {self.WAITING}", (models.PICTURES,)).fetchone()[0]
+
     def look(self, stopping: threading.Event | None = None) -> None:
         """Look at every photo that was not looked at yet, or only by another model."""
         self.status.update(done=0)
         while not (stopping and stopping.is_set()):
             with self.db.read() as con:
-                waiting = "FROM photos WHERE id NOT IN (SELECT photo_id FROM contents WHERE model = ?)"
-                left = con.execute(f"SELECT count(*) {waiting}", (models.PICTURES,)).fetchone()[0]
-                photos = con.execute(f"SELECT id, path {waiting} ORDER BY id LIMIT 200", (models.PICTURES,)).fetchall()
+                left = self.left(con)
+                photos = con.execute(f"SELECT id, path {self.WAITING} ORDER BY id LIMIT 200", (models.PICTURES,)).fetchall()
             if not photos:
                 break
             self.status.update(running=True, total=self.status["done"] + left)
             for photo in photos:
                 if stopping and stopping.is_set():
                     return
+                self.status["file"] = photo["path"]
                 look = problem = None
                 try:
                     look = self.engine.picture(self.library.picture(photo["id"], photo["path"], "thumb")).tobytes()

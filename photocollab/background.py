@@ -14,10 +14,14 @@ class Job:
     problem = "Work on the photos stopped early and will be tried again. The container log has the details."
 
     def __init__(self):
-        self.status = {"running": False, "done": 0, "total": 0, "error": None}
+        self.status = {"running": False, "done": 0, "total": 0, "file": None, "error": None}
 
     def open(self) -> None:
         """Load what the job needs, such as a model. Called before every `look`, so do it only once."""
+
+    def left(self, con) -> int:
+        """How many photos are waiting."""
+        raise NotImplementedError
 
     def look(self, stopping: threading.Event) -> None:
         """Do all photos that are waiting, returning early when `stopping` is set."""
@@ -36,5 +40,5 @@ def run(jobs: list[Job], stopping: threading.Event) -> None:
                 log.exception("%s stopped", type(job).__name__)
                 job.status["error"], wait = job.problem, 300
             finally:
-                job.status["running"] = False
+                job.status.update(running=False, file=None)
         stopping.wait(wait)

@@ -56,7 +56,7 @@ class Library:
     def __init__(self, config: Config, db: Database):
         self.config, self.db = config, db
         self.scan_lock = threading.Lock()
-        self.status = {"running": False, "done": 0, "total": 0, "added": 0, "problems": 0, "finished_at": None, "note": None,
+        self.status = {"running": False, "done": 0, "total": 0, "added": 0, "problems": 0, "finished_at": None, "note": None, "step": "", "file": None,
                        "error": None}
         for folder in (config.library, config.cache):
             folder.mkdir(parents=True, exist_ok=True)
@@ -90,11 +90,12 @@ class Library:
         if not self.scan_lock.acquire(blocking=False):
             return
         try:
-            self.status.update(running=True, done=0, total=0, added=0, problems=0, error=None, note=None)
+            self.status.update(running=True, done=0, total=0, added=0, problems=0, error=None, note=None, step="Updating photos")
             self._redate()
             self._read_locations()
+            self.status["step"] = "Looking for new photos"
             new = self._new_files()
-            self.status["total"] = len(new)
+            self.status.update(step="Copying new photos", total=len(new))
             for start in range(0, len(new), 50):
                 batch = new[start:start + 50]
                 try:
@@ -103,13 +104,14 @@ class Library:
                     log.warning("Could not read metadata for a batch: %s", error)
                     tags = {}
                 for name, stat in batch:
+                    self.status["file"] = name
                     self._import_one(name, stat, tags.get(str(self.config.source / name), {}))
                     self.status["done"] += 1
         except Exception:
             log.exception("The scan stopped")
             self.status["error"] = "The scan stopped early. The container log has the details."
         finally:
-            self.status.update(running=False, finished_at=time.time())
+            self.status.update(running=False, file=None, finished_at=time.time())
             self.scan_lock.release()
 
     def _new_files(self) -> list[tuple[str, os.stat_result]]:

@@ -61,16 +61,20 @@ async function undoAll(ids) {
 const state = {
   user: null, library: null, view: 'all', value: '', q: '', sort: 'taken', down: false, searchSort: 'match', guessed: 0,
   photos: [], total: 0, photo: null, big: false, selecting: false, selected: new Set(), anchor: null, edit: null,
-  faces: [], face: null, // the page of faces to name, and the one whose photos are shown
+  faces: [], face: null, // the faces to name on the People page, and the one whose photos are shown
+  find: '', // what is typed in the search box of the People or Places page
 };
 const sortedBy = () => (state.q ? state.searchSort : state.sort); // a search starts with the best matches
 const isOwner = () => state.user.role === 'owner';
+const onPeople = () => state.view === 'people' && !state.q;
+const onPlaces = () => state.view === 'places' && !state.q;
 let listRequest = 0;
 
 // Loads the list, keeping as many photos as are shown now. `more` adds a page, `until` keeps going to that photo,
 // and `all` to the end.
 async function loadPhotos({ more, until, all } = {}) {
-  if (state.view === 'faces' && !state.q) return loadFaces();
+  if (onPeople()) return loadFaces();
+  if (onPlaces()) { Object.assign(state, { photos: [], total: 0 }); return true; }
   const request = ++listRequest, want = all ? Infinity : more ? state.photos.length + 200 : Math.max(200, state.photos.length);
   let photos = more ? state.photos : [], total, guessed, before;
   do {
@@ -118,7 +122,7 @@ async function refresh() {
 const clearSearch = () => { if ($('#search')) $('#search').value = ''; };
 
 async function go(view, value = '') {
-  Object.assign(state, { view, value: String(value), q: '', big: false, selecting: false, photos: [] });
+  Object.assign(state, { view, value: String(value), q: '', find: '', big: false, selecting: false, photos: [] });
   state.selected.clear();
   clearSearch();
   $('.left')?.classList.remove('open');
@@ -191,7 +195,7 @@ async function boot() {
 
 // ---- layout ---------------------------------------------------------------
 
-const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', loose: 'Not in an album', faces: 'Faces to name', face: state.face?.name ?? 'Who is this?' });
+const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', loose: 'Not in an album', people: 'People', places: 'Places', face: state.face?.name ?? 'Who is this?' });
 
 function title() {
   if (state.q) return `Results for "${state.q}"`;
@@ -217,33 +221,35 @@ function buildShell() {
   $('#root').replaceChildren(h('.app', {},
     h('header', {}, button('Browse', () => $('.left').classList.add('open'), 'button.phone'), h('h1', {}, 'PhotoCollab'), h('.search', {}, search),
       h('.account.row', {}, h('span.muted.small', {}, state.user.username), isOwner() && button('Relatives', relativesDialog), button('Account', accountDialog))),
-    h('nav.pane.left', { 'aria-label': 'Library' }), h('main.pane', { onscroll: maybeMore }), h('aside.pane.right', { 'aria-label': 'Photo details' })));
+    h('.left', {}, h('nav.pane.lists', { 'aria-label': 'Library' }), isOwner() && h('section', { id: 'tasks', 'aria-label': 'What PhotoCollab is doing' })), h('main.pane', { onscroll: maybeMore }), h('aside.pane.right', { 'aria-label': 'Photo details' })));
 }
 
-// Which long lists in the left pane are open is remembered in this browser. They start closed.
-const isUnfolded = (heading) => localStorage.getItem('unfolded ' + heading) === 'yes';
+// Which lists in the left pane are open is remembered in this browser.
+const isOpen = (list, start) => (localStorage.getItem('open ' + list) ?? start) === 'yes';
 
 function renderNav() {
-  const lib = state.library, nav = $('.left'), top = nav.scrollTop;
+  const lib = state.library, nav = $('.lists'), top = nav.scrollTop;
   const item = (text, count, view, value = '', hot, face) => h('button.nav', { type: 'button', 'aria-current': String(!state.q && state.view === view && state.value === String(value)), onclick: () => go(view, value) },
     face && faceImage(face), h('span.name', {}, text), h('span.count' + (hot && count ? '.hot' : ''), {}, count.toLocaleString()));
   const section = (heading, items, extra) => (items.length || extra) && h('section', {}, h('.heading', {}, heading, extra), items);
-  // Closed, a section still shows the entry being looked at.
-  const folding = (heading, items) => {
-    const open = isUnfolded(heading), id = heading.toLowerCase() + '-list';
-    return items.length > 0 && h('section', {}, h('button.heading.fold', { type: 'button', 'aria-expanded': String(open), 'aria-controls': id, onclick: () => { localStorage.setItem('unfolded ' + heading, open ? 'no' : 'yes'); renderNav(); $(`[aria-controls=${id}]`).focus(); } },
-      h('span', {}, heading), h('span.count', {}, items.length.toLocaleString())),
-    h('div', { id }, open ? items : items.filter((node) => node.getAttribute('aria-current') === 'true')));
+  const page = (text, count, view, inside) => { const node = item(text, count, view); if (!state.q && inside.includes(state.view)) node.setAttribute('aria-current', 'true'); return node; };
+  // A list that opens and closes. Closed, it still shows the entry being looked at.
+  const fold = (kind, text, count, items, start = 'no') => {
+    const open = isOpen(text, start), id = 'list-' + text.toLowerCase(), current = (node) => node.getAttribute('aria-current') === 'true';
+    return [h(`button.${kind}.fold`, { type: 'button', 'aria-expanded': String(open), 'aria-controls': id, onclick: () => { localStorage.setItem('open ' + text, open ? 'no' : 'yes'); renderNav(); $(`[aria-controls="${id}"]`).focus(); } },
+      h('span.name', {}, text), count > 0 && h('span.count', {}, count.toLocaleString())),
+    h('div', { id }, open ? items : items.flatMap((node) => [node, ...node.querySelectorAll('.nav')]).filter(current))];
   };
-  nav.replaceChildren(button('Close', () => nav.classList.remove('open'), 'button.phone'),
-    h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), lib.faces > 0 && item('Faces to name', lib.faces, 'faces'), isOwner() && item('Not in an album', lib.loose, 'loose')),
+  const decades = new Map();
+  for (const y of lib.years) { const name = `${Math.floor(y.year / 10)}0s`; decades.set(name, [...(decades.get(name) || []), y]); }
+  nav.replaceChildren(button('Close', () => $('.left').classList.remove('open'), 'button.phone'),
+    h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), isOwner() && item('Not in an album', lib.loose, 'loose')),
+    h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face']), page('Places', lib.places.length, 'places', ['places', 'place'])),
     section('Albums', lib.albums.map((a) => item(a.name, a.count, 'album', a.id)), isOwner() && button('New album', newAlbum, 'link')) || '',
-    folding('People', lib.people.map((p) => item(p.name, p.count, 'person', p.id, false, p.face))) || '',
-    folding('Places', lib.places.map((p) => item(p.name, p.count, 'place', p.name))) || '',
-    section('Years', lib.years.map((y) => item(String(y.year), y.count, 'year', y.year))) || '',
-    isOwner() ? h('section', { id: 'scan', style: 'padding: 0 10px' }) : '');
+    lib.years.length ? h('section', {}, fold('heading', 'Years', 0, [...decades].map(([name, years]) => h('.decade', {},
+      fold('nav', name, years.reduce((sum, y) => sum + y.count, 0), years.map((y) => item(String(y.year), y.count, 'year', y.year))))), 'yes')) : '');
   nav.scrollTop = top;
-  renderScan();
+  renderTasks();
 }
 
 function sharedWith(album) {
@@ -254,7 +260,13 @@ function sharedWith(album) {
 function renderMain() {
   const main = $('main'), top = main.scrollTop, album = !state.q && state.view === 'album' && state.library.albums.find((a) => a.id === +state.value);
   if (state.big && state.photo) return main.replaceChildren(bigView());
-  if (state.view === 'faces' && !state.q) { main.replaceChildren(facesView()); main.scrollTop = top; return; }
+  if (onPeople() || onPlaces()) {
+    const typing = document.activeElement?.id === 'find';
+    main.replaceChildren(onPeople() ? peopleView() : placesView());
+    if (typing) $('#find').focus();
+    main.scrollTop = top;
+    return;
+  }
   const count = plural(state.total, 'photo');
   const sort = h('select.field', { id: 'sort', onchange: (e) => { state[state.q ? 'searchSort' : 'sort'] = e.target.value; reload(); } }, [...(state.q ? [['match', 'Best match']] : []), ['taken', 'Date taken'], ['added', 'Date added'], ['modified', 'Date modified'], ['name', 'Filename']].map(([value, text]) => h('option', { value, selected: value === sortedBy() }, text)));
   main.replaceChildren(
@@ -274,13 +286,37 @@ function renderMain() {
 
 const faceImage = (id) => h('img.avatar', { src: `/api/faces/${id}/image`, alt: '', loading: 'lazy' });
 
-function facesView() {
-  const finder = state.library.finder, more = state.faces.length < Math.min(500, state.facesTotal);
-  return h('div', {}, h('.titlebar', {}, h('div', {}, h('h2', {}, 'Faces to name'), h('p.muted', {}, isOwner() ? 'Name a face once and it is named in every photo where it is recognized.' : 'Do you know who this is? The owner approves each name.'))),
-    state.faces.length ? h('.faces', {}, state.faces.map((f) => h('button', { type: 'button', onclick: () => go('face', f.id) }, h('img', { src: `/api/faces/${f.id}/image`, alt: '', loading: 'lazy' }),
-      h('strong', {}, f.guess ? `${f.guess}?` : 'Who is this?'), h('span.small.muted', {}, plural(f.photos, 'photo')))))
-      : h('.empty', {}, h('strong', {}, 'No faces to name'), h('p.muted', {}, finder?.running ? 'Photos are still being looked at.' : '')),
-    more && button('Show more', () => attempt(async () => { if (await loadFaces(true)) renderMain(); }), 'button', { style: 'margin-top: 18px' }));
+// The top of the People and Places pages. Typing hides the cards whose data-name does not match.
+function finderBar(heading, detail, ...extra) {
+  const find = h('input.field', { id: 'find', type: 'search', value: state.find, placeholder: `Find in ${heading.toLowerCase()}`, 'aria-label': `Find in ${heading.toLowerCase()}`, oninput: () => { state.find = find.value; sift(); } });
+  return h('.titlebar', {}, h('div', {}, h('h2', {}, heading), h('p.muted', {}, detail)), extra, h('.finder', {}, find));
+}
+
+function sift() {
+  const plain = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(), wanted = plain(state.find.trim());
+  let shown = 0;
+  for (const node of document.querySelectorAll('main [data-name]')) shown += !(node.hidden = !plain(node.dataset.name).includes(wanted));
+  $('#nothing').hidden = shown > 0 || !wanted;
+}
+
+const sifted = (...parts) => { const page = h('div', {}, ...parts, h('p.muted', { id: 'nothing', role: 'status', hidden: true }, 'Nothing matches.')); queueMicrotask(() => $('#nothing') && sift()); return page; };
+const card = (name, count, picture, onclick) => h('button', { type: 'button', 'data-name': name, onclick }, picture, h('strong', {}, name), h('span.small.muted', {}, plural(count, 'photo')));
+
+function peopleView() {
+  const { people, faces, finder } = state.library, more = state.faces.length < Math.min(500, state.facesTotal);
+  const portrait = (id, name) => (id ? h('img', { src: `/api/faces/${id}/image`, alt: '', loading: 'lazy' }) : h('span.initial', { 'aria-hidden': 'true' }, [...name][0]));
+  return sifted(finderBar('People', plural(people.length, 'person', 'people'), faces > 0 && button(`Faces to name (${faces.toLocaleString()})`, () => $('#to-name').scrollIntoView())),
+    people.length ? h('.faces', {}, people.map((p) => card(p.name, p.count, portrait(p.face, p.name), () => go('person', p.id))))
+      : h('p.muted', {}, 'No one is named yet. Name a face, or open a photo and add a person.'),
+    faces > 0 || finder?.running ? h('section', { id: 'to-name' }, h('h3', {}, 'Faces to name'), h('p.muted', {}, !state.faces.length ? 'Photos are still being looked at.' : isOwner() ? 'Name a face once and it is named in every photo where it is recognized.' : 'Do you know who this is? The owner approves each name.'),
+      h('.faces', {}, state.faces.map((f) => { const node = card(f.guess ? `${f.guess}?` : 'Who is this?', f.photos, portrait(f.id), () => go('face', f.id)); node.dataset.name = f.guess || ''; return node; })),
+      more && button('Show more', () => attempt(async () => { if (await loadFaces(true)) renderMain(); }), 'button', { style: 'margin-top: 18px' })) : '');
+}
+
+function placesView() {
+  const { places } = state.library;
+  return sifted(finderBar('Places', plural(places.length, 'place')),
+    places.length ? h('.places', {}, places.map((p) => card(p.name, p.count, null, () => go('place', p.name)))) : h('p.muted', {}, 'No places yet. Open a photo and set its place.'));
 }
 
 // Names a face here and in every other photo with it, a few photos at a time.
@@ -314,7 +350,7 @@ function faceForm(face, cancel) {
   };
   const hide = () => attempt(async () => {
     const group = state.view === 'face', { ids } = await api('POST', `/faces/${face.id}/hide`, { group });
-    if (group) await go('faces'); else await refresh();
+    if (group) await go('people'); else await refresh();
     state.library = await api('GET', '/library');
     renderNav();
     toast(group ? 'You will not be asked about this person.' : 'You will not be asked about this face.', () => api('POST', '/faces/show', { ids }));
@@ -709,33 +745,66 @@ function accountDialog() {
 
 // ---- importing ------------------------------------------------------------
 
-function renderScan() {
-  const box = $('#scan'), scan = state.library.scan;
-  if (!box || !scan) return;
-  box.replaceChildren(h('p.small.muted', { role: 'status' }, scan.running ? (scan.total ? `Copying new photos: ${scan.done.toLocaleString()} of ${scan.total.toLocaleString()}` : 'Looking for new photos')
-    : [scan.error || scan.note, scan.problems ? `${plural(scan.problems, 'file')} could not be read. The container log lists them.` : ''].filter(Boolean).join(' ')),
-  ...finderNote(), scan.running ? '' : button('Check for new photos', () => attempt(async () => { await api('POST', '/scan'); state.library.scan.running = true; renderScan(); watchScan(); }), 'link'));
+// The work PhotoCollab does by itself. `part` is how much is done, from 0 to 1.
+function tasks() {
+  const { scan, contents, finder, all } = state.library, list = [];
+  list.push({ name: 'Copying photos', now: scan.step, job: scan, part: !scan.running ? 1 : scan.total ? scan.done / scan.total : null,
+    detail: [scan.running && scan.total > 0 && `${scan.done.toLocaleString()} of ${plural(scan.total, 'new photo')} looked at`, (scan.running || scan.added > 0) && `${scan.added.toLocaleString()} copied`,
+      scan.done > scan.added + scan.problems && `${(scan.done - scan.added - scan.problems).toLocaleString()} skipped as exact copies of others`,
+      scan.problems > 0 && `${plural(scan.problems, 'file')} could not be read (the container log lists them)`, scan.note, !scan.running && scan.finished_at && `Last checked ${new Date(scan.finished_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`] });
+  for (const [job, name] of [[contents, 'Learning what photos show'], [finder, 'Finding faces']]) {
+    if (job) list.push({ name, now: name, job, part: all ? Math.max(0, 1 - job.left / all) : 1, detail: [`${(all - job.left).toLocaleString()} of ${plural(all, 'photo')} done`] });
+  }
+  for (const task of list) task.state = task.job.error ? 'Stopped' : task.job.running ? 'Working' : task.part < 1 ? 'Waiting' : 'Done';
+  return list;
 }
 
-function finderNote() {
-  return [[state.library.contents, 'Learning what photos show'], [state.library.finder, 'Looking for faces']].map(([job, text]) => (job?.error ? h('p.small.error', {}, job.error)
-    : job?.running ? h('p.small.muted', {}, `${text}: ${job.done.toLocaleString()} of ${plural(job.total, 'photo')}`) : ''));
+// Rounded down, so that 100% always means finished.
+const percent = (task) => (task.part === null ? '' : Math.floor(task.part * 100) + '%');
+const bar = (task) => h('progress', { max: 1, value: task.part ?? undefined, 'aria-label': task.name });
+
+function renderTasks() {
+  const box = $('#tasks');
+  if (!box || !state.library.scan) return;
+  const list = tasks(), open = list.filter((task) => task.state !== 'Done'), typing = box.contains(document.activeElement) ? document.activeElement.id : '';
+  box.replaceChildren(h('button.summary', { type: 'button', id: 'tasks-open', 'aria-haspopup': 'dialog', onclick: tasksDialog },
+    open.length ? open.map((task) => h('span.task', {}, h('span.name', {}, task.job.running ? task.now : task.name), h('span' + (task.state === 'Stopped' ? '.error' : '.muted'), {}, task.state === 'Working' ? percent(task) : task.state), task.state === 'Working' && bar(task)))
+      : h('span.task', {}, h('span.name', {}, 'Up to date'), h('span.muted', {}, 'Details'))),
+  state.library.scan.running ? '' : button('Check for new photos', checkForPhotos, 'link', { id: 'tasks-check' }));
+  if (typing) document.getElementById(typing)?.focus();
+  const details = $('#task-details');
+  if (details && $('#dialog').open) details.replaceChildren(...taskDetails(list));
 }
 
-let watching = false;
+const checkForPhotos = () => attempt(async () => { await api('POST', '/scan'); Object.assign(state.library.scan, { running: true, step: 'Looking for new photos', done: 0, total: 0, added: 0, problems: 0, note: null, error: null }); renderTasks(); wake?.(); });
+const tasksDialog = () => { dialog('What PhotoCollab is doing', h('.stack', { id: 'task-details' }, taskDetails(tasks()))); wake?.(); };
+
+function taskDetails(list) {
+  return list.map((task) => h('section.card', {}, h('.spread', {}, h('strong', {}, task.name), h('span', {}, task.state === 'Working' ? percent(task) || 'Working' : task.state === 'Waiting' ? `Waiting, ${percent(task)}` : task.state)),
+    task.state === 'Done' ? '' : bar(task), task.job.error && h('p.error', {}, task.job.error),
+    task.job.running && h('p.small.wrap', {}, h('strong', {}, task.now === task.name ? 'Now: ' : `${task.now}: `), task.job.file || 'starting'),
+    task.detail.filter(Boolean).map((line) => h('p.small.muted', {}, line))));
+}
+
+// Keeps the owner's library and the tasks up to date: often while something is going on, seldom otherwise.
+let watching = false, wake;
 async function watchScan() {
   if (watching || !isOwner()) return;
   watching = true;
-  try {
-    loadNames().then(renderMain).catch(() => {});
-    while (state.user && (state.library.scan?.running || state.library.finder?.running || state.library.contents?.running)) {
-      await new Promise((resolve) => setTimeout(resolve, state.library.scan.running ? 2000 : 5000));
-      const before = state.library.all;
+  loadNames().then(renderMain).catch(() => {});
+  const lists = () => JSON.stringify({ ...state.library, scan: 0, finder: 0, contents: 0 });
+  while (state.user) {
+    const busy = tasks().some((task) => task.state === 'Working' || task.state === 'Waiting');
+    await new Promise((resolve) => { wake = resolve; setTimeout(resolve, $('#task-details') && $('#dialog').open ? 1000 : state.library.scan.running ? 2000 : busy ? 5000 : 30000); });
+    if (!state.user) break;
+    if (document.hidden) continue;
+    try {
+      const before = state.library.all, old = lists();
       state.library = await api('GET', '/library');
-      renderNav();
+      if (lists() === old) renderTasks(); else renderNav();
       if (state.library.all !== before && state.photos.length < 200 && !state.edit && !state.big && !state.selecting && !state.q) { await loadPhotos(); if (!state.photo) await loadPhoto(state.photos[0]?.id); renderMain(); if (!$('#comment')?.value) renderDetails(); }
-    }
-  } catch { /* the next action reports a lost connection */ }
+    } catch { /* the next action reports a lost connection */ }
+  }
   watching = false;
 }
 

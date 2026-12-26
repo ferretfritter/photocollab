@@ -250,3 +250,18 @@ def test_real_faces(tmp_path):
         assert middle(turned) == pytest.approx(place, abs=.03)
     Image.new("RGB", (900, 600), (90, 120, 90)).save(tmp_path / "empty.jpg")
     assert engine.find(tmp_path / "empty.jpg") == []
+
+
+def test_the_owner_sees_what_is_being_worked_on(site):
+    site.finder.look()
+    seen = []
+    find = site.finder.engine.find
+    site.finder.engine.find = lambda path: seen.append(site.owner.get("/api/library").json()["finder"]) or find(path)
+    make_photo(site.source / "1990/new.jpg", 250)
+    site.app.state.library.scan()
+    before = site.owner.get("/api/library").json()
+    assert before["finder"]["left"] == 1 and before["scan"]["file"] is None and before["scan"]["added"] == 1
+    site.finder.look()
+    assert seen[0]["running"] and seen[0]["file"] == "1990/01/19900101_000000_sc.jpg"
+    assert site.owner.get("/api/library").json()["finder"]["left"] == 0
+    assert not {"scan", "finder", "contents"} & site.carol.get("/api/library").json().keys()

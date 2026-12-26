@@ -173,20 +173,25 @@ class FaceFinder(Job):
     def open(self) -> None:
         self.engine = self.engine or Engine(self.config.models)
 
+    WAITING = "FROM photos WHERE id NOT IN (SELECT photo_id FROM face_scans)"
+
+    def left(self, con) -> int:
+        return con.execute(f"SELECT count(*) {self.WAITING}").fetchone()[0]
+
     def look(self, stopping: threading.Event | None = None) -> None:
         """Look at every photo that was not looked at yet."""
         self.status.update(done=0)
         while not (stopping and stopping.is_set()):
             with self.db.read() as con:
-                waiting = "FROM photos WHERE id NOT IN (SELECT photo_id FROM face_scans)"
-                left = con.execute(f"SELECT count(*) {waiting}").fetchone()[0]
-                photos = con.execute(f"SELECT id, path {waiting} ORDER BY id LIMIT 200").fetchall()
+                left = self.left(con)
+                photos = con.execute(f"SELECT id, path {self.WAITING} ORDER BY id LIMIT 200").fetchall()
             if not photos:
                 break
             self.status.update(running=True, total=self.status["done"] + left)
             for photo in photos:
                 if stopping and stopping.is_set():
                     return
+                self.status["file"] = photo["path"]
                 self._look_at(photo["id"], photo["path"])
                 self.status["done"] += 1
             while self._join_groups():

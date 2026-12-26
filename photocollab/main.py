@@ -321,7 +321,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             if is_owner:
                 result["loose"] = count("p.id NOT IN (SELECT photo_id FROM album_photos)")
                 result["scan"] = library.status
-                result["finder"], result["contents"] = finder.status, contents.status
+                for name, job in (("finder", finder), ("contents", contents)):
+                    result[name] = {**job.status, "left": job.left(con)} if job in jobs else None
         return result
 
     UNNAMED = "person_id IS NULL AND NOT hidden"

@@ -44,13 +44,22 @@ header { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: cente
 header .search { flex: 1 1 200px; max-width: 420px; }
 header .account { margin-left: auto; }
 .pane { overflow-y: auto; }
-.left { padding: 14px 10px 24px; border-right: 1px solid var(--line); }
+.left { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+.lists { flex: 1; min-height: 0; padding: 14px 10px 24px; }
+#tasks { margin: 0; padding: 8px 10px 10px; border-top: 1px solid var(--line); font-size: 14px; }
+#tasks > .link { padding: 6px 10px; }
+.summary { display: grid; gap: 8px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: none; text-align: left; }
+.summary:hover { background: var(--well); }
+.task { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; }
+.task .name { flex: 1; }
+progress { width: 100%; height: 6px; accent-color: var(--blue); }
 .left section { margin-bottom: 16px; }
 .left .heading { display: flex; align-items: center; justify-content: space-between; padding: 0 10px; font-size: 14px; font-weight: 600; color: var(--muted); }
-.left .fold { width: 100%; min-height: 38px; border: 0; border-radius: 8px; background: none; text-align: left; }
-.left .fold:hover { background: var(--well); }
-.fold span:first-child::before { content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 9px 2px 1px; border: solid; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
-.fold[aria-expanded=true] span:first-child::before { margin-bottom: 4px; transform: rotate(45deg); }
+.left .heading.fold { width: 100%; min-height: 38px; border: 0; border-radius: 8px; background: none; text-align: left; }
+.left .heading.fold:hover { background: var(--well); }
+.fold .name::before { content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 9px 2px 1px; border: solid; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.fold[aria-expanded=true] .name::before { margin-bottom: 4px; transform: rotate(45deg); }
+.decade .nav:not(.fold) { padding-left: 28px; }
 .nav { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 4px 10px; border: 0; border-radius: 8px; background: none; text-align: left; }
 .nav:hover { background: var(--well); }
 .nav[aria-current=true] { background: var(--tint); color: var(--deep); font-weight: 600; }
@@ -115,6 +124,13 @@ form .avatar { width: 64px; height: 64px; }
 .faces button { display: flex; flex-direction: column; align-items: center; padding: 14px 8px; border: 1px solid var(--line); border-radius: 12px; background: #fff; overflow-wrap: anywhere; }
 .faces button:hover { background: var(--tint); }
 .faces img { width: 96px; height: 96px; margin-bottom: 8px; border-radius: 50%; object-fit: cover; background: #d9d9d4; }
+.faces .initial { display: grid; place-items: center; width: 96px; height: 96px; margin-bottom: 8px; border-radius: 50%; background: var(--tint); color: var(--deep); font-size: 36px; font-weight: 600; }
+.places { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+.places button { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: #fff; text-align: left; overflow-wrap: anywhere; }
+.places button:hover { background: var(--tint); }
+.finder { flex: 0 1 280px; }
+#to-name { margin-top: 32px; scroll-margin-top: 12px; }
+#to-name > p { margin-bottom: 14px; }
 .whois { max-width: 460px; margin-bottom: 18px; padding: 16px; border-radius: 12px; background: #fff; }
 
 .signin { min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; background: var(--well); }
@@ -137,8 +153,10 @@ dialog ul { margin: 0; padding: 0; list-style: none; }
   .phone { display: inline-block; }
   .app { grid-template-columns: minmax(0, 1fr); }
   .left, .right { display: none; }
-  .left.open, .right.open { display: block; position: fixed; inset: 0; z-index: 5; background: #fff; }
-  .left > .phone { margin-bottom: 10px; }
+    .left.open { display: flex; }
+  .right.open { display: block; }
+  .left.open, .right.open { position: fixed; inset: 0; z-index: 5; background: #fff; }
+  .lists > .phone { margin-bottom: 10px; }
   .right .photo > .phone { margin-bottom: 10px; }
 }
 @media (max-width: 520px) { .tile > button { height: 214px; } }
