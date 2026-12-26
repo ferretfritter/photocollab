@@ -109,7 +109,7 @@ async function loadPhoto(id) {
   state.edit = null;
 }
 
-// Loads everything again after a change, moving to the next photo if this one left the list.
+// Loads everything again after a change, moving to the next photo if the chosen one left the list.
 async function refresh() {
   const before = state.photos.map((p) => p.id), id = state.photo?.id;
   [state.library] = await Promise.all([api('GET', '/library'), loadPhotos()]);
@@ -118,14 +118,15 @@ async function refresh() {
     const now = new Set(state.photos.map((p) => p.id)), at = before.indexOf(id);
     next = [...before.slice(at + 1), ...before.slice(0, at).reverse()].find((x) => now.has(x));
   }
-  await loadPhoto(next ?? state.photos[0]?.id);
+  await loadPhoto(next);
+  if (!state.photo) state.big = false;
   render();
 }
 
 const clearSearch = () => { if ($('#search')) $('#search').value = ''; };
 
 async function go(view, value = '') {
-  Object.assign(state, { view, value: String(value), q: '', find: '', big: false, selecting: false, photos: [] });
+  Object.assign(state, { view, value: String(value), q: '', find: '', big: false, selecting: false, photos: [], photo: null });
   state.selected.clear();
   clearSearch();
   $('.left')?.classList.remove('open');
@@ -152,7 +153,7 @@ function showInAll(id) {
 async function reload() {
   await attempt(async () => {
     if (!await loadPhotos()) return;
-    if (!state.photos.some((p) => p.id === state.photo?.id)) await loadPhoto(state.photos[0]?.id);
+    await loadPhoto(state.photos.some((p) => p.id === state.photo?.id) ? state.photo.id : null);
     render();
     $('main').scrollTop = 0;
   });
@@ -220,12 +221,12 @@ function buildShell() {
   let timer;
   const search = h('input.field', { id: 'search', type: 'search', placeholder: 'Search people, places or things, like pool', 'aria-label': 'Search photos', oninput: () => {
     clearTimeout(timer);
-    timer = setTimeout(() => { Object.assign(state, { q: search.value.trim(), big: false, photos: [] }); reload(); }, 250);
+    timer = setTimeout(() => { Object.assign(state, { q: search.value.trim(), big: false, photos: [], photo: null }); reload(); }, 250);
   } });
   $('#root').replaceChildren(h('.app', {},
     h('header', {}, button('Browse', () => $('.left').classList.add('open'), 'button.phone'), h('h1', {}, 'PhotoCollab'), h('.search', {}, search),
       h('div', { id: 'account' })),
-    h('.left', {}, h('nav.pane.lists', { 'aria-label': 'Library' }), isOwner() && h('section', { id: 'tasks', 'aria-label': 'What PhotoCollab is doing' })), h('main.pane', { onscroll: maybeMore }), h('aside.pane.right', { 'aria-label': 'Photo details' })));
+    h('.left', {}, h('nav.pane.lists', { 'aria-label': 'Library' }), isOwner() && h('section', { id: 'tasks', 'aria-label': 'What PhotoCollab is doing' })), h('main.pane', { onscroll: maybeMore, onclick: letGo }), h('aside.pane.right', { 'aria-label': 'Photo details' })));
   drawAccount();
 }
 
@@ -482,6 +483,17 @@ function markChosen() {
   for (const node of document.querySelectorAll('.tile')) node.firstChild.setAttribute('aria-pressed', String(+node.dataset.id === state.photo?.id));
 }
 
+// A click beside the photos lets go of the chosen one, unless a comment is being written.
+function letGo(event) {
+  if (!state.photo || state.big || state.selecting || $('#comment')?.value.trim() || event.target.closest('button, a, input, select, textarea, label, form, summary, .tile')) return;
+  if (String(getSelection())) return; // text was being selected
+  const tile = document.querySelector('.tile [aria-pressed=true]')?.parentNode, top = tile?.getBoundingClientRect().top;
+  state.photo = state.edit = null;
+  markChosen();
+  renderDetails();
+  if (tile) $('main').scrollTop += tile.getBoundingClientRect().top - top; // the grid got wider, so keep the place
+}
+
 async function choose(id, event) {
   if (!state.selecting) {
     await loadPhoto(id);
@@ -636,7 +648,8 @@ function placeSection(photo, pending) {
 
 function renderDetails() {
   const pane = $('.right'), photo = state.photo, top = pane.scrollTop, draft = $('#comment')?.dataset.photo === String(photo?.id) ? $('#comment').value : '';
-  if (!photo) { pane.classList.remove('open'); return pane.replaceChildren(h('p.muted', { style: 'padding: 40px 24px' }, 'Select a photo to see its details.')); }
+  $('.app').classList.toggle('plain', !photo); // without a photo, the grid gets the room of this pane
+  if (!photo) { pane.classList.remove('open'); return pane.replaceChildren(); }
   const pending = photo.suggestions.filter((s) => s.status === 'pending');
   pane.replaceChildren(
     h('.photo', {}, button('Back to photos', () => pane.classList.remove('open'), 'button.phone'),
@@ -971,7 +984,8 @@ const SETTINGS = [['profile', 'Your profile', profileSettings], ['relatives', 'R
 function settingsView() {
   const tabs = isOwner() ? SETTINGS : SETTINGS.slice(0, 1), [name, , show] = tabs.find(([tab]) => tab === state.value) ?? tabs[0];
   return h('.settings.stack', {}, h('.titlebar', {}, h('h2', {}, 'Settings'), button('Back to photos', () => go(...(state.before ?? ['all'])))),
-    tabs.length > 1 && h('.choices', {}, tabs.map(([tab, heading]) => h('button', { type: 'button', 'aria-pressed': String(tab === name), onclick: () => go('settings', tab) }, heading))), show());
+    tabs.length > 1 && h('.choices', {}, tabs.map(([tab, heading]) => h('button', { type: 'button', 'aria-pressed': String(tab === name), onclick: () => go('settings', tab) }, heading))), show(),
+    isOwner() && h('p.small.muted', {}, `PhotoCollab ${state.library.version}. `, h('a', { href: 'https://github.com/ferretfritter/photocollab/blob/main/RELEASES.md', target: '_blank', rel: 'noopener' }, "What's new")));
 }
 
 // ---- importing ------------------------------------------------------------
@@ -982,13 +996,13 @@ function tasks() {
   list.push({ name: 'Copying photos', now: scan.step, job: scan, part: !scan.running ? 1 : scan.total ? scan.done / scan.total : null,
     detail: [scan.running && scan.total > 0 && `${scan.done.toLocaleString()} of ${plural(scan.total, 'new photo')} looked at`, (scan.running || scan.added > 0) && `${scan.added.toLocaleString()} copied`,
       scan.done > scan.added + scan.problems && `${(scan.done - scan.added - scan.problems).toLocaleString()} skipped as exact copies of others`,
-      scan.problems > 0 && `${plural(scan.problems, 'file')} could not be read (the container log lists them)`, scan.note, !scan.running && scan.finished_at && `Last checked ${new Date(scan.finished_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`] });
+      scan.problems > 0 && `${plural(scan.problems, 'file')} could not be read`, scan.note, !scan.running && scan.finished_at && `Last checked ${new Date(scan.finished_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`] });
   for (const [job, name] of [[contents, 'Learning what photos show'], [finder, 'Finding faces']]) {
     if (job) list.push({ name, now: name, job, part: all ? Math.max(0, 1 - job.left / all) : 1, detail: [`${(all - job.left).toLocaleString()} of ${plural(all, 'photo')} done`] });
   }
   if (writer.left || writer.running || writer.total || writer.error) {
     list.push({ name: "Writing people's details", now: "Writing people's details", job: writer, part: writer.running ? writer.done / writer.total : writer.left ? 0 : 1,
-      detail: [(writer.running || !writer.left) && `${(writer.done - writer.problems).toLocaleString()} of ${plural(writer.total, 'photo')} written`, writer.problems > 0 && `${plural(writer.problems, 'file')} could not be written. The container log lists them, and they are tried again when PhotoCollab restarts.`] });
+      detail: [(writer.running || !writer.left) && `${(writer.done - writer.problems).toLocaleString()} of ${plural(writer.total, 'photo')} written`, writer.problems > 0 && `${plural(writer.problems, 'file')} could not be written`] });
   }
   for (const task of list) task.state = task.job.error ? 'Stopped' : task.job.running ? 'Working' : task.part < 1 ? 'Waiting' : 'Done';
   return list;
@@ -1004,7 +1018,8 @@ function renderTasks() {
   const list = tasks(), open = list.filter((task) => task.state !== 'Done'), typing = box.contains(document.activeElement) ? document.activeElement.id : '';
   box.replaceChildren(h('button.summary', { type: 'button', id: 'tasks-open', 'aria-haspopup': 'dialog', onclick: tasksDialog },
     open.length ? open.map((task) => h('span.task', {}, h('span.name', {}, task.job.running ? task.now : task.name), h('span' + (task.state === 'Stopped' ? '.error' : '.muted'), {}, task.state === 'Working' ? percent(task) : task.state), task.state === 'Working' && bar(task)))
-      : h('span.task', {}, h('span.name', {}, 'Up to date'), h('span.muted', {}, 'Details'))),
+      : h('span.task', {}, h('span.name', {}, 'Up to date'), h('span.muted', {}, 'Details')),
+    state.library.failed.count > 0 && h('span.task', {}, h('span.name.error', {}, `${plural(state.library.failed.count, 'problem')} with files`))),
   state.library.scan.running ? '' : button('Check for new photos', checkForPhotos, 'link', { id: 'tasks-check' }));
   if (typing) document.getElementById(typing)?.focus();
   const details = $('#task-details');
@@ -1014,11 +1029,19 @@ function renderTasks() {
 const checkForPhotos = () => attempt(async () => { await api('POST', '/scan'); Object.assign(state.library.scan, { running: true, step: 'Looking for new photos', done: 0, total: 0, added: 0, problems: 0, note: null, error: null }); renderTasks(); wake?.(); });
 const tasksDialog = () => { dialog('What PhotoCollab is doing', h('.stack', { id: 'task-details' }, taskDetails(tasks()))); wake?.(); };
 
+// The files that something went wrong with. They are also tried again at every start.
+function failedDetails() {
+  const { count, files } = state.library.failed;
+  return !count ? [] : [h('section.card', {}, h('.spread', {}, h('strong', {}, `${plural(count, 'problem')} with files`), button('Try again', () => attempt(async () => { await api('POST', '/retry'); state.library.failed = { count: 0, files: [] }; renderTasks(); wake?.(); }), 'button', { id: 'tasks-retry' })),
+    files.map((one) => h('p.small.wrap', {}, h('strong', {}, one.file), h('br'), [one.what, one.why].filter(Boolean).join('. '))),
+    count > files.length && h('p.small.muted', {}, `And ${(count - files.length).toLocaleString()} more.`))];
+}
+
 function taskDetails(list) {
-  return list.map((task) => h('section.card', {}, h('.spread', {}, h('strong', {}, task.name), h('span', {}, task.state === 'Working' ? percent(task) || 'Working' : task.state === 'Waiting' ? `Waiting, ${percent(task)}` : task.state)),
+  return [...failedDetails(), ...list.map((task) => h('section.card', {}, h('.spread', {}, h('strong', {}, task.name), h('span', {}, task.state === 'Working' ? percent(task) || 'Working' : task.state === 'Waiting' ? `Waiting, ${percent(task)}` : task.state)),
     task.state === 'Done' ? '' : bar(task), task.job.error && h('p.error', {}, task.job.error),
     task.job.running && h('p.small.wrap', {}, h('strong', {}, task.now === task.name ? 'Now: ' : `${task.now}: `), task.job.file || 'starting'),
-    task.detail.filter(Boolean).map((line) => h('p.small.muted', {}, line))));
+    task.detail.filter(Boolean).map((line) => h('p.small.muted', {}, line))))];
 }
 
 // Keeps the owner's library and the tasks up to date: often while something is going on, seldom otherwise.
@@ -1037,7 +1060,7 @@ async function watchScan() {
       const before = state.library.all, old = lists();
       state.library = await api('GET', '/library');
       if (lists() === old) renderTasks(); else renderNav();
-      if (state.library.all !== before && state.photos.length < 200 && !state.edit && !state.big && !state.selecting && !state.q && !onSettings()) { await loadPhotos(); if (!state.photo) await loadPhoto(state.photos[0]?.id); renderMain(); if (!$('#comment')?.value) renderDetails(); }
+      if (state.library.all !== before && state.photos.length < 200 && !state.edit && !state.big && !state.selecting && !state.q && !onSettings()) { await loadPhotos(); renderMain(); }
     } catch { /* the next action reports a lost connection */ }
   }
   watching = false;

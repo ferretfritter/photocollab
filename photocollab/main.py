@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from . import auth, background, dates, maps, places, profiles
+from . import __version__, auth, background, dates, maps, places, profiles
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
@@ -413,6 +413,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             if is_owner:
                 result["loose"] = count("p.id NOT IN (SELECT photo_id FROM album_photos)")
                 result["scan"] = library.status
+                result["failed"], result["version"] = library.failed(con), __version__
                 result["writer"] = {**writer.status, "left": writer.left(con)}
                 for name, job in (("finder", finder), ("contents", contents)):
                     result[name] = {**job.status, "left": job.left(con)} if job in jobs else None
@@ -924,6 +925,12 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.post("/api/scan")
     def scan(_=Depends(owner)):
+        threading.Thread(target=library.scan, daemon=True).start()
+
+    @app.post("/api/retry")
+    def retry(_=Depends(owner)):
+        """Try the files again that something went wrong with. The other jobs look for work by themselves."""
+        library.retry_failed()
         threading.Thread(target=library.scan, daemon=True).start()
 
     @app.get("/healthz")

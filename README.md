@@ -17,7 +17,8 @@ works on its own copies.
 3. Open `http://your-server:8080` and create the owner account. **Do this before you make
    the site reachable from the internet**, because the first visitor becomes the owner.
 
-Every change to `main` publishes a new image, `ghcr.io/ferretfritter/photocollab:latest`.
+Every change to `main` publishes a new image, `ghcr.io/ferretfritter/photocollab:latest`. [RELEASES.md](RELEASES.md)
+says what each version brought, and the version is also a tag, such as `:0.7.0`, if you want to stay on one.
 To run your own build instead, replace the `image:` line with `build:` and the path to this code.
 
 On any other Docker machine, edit the two paths in `docker-compose.yml` and run `docker compose up -d --build`.
@@ -147,6 +148,12 @@ What a file already said in `PersonInImageWDetails` is kept, beside or together 
 person off the photo. Names in it are tagged when a photo is copied in.
 
 Setting a place replaces everything the file said about its place. Until then, that is left as it was.
+
+## Restarts
+
+PhotoCollab can be stopped at any time. Every photo is marked as done for each job by itself, so the next start carries
+on where it was, and finishes or takes back the one change that was being made. Files that something went wrong with are
+listed when you click the panel at the bottom left. They are tried again at every start, or with **Try again**.
 
 ## Backups
 

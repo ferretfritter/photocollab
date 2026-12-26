@@ -59,8 +59,8 @@ header .search { flex: 1 1 200px; max-width: 420px; }
 .account { display: block; padding: 0; border: 0; border-radius: 50%; background: none; }
 .account:hover { box-shadow: 0 0 0 3px var(--tint); }
 .portrait { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; object-fit: cover; background: var(--blue); color: #fff; font-size: 18px; font-weight: 600; }
-.app.wide { grid-template-columns: 236px minmax(0, 1fr); }
-.app.wide .right { display: none; }
+.app:is(.wide, .plain) { grid-template-columns: 236px minmax(0, 1fr); }
+.app:is(.wide, .plain) .right { display: none; }
 .pane { overflow-y: auto; }
 .left { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
 .lists { flex: 1; min-height: 0; padding: 14px 10px 24px; }
@@ -189,7 +189,7 @@ dialog ul { margin: 0; padding: 0; list-style: none; }
 @media (max-width: 820px) {
   .face.unknown span { display: none; }
   .phone { display: inline-block; }
-  .app, .app.wide { grid-template-columns: minmax(0, 1fr); }
+  .app, .app:is(.wide, .plain) { grid-template-columns: minmax(0, 1fr); }
   .left, .right { display: none; }
   .left.open { display: flex; }
   .right.open { display: block; }
