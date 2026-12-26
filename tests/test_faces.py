@@ -215,6 +215,39 @@ def test_saying_no_for_every_photo_of_a_face(site):
     assert not faces(site.owner, site.ids[3])[0]["guess"]
 
 
+def test_going_through_the_faces_to_confirm(site):
+    site.looks.update({3: [like(MARY, np.eye(8)[3], .42)], 6: [like(MARY, np.eye(8)[5], .43), np.eye(8)[6]]})
+    site.finder.look()
+    ids = site.ids
+
+    def waiting(who, guesses=False):
+        result = who.get("/api/faces/photos", params={"guesses": guesses}).json()["ids"]
+        listed = who.get("/api/photos", params={"view": "unnamed", "value": "guesses" if guesses else ""}).json()
+        assert [p["id"] for p in listed["photos"]] == result and listed["total"] == len(result)
+        if not guesses:
+            assert who.get("/api/library").json()["unnamed"] == len(result)
+        return result
+
+    assert sorted(waiting(site.owner)) == sorted(ids[s] for s in (1, 2, 3, 5, 6)) and waiting(site.owner, True) == []
+    name(site, faces(site.owner, ids[1])[0], "Mary")  # also in photo 2, where someone else has no name yet
+    assert waiting(site.owner)[:2] == waiting(site.owner, True) and set(waiting(site.owner, True)) == {ids[3], ids[6]}
+    assert sorted(waiting(site.owner)[2:]) == [ids[2], ids[5]]
+
+    face = faces(site.owner, ids[3])[0]
+    site.owner.post(f"/api/faces/{face['id']}/reject", json={"name": "Mary"})
+    assert waiting(site.owner, True) == [ids[6]] and ids[3] in waiting(site.owner)
+    hidden = site.owner.post(f"/api/faces/{face['id']}/hide", json={"group": False}).json()["ids"]  # a stranger
+    assert ids[3] not in waiting(site.owner)
+    site.owner.post("/api/faces/show", json={"ids": hidden})
+    assert ids[3] in waiting(site.owner)
+
+    assert waiting(site.carol) == [ids[2]]  # only what is shared, until a name is suggested
+    jun = next(f for f in faces(site.carol, ids[2]) if not f["name"])
+    assert site.carol.post(f"/api/photos/{ids[2]}/suggestions/person",
+                           json={"value": "Jun", "face": jun["id"]}).status_code == 200
+    assert waiting(site.carol) == [] and ids[2] in waiting(site.owner)
+
+
 def test_joining_two_people_keeps_their_faces(site):
     site.finder.look()
     name(site, faces(site.owner, site.ids[1])[0], "Mary")

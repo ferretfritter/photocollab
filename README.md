@@ -82,6 +82,8 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed, but 
   that person in every photo where they are recognized, and in new photos later. Undo takes it all back.
 - If it is less sure, it asks, for example **Mary?**, and nothing is written until you agree. The green
   check says yes. The red x says no, and that name is not suggested for that face again.
+- **Faces to confirm** goes through the photos with unnamed faces one by one, those with a suggested name first.
+  **Next** skips a photo until another time, and **Leave unnamed** is for strangers, who are not asked about again.
 - Naming or changing a face inside a photo changes only that photo, and the app never uses that face to
   tag others. **Name in all photos instead** names it everywhere. Removing a person with **✕** is also for
   that photo only, and that face is not given the name again.

@@ -424,7 +424,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                 if spot["lat"] is None:
                     spot.update(lat=pin["lat"], lon=pin["lon"])
             result = {"albums": albums, "people": people, "years": years, "places": list(spots.values()), "all": count(),
-                      "undated": count("p.date IS NULL"), "review": count(PENDING),
+                      "undated": count("p.date IS NULL"),
+                      "unnamed": count(f"p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"), "review": count(PENDING),
                       "faces": con.execute(f"SELECT count(DISTINCT group_id) FROM faces WHERE {UNNAMED} AND "
                                            + visible(user, "photo_id")[0], args).fetchone()[0]}
             if is_owner:
@@ -471,6 +472,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             where, args = f"{where} AND p.location IS NOT NULL AND p.location_label = ?", args + [value]
         elif view == "unplaced":
             where, args = f"{where} AND p.location IS NULL AND CAST({unplaced(user)} AS TEXT) = ?", args + [value]
+        elif view == "unnamed":  # photos with faces to name, or with `guesses` only those with a suggested name
+            where = f"{where} AND p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"
         else:
             extra = {"all": "1", "review": PENDING, "undated": "p.date IS NULL",
                      "loose": "p.id NOT IN (SELECT photo_id FROM album_photos)",
@@ -492,6 +495,14 @@ def create_app(config: Config | None = None) -> FastAPI:
                 guessed = con.execute(f"SELECT count(*) FROM photos p WHERE {where} AND p.id IN (SELECT photo_id FROM shown)"
                                       f" AND NOT {texts}", args + words).fetchone()[0]
                 where, args = f"{where} AND ({texts} OR p.id IN (SELECT photo_id FROM shown))", args + words
+            hinted = set()
+            if view == "unnamed" and not q.strip():
+                hinted = with_guess(con, user)
+                con.execute("CREATE TEMP TABLE hinted (photo_id INTEGER PRIMARY KEY)")
+                con.executemany("INSERT INTO hinted VALUES (?)", [(i,) for i in hinted])
+                order = f"p.id IN (SELECT photo_id FROM hinted) DESC, {SORTS['taken'].format('ASC')}, p.id"
+                if value == "guesses":
+                    where += " AND p.id IN (SELECT photo_id FROM hinted)"
             total = con.execute(f"SELECT count(*) FROM photos p WHERE {where}", args).fetchone()[0]
             rows = con.execute(
                 "SELECT p.id, p.name, p.width, p.height, p.date, p.date_label, p.year, (SELECT count(*) FROM suggestions s"
@@ -503,6 +514,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                 born = con.execute("SELECT born FROM people WHERE id = ?", (number,)).fetchone()
             for item in found:
                 date = item.pop("date")
+                if view == "unnamed":
+                    item["guess"] = item["id"] in hinted
                 if born and born["born"] and date:
                     item["age"] = dates.age_label(json.loads(born["born"]), json.loads(date))
             if view == "face" and not q.strip():  # say which face in each photo it is
@@ -655,18 +668,58 @@ def create_app(config: Config | None = None) -> FastAPI:
             "SELECT f.id, f.photo_id AS photo, f.group_id, x, y, w, h, name, (SELECT count(DISTINCT o.photo_id) FROM faces o"
             f" WHERE o.group_id = f.group_id AND NOT o.hidden AND {where}) AS photos FROM faces f"
             " LEFT JOIN people ON people.id = person_id WHERE f.photo_id = ? AND NOT hidden ORDER BY x", (*args, photo_id))]
-        unnamed = [face for face in faces if not face["name"]]
-        maybe = likely(con, user, [face["group_id"] for face in unnamed])
-        taken = {face["name"] for face in faces}
-        loose = [name for name in people if name not in taken]  # tagged by typing, without choosing a face
+        maybe = likely(con, user, [face["group_id"] for face in faces if not face["name"]])
         wrong = {(row["face_id"], row["name"].lower()) for row in con.execute(
             "SELECT face_id, r.name FROM face_rejects r JOIN faces ON faces.id = face_id WHERE photo_id = ?", (photo_id,))}
+        add_guesses(faces, people, maybe, wrong)
+        return [{key: value for key, value in face.items() if key != "group_id"} for face in faces]
+
+    def add_guesses(faces: list[dict], people: list[str], maybe: dict[int, list[str]], wrong: set[tuple[int, str]]) -> None:
+        """Say who each unnamed face of one photo may be: someone it looks like and who is not in the photo already."""
+        unnamed = [face for face in faces if not face["name"]]
+        taken = {face["name"] for face in faces}
+        loose = [name for name in people if name not in taken]  # tagged by typing, without choosing a face
         for face in faces:
-            names = maybe.get(face.pop("group_id"), []) if not face["name"] else []
+            names = maybe.get(face["group_id"], []) if not face["name"] else []
             if len(unnamed) == len(loose) == 1 and not face["name"]:
                 names = [*names, loose[0]]
             face["guess"] = next((n for n in names if n not in taken and (face["id"], n.lower()) not in wrong), None)
-        return faces
+
+    def to_name(user: dict) -> str:
+        """SQL for the faces that still need an answer. A relative who suggested a name has given theirs."""
+        return UNNAMED if user["role"] == "owner" else (
+            f"{UNNAMED} AND faces.id NOT IN (SELECT face_id FROM suggestions WHERE face_id IS NOT NULL AND kind = 'person'"
+            f" AND status = 'pending' AND user_id = {int(user['id'])})")
+
+    def with_guess(con, user: dict) -> set[int]:
+        """The photos in which a face that needs an answer has a suggested name."""
+        where, args = visible(user, "photo_id")
+        waiting = {row["id"]: row["photo_id"] for row in con.execute(
+            f"SELECT faces.id, photo_id FROM faces WHERE {to_name(user)} AND {where}", args)}
+        photos, people = {}, {}
+        for row in con.execute("SELECT f.id, f.photo_id, group_id, name FROM faces f LEFT JOIN people ON people.id = person_id"
+                               " WHERE NOT hidden"):
+            photos.setdefault(row["photo_id"], []).append(dict(row))
+        for row in con.execute("SELECT photo_id, name FROM photo_people JOIN people ON people.id = person_id"):
+            people.setdefault(row["photo_id"], []).append(row["name"])
+        photos = {photo: photos[photo] for photo in set(waiting.values())}
+        maybe = likely(con, user, list({face["group_id"] for faces in photos.values() for face in faces if not face["name"]}))
+        wrong = {(row["face_id"], row["name"].lower()) for row in con.execute("SELECT face_id, name FROM face_rejects")}
+        for photo, faces in photos.items():
+            add_guesses(faces, people.get(photo, []), maybe, wrong)
+        return {photo for photo, faces in photos.items() if any(face["guess"] and face["id"] in waiting for face in faces)}
+
+    @app.get("/api/faces/photos")
+    def photos_to_name(guesses: bool = False, user=Depends(signed_in)):
+        """The ids of all photos with faces that need an answer, those with a suggested name first."""
+        where, args = visible(user)
+        with db.read() as con:
+            first = with_guess(con, user)
+            ids = [row[0] for row in con.execute(
+                f"SELECT p.id FROM photos p WHERE {where} AND p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"
+                f" ORDER BY {SORTS['taken'].format('ASC')}, p.id", args)]
+        return {"ids": [i for i in ids if i in first] + ([] if guesses else [i for i in ids if i not in first]),
+                "all": len(ids), "guesses": len(first)}
 
     @app.get("/api/faces")
     def unnamed_faces(offset: int = 0, limit: int = 60, user=Depends(signed_in)):
