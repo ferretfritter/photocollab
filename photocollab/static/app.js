@@ -1283,7 +1283,7 @@ function tasks() {
     if (job) list.push({ name, now: name, job, part: all ? Math.max(0, 1 - job.left / all) : 1, detail: [`${(all - job.left).toLocaleString()} of ${plural(all, 'photo')} done`, runsOn(job.processor)] });
   }
   if (writer.left || writer.running || writer.total || writer.error) {
-    list.push({ name: "Writing people's details", now: "Writing people's details", job: writer, part: writer.running ? writer.done / writer.total : writer.left ? 0 : 1,
+    list.push({ name: 'Writing people into photos', now: 'Writing people into photos', job: writer, part: writer.running ? writer.done / writer.total : writer.left ? 0 : 1,
       detail: [(writer.running || !writer.left) && `${(writer.done - writer.problems).toLocaleString()} of ${plural(writer.total, 'photo')} written`, writer.problems > 0 && `${plural(writer.problems, 'file')} could not be written`] });
   }
   for (const task of list) task.state = task.job.error ? 'Stopped' : task.job.running ? 'Working' : task.part < 1 ? 'Waiting' : 'Done';

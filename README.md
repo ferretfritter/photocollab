@@ -193,6 +193,7 @@ Nothing is written until a change is approved or saved. Then the file gets:
 | Place name | `XMP-iptcCore:Location` |
 | Town, if one was chosen | `XMP-photoshop:City`, `State` and `Country` |
 | People | `XMP-iptcExt:PersonInImage`, and one entry each in `XMP-iptcExt:PersonInImageWDetails` with `PersonName`, `PersonDescription` and `PersonId` (the links) |
+| Where each named face is | `XMP-mwg-rs:RegionInfo`, the face regions of the Metadata Working Group, with a name and a box for each face |
 | Description | `XMP-dc:Description`, `EXIF:ImageDescription` |
 | Source | `XMP-photoshop:Source` |
 
@@ -201,6 +202,10 @@ BMP cannot hold any, so its details go in an `.xmp` file beside it.
 
 What a file already said in `PersonInImageWDetails` is kept, beside or together with yours, unless you take that
 person off the photo. Names in it are tagged when a photo is copied in.
+
+The same goes for boxes in `RegionInfo`. A box around the same face, or with the same name, is replaced by yours. Boxes are
+measured in the photo as it is stored in the file, before its orientation tag turns it, which is how other programs read
+them. Faces without a name are not written.
 
 Setting a place replaces everything the file said about its place. Until then, that is left as it was.
 

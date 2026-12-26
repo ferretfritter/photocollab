@@ -126,7 +126,7 @@ class Library:
             " UNION ALL SELECT name, 'Not searched for faces', problem FROM face_scans JOIN photos ON id = photo_id WHERE problem IS NOT NULL" + kept +
             " UNION ALL SELECT name, 'Not included in search by what photos show', problem FROM contents JOIN photos ON id = photo_id"
             " WHERE problem IS NOT NULL" + kept +
-            " UNION ALL SELECT name, 'People''s details not written into the file', '' FROM photos WHERE unwritten = 2" + kept).fetchall()
+            " UNION ALL SELECT name, 'People not written into the file', '' FROM photos WHERE unwritten = 2" + kept).fetchall()
         return {"count": len(rows), "files": [{"file": row["file"], "what": row["what"], "why": _why(row["problem"])} for row in rows[:limit]]}
 
     # ---- filenames -------------------------------------------------------
@@ -275,9 +275,10 @@ class Library:
             log.info("Read better dates from the names of %d photos", moved)
 
     def _read_files_again(self) -> None:
-        """Read the places and people's details in photos copied in before PhotoCollab knew about those."""
+        """Read the places, people's details and boxes in photos copied in before PhotoCollab knew about those."""
         with self.db.read() as con:
-            rows = con.execute("SELECT id, path FROM photos WHERE NOT location_checked OR people_found IS NULL").fetchall()
+            rows = con.execute("SELECT id, path FROM photos WHERE NOT location_checked OR people_found IS NULL"
+                               " OR regions_found IS NULL").fetchall()
         for start in range(0, len(rows), 50):
             batch = rows[start:start + 50]
             try:
@@ -297,6 +298,8 @@ class Library:
                     " WHERE id = ? AND NOT location_checked", (*self._location_columns(metadata.location(tags)), photo_id))
         con.execute("UPDATE photos SET people_found = ? WHERE id = ? AND people_found IS NULL",
                     (json.dumps(metadata.found_people(tags), ensure_ascii=False), photo_id))
+        con.execute("UPDATE photos SET regions_found = ? WHERE id = ? AND regions_found IS NULL",
+                    (json.dumps(metadata.found_regions(tags), ensure_ascii=False), photo_id))
 
     def _import_one(self, name: str, stat, tags: dict) -> None:
         original = self.config.source / name
@@ -356,18 +359,21 @@ class Library:
         people = tags.get("PersonInImage") or []
         people = list(people) if isinstance(people, list) else [people]
         details = metadata.found_people(tags)
-        people += [entry["PersonName"] for entry in details if 0 < len(entry.get("PersonName", "").strip()) <= 100]
+        boxes = metadata.found_regions(tags)
+        names = [entry.get("PersonName", "") for entry in details]
+        names += [box.get("Name", "") for box in boxes.get("RegionList", []) if metadata.is_face(box)]
+        people += [name for name in names if 0 < len(name.strip()) <= 100]
         now = time.time()
         with self.change() as con:
             path = self.choose_path(con, date, source, name)
             photo_id = self.new_id(con, "photo")
             con.execute(
                 "INSERT INTO photos (id, sha256, original, path, name, width, height, date, date_label, taken, year, source,"
-                " description, added_at, modified_at, location, location_label, location_checked, people_found)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
+                " description, added_at, modified_at, location, location_label, location_checked, people_found, regions_found)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)",
                 (photo_id, digest, name, path, Path(path).name, width, height, *self._date_columns(date), source,
                  description, now, now, *self._location_columns(metadata.location(tags)),
-                 json.dumps(details, ensure_ascii=False)))
+                 json.dumps(details, ensure_ascii=False), json.dumps(boxes, ensure_ascii=False)))
             self._set_people(con, photo_id, [str(p) for p in people])
             placed = self.config.library / path
             self._moving(placed)
@@ -510,6 +516,13 @@ class Library:
             (photo_id,))]
 
     @staticmethod
+    def named_faces(con, photo_id: int) -> list[dict]:
+        """Where the people in a photo are, which is written into its file."""
+        return [dict(row) for row in con.execute(
+            "SELECT name, x, y, w, h FROM faces JOIN people ON people.id = person_id WHERE photo_id = ? AND NOT hidden"
+            " ORDER BY x, faces.id", (photo_id,))]
+
+    @staticmethod
     def set_details(con, person_id: int, description: str, links: list[str]) -> None:
         """Change a person's details. `DetailsWriter` then writes them into the files of their photos."""
         links = json.dumps(links, ensure_ascii=False)
@@ -530,8 +543,10 @@ class Library:
         change = self.snapshot(con, face["photo_id"])
         people = self.people_of(con, face["photo_id"])
         self.set_face(con, face["id"], name)
-        if name.lower() not in (n.lower() for n in people):  # else the file has the name already
+        if name.lower() not in (n.lower() for n in people):
             self.update(con, face["photo_id"], people=[*people, name])
+        else:  # the file has the name already, but not where they are
+            self.update(con, face["photo_id"])
         return change
 
     def name_one_face(self, con, face, name: str) -> int:
@@ -548,8 +563,7 @@ class Library:
         people = [n for n in before if n.lower() != gone or gone in there]
         if name.lower() not in (n.lower() for n in people):
             people.append(name)
-        if people != before:
-            self.update(con, face["photo_id"], people=people)
+        self.update(con, face["photo_id"], **({"people": people} if people != before else {}))
         return change
 
     def remove_face(self, con, face) -> int | None:
@@ -561,9 +575,10 @@ class Library:
             before = self.people_of(con, face["photo_id"])
             con.execute("UPDATE faces SET person_id = NULL WHERE id = ?", (face["id"],))
             self.keep_apart(con, face["id"])
-            if not con.execute("SELECT 1 FROM faces JOIN people ON people.id = person_id WHERE photo_id = ? AND name = ?",
-                               (face["photo_id"], face["name"])).fetchone():
-                self.update(con, face["photo_id"], people=[n for n in before if n.lower() != face["name"].lower()])
+            other = con.execute("SELECT 1 FROM faces JOIN people ON people.id = person_id WHERE photo_id = ? AND name = ?",
+                                (face["photo_id"], face["name"])).fetchone()
+            people = [n for n in before if n.lower() != face["name"].lower()]
+            self.update(con, face["photo_id"], **({} if other else {"people": people}))
         con.execute("UPDATE faces SET hidden = 1 WHERE id = ?", (face["id"],))
         return change
 
@@ -583,7 +598,7 @@ class Library:
     def _photo(self, con, photo_id: int):
         """A photo about to be changed. What its file says by itself must be known, or it would be lost."""
         photo = con.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
-        if not photo["location_checked"] or photo["people_found"] is None:
+        if not photo["location_checked"] or photo["people_found"] is None or photo["regions_found"] is None:
             path = self.config.library / photo["path"]
             try:
                 self._save_found(con, photo_id, metadata.read([path])[str(path)])
@@ -598,7 +613,7 @@ class Library:
         photo = self._photo(con, photo_id)
         before = {"date": json.loads(photo["date"]) if photo["date"] else None, "source": photo["source"],
                   "description": photo["description"], "people": self.people_of(con, photo_id),
-                  "found": json.loads(photo["people_found"]),
+                  "found": json.loads(photo["people_found"]), "regions": json.loads(photo["regions_found"]),
                   "location": json.loads(photo["location"]) if photo["location"] else None,
                   "suggestions": {row["id"]: [row["status"], row["value"]] for row in con.execute(
                       "SELECT id, status, value FROM suggestions WHERE photo_id = ?", (photo_id,))},
@@ -614,7 +629,8 @@ class Library:
     def update(self, con, photo_id: int, renamed: tuple[str, str] | None = None, **new) -> str:
         """Set any of date, source, description, people and location, and write them all into the file.
 
-        `renamed` says that someone has a new name, and `found` replaces what the file said about people by itself.
+        `renamed` says that someone has a new name, `found` and `regions` replace what the file said about people by
+        itself, and `faces` puts the names on faces back as they were in a `snapshot`.
         Without anything new, only the file is brought up to date. Call it once inside `change()`, which tidies up
         the file it replaces.
         """
@@ -624,12 +640,20 @@ class Library:
         source = new.get("source", photo["source"])
         description = new.get("description", photo["description"])
         found = new.get("found", json.loads(photo["people_found"]))
+        regions = new.get("regions", json.loads(photo["regions_found"]))
         if "people" in new:
             before = {name.lower() for name in self.people_of(con, photo_id)}
             self._set_people(con, photo_id, new["people"])
             gone = before - {name.lower() for name in self.people_of(con, photo_id)}
             if "found" not in new:
                 found = self._found_without(found, gone, renamed)
+            if "regions" not in new and regions:
+                boxes = [{**box, "Name": renamed[1]} if renamed and box.get("Name", "").lower() == renamed[0].lower() else box
+                         for box in regions["RegionList"] if not self._box_goes(box, gone, renamed)]
+                regions = {**regions, "RegionList": boxes} if boxes else {}
+        for face_id, group_id, fixed, name in new.get("faces", []):
+            con.execute("UPDATE faces SET group_id = ?, fixed = ?, person_id = (SELECT id FROM people WHERE name = ?)"
+                        " WHERE id = ?", (group_id, fixed, name, face_id))
         old_place = json.loads(photo["location"]) if photo["location"] else None
         place = new.get("location", old_place)
         if place != old_place:
@@ -638,9 +662,10 @@ class Library:
         refiled = date != old_date or source != photo["source"]
         path = self.choose_path(con, date, source, photo["original"], photo_id) if refiled else photo["path"]
         con.execute("UPDATE photos SET path = ?, name = ?, date = ?, date_label = ?, taken = ?, year = ?, source = ?,"
-                    " description = ?, modified_at = ?, people_found = ?, unwritten = 0 WHERE id = ?",
+                    " description = ?, modified_at = ?, people_found = ?, regions_found = ?, unwritten = 0 WHERE id = ?",
                     (path, Path(path).name, *self._date_columns(date), source, description,
-                     time.time() if new else photo["modified_at"], json.dumps(found, ensure_ascii=False), photo_id))
+                     time.time() if new else photo["modified_at"], json.dumps(found, ensure_ascii=False),
+                     json.dumps(regions, ensure_ascii=False), photo_id))
 
         current, final = self.config.library / photo["path"], self.config.library / path
         final.parent.mkdir(parents=True, exist_ok=True)
@@ -649,7 +674,8 @@ class Library:
             shutil.copyfile(current, working)
             metadata.write(working, date, self.people_of(con, photo_id), description, source,
                            clear_date=bool(old_date and not date), place=place, moved=place != old_place,
-                           details=metadata.person_entries(self.details_of(con, photo_id), found))
+                           details=metadata.person_entries(self.details_of(con, photo_id), found),
+                           faces=self.named_faces(con, photo_id), size=(photo["width"], photo["height"]), regions=regions)
             _to_disk(working)
             if final == current:  # `change()` puts it in place
                 self._ready = photo_id, path
@@ -666,6 +692,12 @@ class Library:
             log.error("Could not write %s: %s", photo["path"], error)
             raise Refused("The change could not be written into the photo, so nothing was changed.") from error
         return path
+
+    @staticmethod
+    def _box_goes(box: dict, gone: set[str], renamed: tuple[str, str] | None) -> bool:
+        """Whether a box that was in the file is around the face of someone just taken off the photo."""
+        name = box.get("Name", "").lower()
+        return metadata.is_face(box) and name in gone and not (renamed and renamed[0].lower() == name)
 
     @staticmethod
     def _found_without(found: list[dict], gone: set[str], renamed: tuple[str, str] | None) -> list[dict]:
@@ -701,11 +733,8 @@ class Library:
         before = json.loads(change["before"])
         for suggestion_id, (status, value) in before["suggestions"].items():
             con.execute("UPDATE suggestions SET status = ?, value = ? WHERE id = ?", (status, value, suggestion_id))
-        keys = ("date", "source", "description", "people", "location", "found")  # older changes do not have the last ones
+        keys = ("date", "source", "description", "people", "location", "found", "regions", "faces")  # older changes do not have the last ones
         self.update(con, change["photo_id"], **{key: before[key] for key in keys if key in before})
-        for face_id, group_id, fixed, name in before.get("faces", []):
-            con.execute("UPDATE faces SET group_id = ?, fixed = ?, person_id = (SELECT id FROM people WHERE name = ?)"
-                        " WHERE id = ?", (group_id, fixed, name, face_id))
         con.execute("DELETE FROM face_rejects WHERE face_id IN (SELECT id FROM faces WHERE photo_id = ?)", (change["photo_id"],))
         con.executemany("INSERT INTO face_rejects VALUES (?, ?, ?)", before.get("rejects", []))
         con.execute("DELETE FROM changes WHERE id = ?", (change_id,))
@@ -713,9 +742,9 @@ class Library:
 
 
 class DetailsWriter(Job):
-    """Brings the files of a person's photos up to date after their details changed."""
+    """Brings files up to date after what is written about their people changed, such as someone's details."""
 
-    problem = "Writing people's details stopped and will be tried again. The container log has the details."
+    problem = "Writing people into photos stopped and will be tried again. The container log has the details."
 
     def __init__(self, db: Database, library: Library):
         super().__init__()
@@ -741,7 +770,7 @@ class DetailsWriter(Job):
                         self.status["file"] = photo["path"]
                         self.library.update(con, photo_id)
             except (Refused, OSError, subprocess.SubprocessError) as error:
-                log.warning("Could not write people's details into %s: %s", photo["path"], error)
+                log.warning("Could not write people into %s: %s", photo["path"], error)
                 self.status["problems"] += 1
                 with self.db.write() as con:  # 2 marks files that could not be written, which `retry_failed` tries again
                     con.execute("UPDATE photos SET unwritten = 2 WHERE id = ?", (photo_id,))

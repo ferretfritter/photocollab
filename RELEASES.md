@@ -9,6 +9,9 @@ The newest release is first. The version that is running is shown at the bottom 
   **Delete**. They move to **Recently deleted** in the left pane, where only the owner sees them. **Restore** brings them
   back with their names, dates, comments and albums. **Delete for good** removes them from PhotoCollab. The originals are
   never deleted, and deleted photos are not copied in again.
+- The place of each named face is written into the photo file, with the name, as face regions that programs such as
+  digiKam and Immich can read. Files of faces you named before are brought up to date by themselves, once. The box follows
+  when you rename, correct or remove someone. Boxes that were in a file already are kept.
 
 ### Changed
 - After a second **✕** on a suggested name, no more names are suggested for that face. It says **Who is this?** again,

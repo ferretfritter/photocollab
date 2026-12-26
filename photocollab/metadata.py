@@ -29,7 +29,8 @@ def read(paths: list[Path]) -> dict[str, dict]:
     if not paths:
         return {}
     out = _run(["-json", "-struct", "-fast", "-EXIF:DateTimeOriginal", "-XMP-dc:Description", "-EXIF:ImageDescription",
-                "-XMP-iptcExt:PersonInImage", "-XMP-iptcExt:PersonInImageWDetails", "-GPSLatitude#", "-GPSLongitude#", "-Location", "-Sub-location", "-City",
+                "-XMP-iptcExt:PersonInImage", "-XMP-iptcExt:PersonInImageWDetails",
+                "-XMP-mwg-rs:RegionInfo", "-GPSLatitude#", "-GPSLongitude#", "-Location", "-Sub-location", "-City",
                 "-State", "-Province-State", "-Country", "-Country-PrimaryLocationName", *map(str, paths)], timeout=600)
     return {row["SourceFile"]: row for row in json.loads(out or "[]")}
 
@@ -112,11 +113,65 @@ def person_entries(people: list[dict], found: list[dict]) -> list[dict]:
     return entries + found
 
 
+def found_regions(tags: dict) -> dict:
+    """RegionInfo in tags from `read`: the size of the photo and boxes in it, such as around faces."""
+    found = tags.get("RegionInfo")
+    if not isinstance(found, dict):
+        return {}
+    boxes = found.get("RegionList") or []
+    boxes = [box for box in (boxes if isinstance(boxes, list) else [boxes]) if box and isinstance(box, dict)]
+    return _plain({**found, "RegionList": boxes}) if boxes else {}
+
+
+def is_face(box: dict) -> bool:
+    return box.get("Type", "Face") == "Face"
+
+
+def _in_file(face: dict, orientation: int) -> tuple[float, float, float, float]:
+    """The middle and size of a face as fractions of the photo as it is stored. Programs turn boxes along with the
+    photo, as its orientation says, and ours are measured in the photo after that."""
+    x, y, w, h = face["x"] + face["w"] / 2, face["y"] + face["h"] / 2, face["w"], face["h"]
+    x, y = {2: (1 - x, y), 3: (1 - x, 1 - y), 4: (x, 1 - y), 5: (y, x), 6: (y, 1 - x), 7: (1 - y, 1 - x),
+            8: (1 - y, x)}.get(orientation, (x, y))
+    return (x, y, h, w) if orientation >= 5 else (x, y, w, h)
+
+
+def _overlap(box: dict, x: float, y: float, w: float, h: float) -> bool:
+    """Whether a box in a file is around the same face: they share at least a third of what they cover together."""
+    area = {key.lower(): part for key, part in box.get("Area", {}).items()}
+    try:
+        x2, y2, w2, h2 = (float(area[key]) for key in "xywh")
+    except (KeyError, ValueError):
+        return False
+    across = min(x + w / 2, x2 + w2 / 2) - max(x - w / 2, x2 - w2 / 2)
+    down = min(y + h / 2, y2 + h2 / 2) - max(y - h / 2, y2 - h2 / 2)
+    return across > 0 and down > 0 and 3 * across * down >= w * h + w2 * h2 - across * down
+
+
+def region_info(faces: list[dict], size: tuple[int, int], found: dict, orientation: int) -> dict:
+    """What to write into RegionInfo: a box for each named face, and those the file had already around something else.
+
+    `faces` are fractions of the photo as it is shown, from the top left, and `size` is its size as shown.
+    """
+    if not faces:
+        return found
+    left, boxes = list(found.get("RegionList", [])), []
+    for face in faces:
+        x, y, w, h = _in_file(face, orientation)
+        same = [box for box in left if is_face(box) and (box.get("Name", "").lower() == face["name"].lower() or _overlap(box, x, y, w, h))]
+        left = [box for box in left if box not in same]
+        more = next((box for box in same if box.get("Name", "").lower() == face["name"].lower()), {})
+        area = {"X": f"{x:.6f}", "Y": f"{y:.6f}", "W": f"{w:.6f}", "H": f"{h:.6f}", "Unit": "normalized"}
+        boxes.append({**more, "Name": face["name"], "Type": "Face", "Area": area})
+    width, height = size[::-1] if orientation >= 5 else size
+    return {"AppliedToDimensions": {"W": str(width), "H": str(height), "Unit": "pixel"}, "RegionList": boxes + left}
+
+
 def _struct(value) -> str:
     """A value the way ExifTool reads structures. See https://exiftool.org/struct.html."""
     if isinstance(value, dict):
         return "{" + ",".join(f"{key}={_struct(part)}" for key, part in value.items()
-                              if part and re.fullmatch(r"[\w-]+", key)) + "}"
+                              if part and re.fullmatch(r"[\w-]+(:[\w-]+)?", key)) + "}"
     if isinstance(value, list):
         return "[" + ",".join(map(_struct, value)) + "]"
     return re.sub(r"[|,}\]]|^[\s{\[]", r"|\g<0>", value)
@@ -127,21 +182,25 @@ def sidecar(path: Path) -> Path:
 
 
 def write(path: Path, date: dict | None, people: list[str], description: str, source: str,
-          clear_date: bool = False, place: dict | None = None, moved: bool = False, details: list[dict] = ()) -> None:
+          clear_date: bool = False, place: dict | None = None, moved: bool = False, details: list[dict] = (),
+          faces: list[dict] = (), size: tuple[int, int] = (0, 0), regions: dict | None = None) -> None:
     """Write the approved details into the file at `path`, in place.
 
     Without a date the file keeps the one it has, often the day it was scanned,
     unless `clear_date` says that it is a date of ours being taken back. What the
     file says about its place is only replaced by `place` if it has `moved`.
     `details` comes from `person_entries` and replaces all that the file has.
+    `faces` and `size` are as in `region_info`, and `regions` is what the file had by itself.
     """
     target, beside = path, path.suffix.lower() in SIDECAR_ONLY
     if beside:
         target = sidecar(path)
         target.unlink(missing_ok=True)
-    keywords = []
+    keywords, orientation = [], 1
     if target.exists():
-        found = json.loads(_run(["-json", "-XMP-dc:Subject", str(target)]))[0].get("Subject", [])
+        tags = json.loads(_run(["-json", "-XMP-dc:Subject", "-Orientation#", str(target)]))[0]
+        found, turned = tags.get("Subject", []), tags.get("Orientation")
+        orientation = turned if turned in range(1, 9) else 1
         found = found if isinstance(found, list) else [found]
         keywords = [str(k) for k in found if not str(k).startswith(APPROXIMATE)]
     if date and date["k"] != "day":
@@ -150,6 +209,8 @@ def write(path: Path, date: dict | None, people: list[str], description: str, so
     args = [f"-XMP-photoshop:Source={source}", f"-XMP-dc:Description={description}"]
     args += [f"-XMP-iptcExt:PersonInImage={name}" for name in people] or ["-XMP-iptcExt:PersonInImage="]
     args += [f"-XMP-iptcExt:PersonInImageWDetails={_struct(entry)}" for entry in details] or ["-XMP-iptcExt:PersonInImageWDetails="]
+    boxes = region_info(faces, size, regions or {}, orientation)
+    args.append(f"-XMP-mwg-rs:RegionInfo={_struct(boxes) if boxes else ''}")
     args += [f"-XMP-dc:Subject={word}" for word in keywords] or ["-XMP-dc:Subject="]
     exif = not beside and path.suffix.lower() != ".gif"
     if exif:

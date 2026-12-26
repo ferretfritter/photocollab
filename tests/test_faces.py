@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -7,9 +8,9 @@ import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageOps
 
-from photocollab import models
+from photocollab import metadata, models
 from photocollab.config import Config
 from photocollab.faces import SURE, Engine, Face
 from photocollab.main import create_app
@@ -464,3 +465,129 @@ def test_the_owner_sees_what_is_being_worked_on(site):
     assert site.owner.get("/api/library").json()["gpu_image"] is False
     assert site.owner.get("/app.js").headers["cache-control"] == "no-cache"
     assert not {"scan", "finder", "contents", "gpu_image"} & site.carol.get("/api/library").json().keys()
+
+
+def regions(path):
+    """The size and the boxes that a file has for other programs, with the keys as in the standard."""
+    out = subprocess.run(["exiftool", "-json", "-struct", "-XMP-mwg-rs:RegionInfo", path], capture_output=True, text=True, check=True)
+    found = json.loads(out.stdout)[0].get("RegionInfo")
+    return found and (found["AppliedToDimensions"], found["RegionList"])
+
+
+def named(path):
+    return sorted(box["Name"] for box in (regions(path) or (0, []))[1] if "Name" in box)
+
+
+def write_waiting(site):
+    site.app.state.writer.look()
+    with site.app.state.db.read() as con:
+        assert not con.execute("SELECT 1 FROM photos WHERE unwritten").fetchone()
+
+
+def test_boxes_follow_the_names_of_faces(site):
+    site.finder.look()
+    two, one = site.library / "Undated/2.jpg", site.library / "Undated/1.jpg"
+    first, second = faces(site.owner, site.ids[2])
+    only = lambda face, who: site.owner.post(f"/api/faces/{face['id']}/name", json={"name": who, "only": True}).json()["changes"]
+    undo = lambda changes: site.owner.post("/api/undo", json={"ids": changes})
+    assert regions(two) is None
+    site.owner.post("/api/photos/change", json={"ids": [site.ids[2]], "add_person": "Mary"})
+    assert regions(two) is None  # it is not known which of the faces is Mary
+    change = only(first, "Mary")  # who was tagged already
+    size, [box] = regions(two)
+    photo = detail(site.owner, site.ids[2])
+    assert size == {"W": photo["width"], "H": photo["height"], "Unit": "pixel"}
+    assert (box["Name"], box["Type"], box["Area"].pop("Unit")) == ("Mary", "Face", "normalized")
+    middle = {"X": first["x"] + first["w"] / 2, "Y": first["y"] + first["h"] / 2, "W": first["w"], "H": first["h"]}
+    assert box["Area"] == pytest.approx(middle, abs=1e-5)
+    undo(change)
+    assert regions(two) is None
+    only(first, "Mary")
+    only(second, "Bob")
+    assert named(two) == ["Bob", "Mary"]
+    swap = only(second, "Mary")
+    assert named(two) == ["Mary", "Mary"]
+    undo(swap)
+    assert named(two) == ["Bob", "Mary"]
+
+    people = {p["name"]: p["id"] for p in site.owner.get("/api/library").json()["people"]}
+    site.owner.patch(f"/api/people/{people['Bob']}", json={"name": "Robert"})
+    assert named(two) == ["Mary", "Robert"]
+    gone = site.owner.post(f"/api/faces/{second['id']}/remove").json()["changes"]
+    assert named(two) == ["Mary"]
+    undo(gone)
+    site.owner.post("/api/faces/show", json={"ids": [second["id"]]})
+    write_waiting(site)
+    assert named(two) == ["Mary", "Robert"]
+    gone = site.owner.post("/api/photos/change", json={"ids": [site.ids[2]], "remove_person": "Mary"}).json()["changes"]
+    assert named(two) == ["Robert"]
+    undo(gone)
+    assert named(two) == ["Mary", "Robert"] and named(one) == []
+
+
+def test_files_of_faces_named_before_get_their_boxes(site):
+    site.finder.look()
+    name(site, faces(site.owner, site.ids[1])[0], "Mary")
+    file = site.library / "Undated/1.jpg"
+    subprocess.run(["exiftool", "-q", "-overwrite_original", "-XMP-mwg-rs:RegionInfo=", file], check=True)
+    changed = detail(site.owner, site.ids[1])["modified_at"]
+    with site.app.state.db.write() as con:
+        con.execute("ALTER TABLE photos DROP COLUMN regions_found")
+    type(site.app.state.db)(site.app.state.db.path)  # as when a new version starts
+    assert site.owner.get("/api/library").json()["writer"]["left"] == 3
+    write_waiting(site)
+    assert named(file) == ["Mary"] and detail(site.owner, site.ids[1])["modified_at"] == changed
+
+
+HAD = ("-XMP-mwg-rs:RegionInfo={AppliedToDimensions={W=60,H=40,Unit=pixel},RegionList=["
+       "{Name=mary,Type=Face,Description=Waving,Area={X=0.9,Y=0.9,W=0.1,H=0.1,Unit=normalized}},"  # moved by us
+       "{Name=Wrong,Type=Face,Area={X=0.21,Y=0.36,W=0.2,H=0.3,Unit=normalized}},"  # our Mary
+       "{Name=Rex,Type=Pet,Area={X=0.2,Y=0.35,W=0.2,H=0.3,Unit=normalized}},"
+       "{Name=A |{stranger|},Type=Face,Extensions={XMP-dc:Creator=[me]},Area={X=0.7,Y=0.5,W=0.1,H=0.1,Unit=normalized}}]}")
+
+
+@pytest.mark.parametrize("ext", ["jpg", "png", "tif", "webp", "gif", "heic"])
+def test_boxes_already_in_a_file_are_kept(tmp_path, ext):
+    file = tmp_path / f"a.{ext}"
+    make_photo(file, 1, [HAD])
+    found = metadata.found_regions(metadata.read([file])[str(file)])
+    before = regions(file)
+    write = lambda faces, found: metadata.write(file, None, [], "", "sc", faces=faces, size=(60, 40), regions=found)
+    write([{"name": "Mary", "x": .1, "y": .2, "w": .2, "h": .3}], found)
+    size, boxes = regions(file)
+    assert named(file) == ["A {stranger}", "Mary", "Rex"] and size == {"W": 60, "H": 40, "Unit": "pixel"}
+    mary = next(box for box in boxes if box["Name"] == "Mary")
+    assert mary["Description"] == "Waving" and mary["Area"]["X"] == pytest.approx(.2)
+    assert next(box for box in boxes if "stranger" in box["Name"])["Extensions"] == {"XMP-dc:Creator": ["me"]}
+    write([], found)
+    assert regions(file) == before
+
+
+def test_names_on_boxes_in_new_photos_are_tagged(site):
+    make_photo(site.source / "had.jpg", 200, [HAD])
+    site.app.state.library.scan()
+    [photo] = [p["id"] for p in site.owner.get("/api/photos").json()["photos"] if p["name"] == "had.jpg"]
+    assert detail(site.owner, photo)["people"] == ["A {stranger}", "mary", "Wrong"]
+    site.owner.post("/api/photos/change", json={"ids": [photo], "remove_person": "Wrong"})
+    assert named(site.library / "Undated/had.jpg") == ["A {stranger}", "Rex", "mary"]
+
+
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_boxes_are_right_in_turned_photos(tmp_path, orientation):
+    """Other programs look for the box in the photo as it is stored, so that is where the face must be."""
+    shown = Image.new("RGB", (300, 200))
+    shown.paste((255, 255, 255), (30, 20, 90, 100))
+    back = {2: 0, 3: 3, 4: 1, 5: 5, 6: 2, 7: 6, 8: 4}  # how Pillow takes back what each orientation does
+    stored = shown.transpose(Image.Transpose(back[orientation])) if orientation > 1 else shown
+    file = tmp_path / "turned.jpg"
+    stored.save(file, quality=95)
+    subprocess.run(["exiftool", "-q", "-n", "-overwrite_original", f"-Orientation={orientation}", file], check=True)
+    with Image.open(file) as image:
+        assert ImageOps.exif_transpose(image).getpixel((60, 60))[0] > 200  # the test itself turns it the right way
+    metadata.write(file, None, ["Mary"], "", "sc", faces=[{"name": "Mary", "x": .1, "y": .1, "w": .2, "h": .4}], size=shown.size)
+    size, [box] = regions(file)
+    assert (size["W"], size["H"]) == stored.size
+    x, y, w, h = (box["Area"][key] * side for key, side in zip("XYWH", stored.size * 2))
+    found = np.asarray(stored.convert("L"))
+    inside = found[round(y - h / 2):round(y + h / 2), round(x - w / 2):round(x + w / 2)]
+    assert inside.min() == 255 and inside.size == (found == 255).sum()

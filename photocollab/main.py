@@ -837,6 +837,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     def show_faces(body: Faces, _=Depends(owner)):
         with db.write() as con:
             con.executemany("UPDATE faces SET hidden = 0 WHERE id = ?", [(i,) for i in body.ids])
+            con.executemany("UPDATE photos SET unwritten = 1 WHERE id = (SELECT photo_id FROM faces WHERE id = ?"
+                            " AND person_id IS NOT NULL)", [(i,) for i in body.ids])  # its box goes back into the file
 
     # ---- suggestions -----------------------------------------------------
 

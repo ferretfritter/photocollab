@@ -127,6 +127,7 @@ def check(folder):
             with Image.open(path) as image:
                 image.load()
         assert not photo["unwritten"] and not photo["replacing"] and photo["location_checked"] and photo["people_found"] is not None
+        assert photo["regions_found"] is not None
         for table, times in (("face_scans", 1), ("contents", 1), ("faces", 1)):
             assert con.execute(f"SELECT count(*) FROM {table} WHERE photo_id = ?", (photo["id"],)).fetchone()[0] == times
     assert con.execute("SELECT count(*) FROM seen_files").fetchone()[0] == len(list((folder / "photos").glob("*.*")))
@@ -140,6 +141,9 @@ def described(con, library):
         names = [row[0] for row in con.execute("SELECT name FROM people JOIN photo_people ON person_id = id WHERE photo_id = ?", (photo["id"],))]
         written = tags.get("PersonInImage", [])
         assert ([written] if isinstance(written, str) else written) == names
+        boxes = [box["Name"] for box in metadata.found_regions(tags).get("RegionList", [])]
+        assert boxes == [row[0] for row in con.execute("SELECT name FROM people JOIN faces ON person_id = people.id WHERE photo_id = ?",
+                                                       (photo["id"],))]
         details = [entry.get("PersonDescription") for entry in metadata.found_people(tags)]
         assert details == [row[0] or None for row in con.execute(
             "SELECT description FROM people JOIN photo_people ON person_id = id WHERE photo_id = ?", (photo["id"],))]
