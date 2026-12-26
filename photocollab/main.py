@@ -519,6 +519,15 @@ def create_app(config: Config | None = None) -> FastAPI:
         return found + [describe({"name": "", "lat": town["lat"], "lon": town["lon"]}) for town in places.search(q)
                         if (town["lat"], town["lon"]) not in pins]
 
+    @app.get("/api/places/photos")
+    def photos_of_a_place(name: str, user=Depends(signed_in)) -> list[int]:
+        """The photos of a place, the oldest first, to flip through on its tile."""
+        where, args = visible(user)
+        with db.read() as con:
+            return [row[0] for row in con.execute(
+                f"SELECT p.id FROM photos p WHERE {where} AND p.location IS NOT NULL AND p.location_label = ?"
+                f" ORDER BY {SORTS['taken'].format('ASC')}", [*args, name])]
+
     def unplaced(user: dict) -> str:
         """SQL for what photos without a place are grouped by: their original folder, which only the owner may see, or their year."""
         # rtrim takes away everything after the last slash.

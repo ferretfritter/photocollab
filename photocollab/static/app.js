@@ -369,6 +369,42 @@ function placeMap(place) {
   return box;
 }
 
+// The map of a place, or its photos while the mouse moves across it: the first at the left edge, the last at the right.
+// Only one preview is fetched at a time, so a quick sweep skips photos instead of asking for hundreds.
+function placePicture(place) {
+  const image = h('img', { alt: '' }), at = h('span.small'), bar = h('span.bar'), photos = h('span.flip', { hidden: true, 'aria-hidden': 'true' }, image, at, bar);
+  const box = h('span.peek', {}, placeMap(place), photos);
+  let ids, spot = 0, inside = false, timer, loading = false;
+  const show = async () => {
+    if (loading || !ids?.length) return;
+    loading = true;
+    for (let shown; inside && shown !== spotted();) {
+      shown = spotted();
+      const next = new Image();
+      next.src = `/api/photos/${ids[shown]}/image`;
+      const ok = await next.decode().then(() => true, () => false);
+      if (!inside) break;
+      if (ok) image.src = next.src;
+      at.textContent = `${(shown + 1).toLocaleString()} of ${ids.length.toLocaleString()}`;
+      bar.style.width = `${(shown + 1) / ids.length * 100}%`;
+      if (ok) photos.hidden = false;
+    }
+    loading = false;
+  };
+  const spotted = () => Math.min(ids.length - 1, Math.floor(spot * ids.length));
+  const move = (event) => { const edge = box.getBoundingClientRect(); spot = Math.max(0, Math.min(.9999, (event.clientX - edge.left) / edge.width)); };
+  const start = (event) => {
+    if (event.pointerType === 'touch') return; // a tap opens the place
+    inside = true;
+    move(event);
+    timer = setTimeout(async () => { ids ??= await api('GET', '/places/photos?' + new URLSearchParams({ name: place.name })).catch(() => undefined); show(); }, 120); // not while only passing over
+  };
+  box.addEventListener('pointerenter', start);
+  box.addEventListener('pointermove', (event) => { if (inside) { move(event); show(); } });
+  box.addEventListener('pointerleave', () => { inside = false; clearTimeout(timer); photos.hidden = true; });
+  return box;
+}
+
 // Photos without a place are grouped by their original folder for the owner, and by year for relatives.
 const groupName = (key) => (isOwner() ? key.replace(/\/$/, '').replaceAll('/', ' / ') || 'Not in a folder' : key || 'Undated');
 
@@ -380,7 +416,7 @@ const placeGroup = () => attempt(async () => {
 function placesView() {
   const { places } = state.library, { unplaced } = state, left = unplaced.reduce((sum, g) => sum + g.count, 0);
   return sifted(finderBar('Places', plural(places.length, 'place'), left > 0 && button(`Photos without a place (${left.toLocaleString()})`, () => $('#to-place').scrollIntoView())),
-    places.length ? h('.places', {}, places.map((p) => card(p.name, p.count, placeMap(p), () => go('place', p.name)))) : h('p.muted', {}, maySuggest() ? 'No places yet. Open a photo and set its place.' : 'No places yet.'),
+    places.length ? h('.places', {}, places.map((p) => card(p.name, p.count, placePicture(p), () => go('place', p.name)))) : h('p.muted', {}, maySuggest() ? 'No places yet. Open a photo and set its place.' : 'No places yet.'),
     left > 0 ? h('section', { id: 'to-place' }, h('h3', {}, 'Photos without a place'), h('p.muted', {}, isOwner() ? 'Grouped by the folder they came from. Open one to set the place of all its photos, or of some.' : 'Do you know where these were taken? Open a photo and suggest a place. The owner approves each one.'),
       h('.places', {}, unplaced.map((g) => card(groupName(g.key), g.count, h('img.map', { src: `/api/photos/${g.photo}/image`, alt: '', loading: 'lazy' }), () => go('unplaced', g.key))))) : '');
 }

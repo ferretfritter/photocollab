@@ -153,10 +153,15 @@ form .avatar { width: 64px; height: 64px; }
 .places { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
 .places button { display: flex; flex-direction: column; gap: 2px; padding: 0 0 12px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--paper); text-align: left; overflow-wrap: anywhere; }
 .places button:hover { background: var(--tint); }
-.places button > :not(.map) { padding: 0 14px; }
+.places button > :not(.map, .peek) { padding: 0 14px; }
 .map { display: grid; place-items: center; width: 100%; aspect-ratio: 28 / 15; margin-bottom: 9px; border-bottom: 1px solid var(--line); background: var(--well); }
 .map[data-lat] { background: var(--sea); }
 img.map { object-fit: cover; }
+.peek { position: relative; width: 100%; }
+.flip { position: absolute; inset: 0 0 auto; aspect-ratio: 28 / 15; border-bottom: 1px solid var(--line); background: var(--well); }
+.flip img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.flip .small { position: absolute; right: 6px; bottom: 9px; padding: 1px 7px; border-radius: 9px; background: rgb(0 0 0 / .65); color: #fff; }
+.flip .bar { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--blue); }
 .map svg { display: block; width: 100%; height: 100%; }
 .map path { fill-rule: evenodd; stroke-linejoin: round; }
 .map .land { fill: var(--land); stroke: var(--border); stroke-width: .8; }

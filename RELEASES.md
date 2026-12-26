@@ -5,6 +5,7 @@ The newest release is first. The version that is running is shown at the bottom 
 ## 0.7.0 (not published yet)
 
 ### New
+- On the Places page, moving the mouse from left to right across a place shows the photos taken there.
 - The Places page shows the photos without a place, grouped by the folder they came from, so that a whole folder can
   get its place at once. Relatives see theirs by year and can suggest a place.
 - Files that could not be copied, looked at or written are listed when you click the panel at the bottom left.
