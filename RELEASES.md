@@ -2,6 +2,14 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.3 (2026-12-26)
+
+### New
+- **Faces to confirm**, in the left pane, shows the photos with faces that have no name yet, those with a suggested name
+  first. Press **Start** or click a photo, answer on the frames around the faces, and press **Next** for the next photo
+  that needs an answer. **Next** without an answer skips a photo, and it stays in the list. **Leave unnamed** is for
+  strangers, who are not asked about again. **Only suggested names** leaves out faces nobody was suggested for.
+
 ## 0.9.2 (2026-12-26)
 
 ### New

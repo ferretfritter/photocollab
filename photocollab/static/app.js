@@ -62,6 +62,7 @@ const state = {
   user: null, library: null, view: 'all', value: '', q: '', sort: 'taken', down: false, searchSort: 'match', guessed: 0,
   photos: [], total: 0, photo: null, big: false, selecting: false, selected: new Set(), anchor: null, edit: null,
   before: null, faces: [], face: null, // the faces to name on the People page, and the one whose photos are shown
+  queue: null, // the photos to go through in Faces to confirm, in a fixed order, so that answers do not move them
   unplaced: [], // groups of photos without a place, on the Places page
   find: '', // what is typed in the search box of the People or Places page
 };
@@ -71,6 +72,7 @@ const maySuggest = () => isOwner() || state.user.can_suggest;
 const mayComment = () => isOwner() || state.user.can_comment;
 const onSettings = () => state.view === 'settings' && !state.q;
 const onPeople = () => state.view === 'people' && !state.q;
+const onUnnamed = () => state.view === 'unnamed' && !state.q;
 const onPlaces = () => state.view === 'places' && !state.q;
 let listRequest = 0;
 
@@ -123,7 +125,7 @@ async function refresh() {
   const before = state.photos.map((p) => p.id), id = state.photo?.id;
   [state.library] = await Promise.all([api('GET', '/library'), loadPhotos()]);
   let next = id;
-  if (id && !state.photos.some((p) => p.id === id)) {
+  if (id && !(onUnnamed() && state.big) && !state.photos.some((p) => p.id === id)) { // going through faces, Next moves on
     const now = new Set(state.photos.map((p) => p.id)), at = before.indexOf(id);
     next = [...before.slice(at + 1), ...before.slice(0, at).reverse()].find((x) => now.has(x));
   }
@@ -135,7 +137,7 @@ async function refresh() {
 const clearSearch = () => { if ($('#search')) $('#search').value = ''; };
 
 async function go(view, value = '') {
-  Object.assign(state, { view, value: String(value), q: '', find: '', big: false, selecting: false, photos: [], photo: null });
+  Object.assign(state, { view, value: String(value), q: '', find: '', big: false, selecting: false, photos: [], photo: null, queue: null });
   state.selected.clear();
   clearSearch();
   $('.left')?.classList.remove('open');
@@ -208,7 +210,7 @@ async function boot() {
 
 // ---- layout ---------------------------------------------------------------
 
-const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', loose: 'Not in an album', people: 'People', places: 'Places', settings: 'Settings', face: state.face?.name ?? 'Who is this?' });
+const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', unnamed: 'Faces to confirm', loose: 'Not in an album', people: 'People', places: 'Places', settings: 'Settings', face: state.face?.name ?? 'Who is this?' });
 
 function title() {
   if (state.q) return `Results for "${state.q}"`;
@@ -247,6 +249,7 @@ function renderNav() {
   const lib = state.library, nav = $('.lists'), top = nav.scrollTop;
   const item = (text, count, view, value = '', hot, face) => h('button.nav', { type: 'button', 'aria-current': String(!state.q && state.view === view && state.value === String(value)), onclick: () => go(view, value) },
     face && faceImage(face), h('span.name', {}, text), h('span.count' + (hot && count ? '.hot' : ''), {}, count.toLocaleString()));
+  const unnamedItem = () => { const node = item(TITLES().unnamed, lib.unnamed, 'unnamed'); if (onUnnamed()) node.setAttribute('aria-current', 'true'); return node; };
   const section = (heading, items, extra) => (items.length || extra) && h('section', {}, h('.heading', {}, heading, extra), items);
   const page = (text, count, view, inside) => { const node = item(text, count, view); if (!state.q && inside.includes(state.view)) node.setAttribute('aria-current', 'true'); return node; };
   // A list that opens and closes. Closed, it still shows the entry being looked at.
@@ -259,7 +262,7 @@ function renderNav() {
   const decades = new Map();
   for (const y of lib.years) { const name = `${Math.floor(y.year / 10)}0s`; decades.set(name, [...(decades.get(name) || []), y]); }
   nav.replaceChildren(button('Close', () => $('.left').classList.remove('open'), 'button.phone'),
-    h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), isOwner() && item('Not in an album', lib.loose, 'loose')),
+    h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), maySuggest() && (lib.unnamed > 0 || state.view === 'unnamed') && unnamedItem(), isOwner() && item('Not in an album', lib.loose, 'loose')),
     h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced'])),
     section('Albums', lib.albums.map((a) => item(a.name, a.count, 'album', a.id)), isOwner() && button('New album', newAlbum, 'link')) || '',
     lib.years.length ? h('section', {}, fold('heading', 'Years', 0, [...decades].map(([name, years]) => h('.decade', {},
@@ -292,9 +295,9 @@ function renderMain() {
       album && isOwner() && button('Album settings', () => albumDialog(album)),
       !state.q && state.view === 'person' && isOwner() && [button('Birth date', () => birthDialog(state.library.people.find((p) => p.id === +state.value))), button('Details', () => detailsDialog(state.library.people.find((p) => p.id === +state.value))), button('Rename', renamePerson)],
       !state.q && state.view === 'unplaced' && isOwner() && state.total > 0 && !state.selecting && button(state.total === 1 ? 'Set place' : `Set the place of all ${state.total.toLocaleString()}`, placeGroup, 'button.primary'),
-      isOwner() && state.total > 0 && button(state.selecting ? 'Cancel selection' : 'Select', () => { state.selecting = !state.selecting; state.selected.clear(); state.anchor = null; renderMain(); }),
-      h('label.row', {}, 'Sort by', sort),
-      sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
+      isOwner() && state.total > 0 && !onUnnamed() && button(state.selecting ? 'Cancel selection' : 'Select', () => { state.selecting = !state.selecting; state.selected.clear(); state.anchor = null; renderMain(); }),
+      onUnnamed() ? unnamedTools() : h('label.row', {}, 'Sort by', sort),
+      !onUnnamed() && sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
     !state.q && state.view === 'face' && state.face && !state.face.name ? h('.whois', {}, faceForm(state.face, { everyone: true })) : '',
     state.selecting ? selectionBar() : '', state.photos.length ? grid() : emptyView());
   main.scrollTop = top;
@@ -445,6 +448,7 @@ async function giveName(face, name, all) {
     const other = state.photos.find((p) => p.face && p.face.id !== face.id);
     await (other ? go('face', other.face.id) : go('people'));
   } else if (state.view === 'face' && all) { state.library = await api('GET', '/library'); const person = state.library.people.find((p) => p.name.toLowerCase() === name.toLowerCase()); if (person) await go('person', person.id); } else await refresh();
+  if (onUnnamed() && state.big) $('.right').classList.remove('open'); // on a phone, back to the photo
   toast(all ? `${name} is named in ${plural(changes.length, 'photo')}.` : `Saved as ${name}, in this photo only.`, changes.length ? changes : undefined);
 }
 
@@ -492,8 +496,9 @@ function faceForm(face, { everyone = false, cancel } = {}) {
 
 // A photo with a box on each face. Every face is labelled when `all` is set, else only those without a name.
 function withFaces(photo, image, all) {
-  const name = (f) => () => { state.big = false; $('.right').classList.add('open'); edit({ face: f.id }); renderMain(); };
-  const see = (f) => () => { state.big = false; $('.right').classList.add('open'); edit({ who: f.name, seen: f.id }); renderMain(); };
+  const stay = onUnnamed() && state.big; // while going through the faces, the photo stays open beside the form
+  const name = (f) => () => { state.big = stay; $('.right').classList.add('open'); edit({ face: f.id }); renderMain(); };
+  const see = (f) => () => { state.big = stay; $('.right').classList.add('open'); edit({ who: f.name, seen: f.id }); renderMain(); };
   const target = state.view === 'face' && !state.q ? state.photos.find((p) => p.id === photo.id)?.face?.id : null; // the face being named
   const labels = [], frames = photo.faces.filter((f) => (f.name ? all : maySuggest())).map((f) => {
     const what = f.name || (f.guess ? `Name this person, maybe ${f.guess}` : 'Name this person'), mark = f.id === target ? '.target' : '', onclick = f.name ? see(f) : name(f);
@@ -532,10 +537,44 @@ function placeLabels(framed, image, labels) {
   framed.style.marginBottom = `${Math.max(0, ...placed.map((at) => at.y + at.h - height))}px`; // room for labels below the photo
 }
 
+// ---- going through the faces to confirm -----------------------------------
+
+const onlyGuesses = () => state.value === 'guesses';
+const unnamedTools = () => [h('.choices', { role: 'group', 'aria-label': 'Which photos' }, [['', 'All'], ['guesses', 'Only suggested names']].map(([value, text]) => button(text, () => go('unnamed', value), '', { 'aria-pressed': String(state.value === value) }))),
+  state.total > 0 && button('Start', () => attempt(() => goThrough(state.photos[0].id)), 'button.primary')];
+
+const waitingPhotos = async () => (await api('GET', `/faces/photos?guesses=${onlyGuesses()}`)).ids;
+
+async function goThrough(id) {
+  state.queue = await waitingPhotos();
+  if (!state.queue.includes(id)) state.queue.unshift(id);
+  await showBig(id);
+}
+
+// The next photo that still needs an answer. Photos that were skipped stay in the list for another time.
+async function nextUnnamed() {
+  const waiting = await waitingPhotos(), known = new Set(state.queue), now = new Set(waiting);
+  state.queue.push(...waiting.filter((id) => !known.has(id)));
+  const next = state.queue.slice(state.queue.indexOf(state.photo.id) + 1).find((id) => now.has(id));
+  if (next) return open(next);
+  await go('unnamed', state.value);
+  toast(waiting.length ? `That was the last one. ${plural(waiting.length, 'photo still has', 'photos still have')} faces to confirm.` : 'All faces are done.');
+}
+
+// Leaves the other faces of this photo without a name, for strangers and people nobody remembers.
+async function leaveRest() {
+  const ids = [];
+  for (const face of state.photo.faces.filter((f) => !f.name)) ids.push(...(await api('POST', `/faces/${face.id}/hide`, { group: false })).ids);
+  state.library = await api('GET', '/library');
+  await nextUnnamed();
+  toast(`${plural(ids.length, 'face')} left without a name.`, () => api('POST', '/faces/show', { ids }));
+}
+
 function emptyView() {
   const [head, text] = state.q ? ['No photos match', `Try a name, a year, or something in the photo, such as beach.${state.library.contents?.running ? ' Not every photo has been looked at yet.' : ''}`]
     : state.view === 'review' ? ['All caught up', isOwner() ? 'New suggestions from relatives will show up here.' : 'Nothing is waiting for the owner.']
       : state.view === 'album' && isOwner() ? ['This album is empty', 'Open All photos, choose Select, and add photos to it.']
+        : state.view === 'unnamed' ? [onlyGuesses() ? 'No suggested names to confirm' : 'No faces to confirm', state.library.finder?.running ? 'Photos are still being looked at.' : '']
         : state.view === 'unplaced' ? ['Every photo here has a place', '']
           : !state.library.all ? (isOwner() ? ['No photos yet', 'Photos are copied in from the folder you connected. This starts by itself.'] : ['Nothing is shared with you yet', 'Ask the owner to share an album.']) : ['No photos here', ''];
   return h('.empty', {}, h('strong', {}, head), h('p.muted', {}, text));
@@ -574,12 +613,12 @@ function tile(photo) {
 }
 
 function grid() {
-  const byYear = sortedBy() === 'taken' && !['year', 'undated'].includes(state.view), wrap = h('div');
+  const byYear = !onUnnamed() && sortedBy() === 'taken' && !['year', 'undated'].includes(state.view), wrap = h('div');
   let last, row;
   for (const photo of state.photos) {
-    const group = byYear ? photo.year ?? 'Undated' : '';
+    const group = byYear ? photo.year ?? 'Undated' : onUnnamed() ? (photo.guess ? 'With a suggested name' : 'Without a suggestion') : '';
     if (!row || group !== last) {
-      if (byYear) wrap.append(h('h3.year', {}, String(group)));
+      if (group) wrap.append(h('h3.year', {}, String(group)));
       wrap.append(row = h('.grid'));
       last = group;
     }
@@ -614,6 +653,7 @@ function letGo(event) {
 }
 
 async function choose(id, event) {
+  if (onUnnamed()) return attempt(() => goThrough(id));
   if (!state.selecting) {
     await loadPhoto(id);
     markChosen();
@@ -652,6 +692,14 @@ async function inBatches(ids, action, size = 25) {
 async function showBig(id) { if (id !== state.photo?.id) await loadPhoto(id); state.big = true; $('.right').classList.remove('open'); render(); }
 
 function bigView() {
+  const picture = () => withFaces(state.photo, h('img', { src: `/api/photos/${state.photo.id}/image?size=large`, alt: state.photo.description || state.photo.name }), true);
+  if (onUnnamed() && state.queue) {
+    const place = state.queue.indexOf(state.photo.id), left = state.photo.faces.filter((f) => !f.name).length;
+    const once = (action) => (event) => { event.target.disabled = true; return attempt(action).finally(() => { event.target.disabled = false; }); };
+    return h('.big', {}, h('.row', {}, button('Back to photos', () => go('unnamed', state.value)), h('span.muted.grow', {}, `${(place + 1).toLocaleString()} of ${state.queue.length.toLocaleString()}`),
+      button('Details', () => $('.right').classList.add('open'), 'button.phone'), isOwner() && left > 0 && button(left < state.photo.faces.length ? 'Leave the rest unnamed' : left > 1 ? 'Leave all unnamed' : 'Leave unnamed', once(leaveRest)),
+      button('Previous', once(() => open(state.queue[place - 1])), 'button', { disabled: place < 1 }), button('Next', once(nextUnnamed), 'button.primary')), picture());
+  }
   const step = (by) => async () => {
     const at = state.photos.findIndex((p) => p.id === state.photo.id), next = state.photos[at + by];
     if (next) await open(next.id);
@@ -659,7 +707,7 @@ function bigView() {
   const at = state.photos.findIndex((p) => p.id === state.photo.id);
   return h('.big', {}, h('.row', {}, button('Back to photos', () => { state.big = false; renderMain(); showChosen(); }), h('span.grow'),
     button('Details', () => $('.right').classList.add('open'), 'button.phone'), button('Previous', step(-1), 'button', { disabled: at < 1 }), button('Next', step(1), 'button', { disabled: at < 0 || at >= state.photos.length - 1 })),
-  withFaces(state.photo, h('img', { src: `/api/photos/${state.photo.id}/image?size=large`, alt: state.photo.description || state.photo.name }), true));
+  picture());
 }
 
 // ---- dates ----------------------------------------------------------------
