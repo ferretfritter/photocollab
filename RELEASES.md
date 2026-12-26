@@ -20,8 +20,8 @@ The newest release is first. The version that is running is shown at the bottom 
   failed is tried again after a while, not only at the next start.
 
 ### Fixed
-- Learning what photos show always fell back to the CPU, because the check of the GPU at the start asked it to look at
-  hundreds of pictures at once.
+- With the `gpu` image, learning what photos show always fell back to the CPU, because the check of the GPU at the start
+  used a far too large test picture. It could also briefly take more than 100 GB of the server's memory at every start.
 
 ## 0.9.4 (2026-12-26)
 
