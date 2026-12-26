@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from photocollab import dates, metadata, places
+from photocollab import dates, maps, metadata, places
 from photocollab.config import Config
 from photocollab.main import create_app
 
@@ -407,7 +407,7 @@ def test_suggest_and_approve_a_place(site):
     second = site.owner.post("/api/photos/change", json={"ids": [site.first], "location": HOUSE}).json()["changes"]
     assert place_tags(file) == (39.7, -84.2, "Grandma's house", None, None, None)
     assert detail(site.owner, site.first)["location"]["pin"].startswith("Near ")
-    assert site.owner.get("/api/library").json()["places"] == [{"name": "Grandma's house", "count": 1}]
+    assert site.owner.get("/api/library").json()["places"] == [{"name": "Grandma's house", "count": 1, "lat": 39.7, "lon": -84.2}]
     assert site.owner.get("/api/photos", params={"view": "place", "value": "Grandma's house"}).json()["total"] == 1
     assert site.owner.get("/api/photos", params={"q": "grandma"}).json()["total"] == 1
 
@@ -522,3 +522,28 @@ def test_a_library_from_before_places_is_brought_up_to_date(site):
 def test_date_inside_the_file_only_adds_detail(tmp_path, name, inside, label):
     library = create_app(Config(source=tmp_path, data=tmp_path / "data", scan_minutes=0)).state.library
     assert dates.label(library._guess_date(name, {"DateTimeOriginal": inside})[0]) == label
+
+
+@pytest.mark.parametrize("lat, lon, title, city", [
+    (39.759, -84.19, "Ohio", "Columbus"), (43.7, -79.4, "Ontario", "Montréal"), (-33.85, 151.21, "New South Wales", "Canberra"),
+    (48.853, 2.349, "France", "London"), (24.55, -81.78, "Florida", "Miami"), (-18.14, 178.44, "Fiji", "Labasa"),
+    (0, -140, "", None), (90, 0, "", None), (-90, 180, "Antarctica", None), (65, -180, "Russia", None)])
+def test_maps_show_the_region_around_a_place(lat, lon, title, city):
+    drawn = maps.draw(lat, lon)
+    assert drawn["title"] == title and bool(drawn["here"]) == bool(title)
+    assert city is None or city in [c["name"] for c in drawn["cities"]]
+    assert 0 <= drawn["pin"]["x"] <= drawn["width"] and 0 <= drawn["pin"]["y"] <= drawn["height"]
+
+
+def test_places_have_a_pin_for_their_map(site):
+    hidden = site.ids["19811225_091500_sc.jpg"]
+    for photo, place in ((site.first, HOUSE), (site.second, {**HOUSE, "lat": None, "lon": None}), (hidden, {**HOUSE, "lat": 41})):
+        assert site.owner.post("/api/photos/change", json={"ids": [photo], "location": place}).status_code == 200
+    seen = {"name": "Grandma's house", "count": 2, "lat": 39.7, "lon": -84.2}
+    assert site.carol.get("/api/library").json()["places"] == [seen]  # nothing of the photo that is not shared
+    assert site.owner.get("/api/library").json()["places"][0]["count"] == 3
+    drawn = site.carol.get("/api/places/map", params={"lat": 39.7, "lon": -84.2})
+    assert drawn.json()["title"] == "Ohio" and "max-age" in drawn.headers["cache-control"]
+    assert site.carol.get("/api/places/map", params={"lat": 99, "lon": 0}).status_code == 400
+    assert site.carol.get("/api/places/map", params={"lat": "nan", "lon": 0}).status_code == 400
+    assert site.client(None).get("/api/places/map", params={"lat": 1, "lon": 1}).status_code == 401

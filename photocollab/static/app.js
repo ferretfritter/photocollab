@@ -314,10 +314,48 @@ function peopleView() {
       more && button('Show more', () => attempt(async () => { if (await loadFaces(true)) renderMain(); }), 'button', { style: 'margin-top: 18px' })) : '');
 }
 
+// The little map of a place. Its colors are in style.css, so it follows dark and light mode.
+const maps = new Map();
+const mapFor = (lat, lon) => {
+  const key = `${lat},${lon}`;
+  if (!maps.has(key)) maps.set(key, api('GET', `/places/map?lat=${lat}&lon=${lon}`).catch((error) => { maps.delete(key); throw error; }));
+  return maps.get(key);
+};
+
+function drawMap({ width, height, title, land, here, lakes, cities, pin }) {
+  const s = (tag, attributes, ...children) => {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+    node.append(...children);
+    return node;
+  };
+  return s('svg', { viewBox: `0 0 ${width} ${height}`, 'aria-hidden': 'true' },
+    ...land.map((d) => s('path', { d, class: 'land' })), s('path', { d: here, class: 'here' }), s('path', { d: lakes, class: 'lake' }),
+    ...cities.flatMap((c) => [s('circle', { cx: c.x, cy: c.y, r: 1.8 }), s('text', { x: c.x + (c.left ? -5 : 5), y: c.y + 3.5, 'text-anchor': c.left ? 'end' : 'start' }, c.name)]),
+    s('text', { x: 9, y: 17, class: 'region' }, title),
+    s('g', { class: 'pin', transform: `translate(${pin.x} ${pin.y})` }, s('path', { d: 'M0 0C-3-6-8-9-8-14A8 8 0 1 1 8-14C8-9 3-6 0 0Z' }), s('circle', { cy: -14, r: 2.8 })));
+}
+
+// Maps are fetched as their tiles come into view.
+const mapWatcher = new IntersectionObserver((entries) => {
+  for (const { target, isIntersecting } of entries) {
+    if (!isIntersecting) continue;
+    mapWatcher.unobserve(target);
+    mapFor(target.dataset.lat, target.dataset.lon).then((map) => target.replaceChildren(drawMap(map))).catch(() => { target.textContent = 'The map could not be loaded.'; });
+  }
+}, { rootMargin: '300px' });
+
+function placeMap(place) {
+  if (place.lat === null) return h('span.map.muted.small', {}, 'Not on the map yet');
+  const box = h('span.map', { 'data-lat': place.lat, 'data-lon': place.lon });
+  mapWatcher.observe(box);
+  return box;
+}
+
 function placesView() {
   const { places } = state.library;
   return sifted(finderBar('Places', plural(places.length, 'place')),
-    places.length ? h('.places', {}, places.map((p) => card(p.name, p.count, null, () => go('place', p.name)))) : h('p.muted', {}, 'No places yet. Open a photo and set its place.'));
+    places.length ? h('.places', {}, places.map((p) => card(p.name, p.count, placeMap(p), () => go('place', p.name)))) : h('p.muted', {}, 'No places yet. Open a photo and set its place.'));
 }
 
 // Names a face here and in every other photo with it, a few photos at a time.

@@ -105,6 +105,17 @@ def nearest(lat: float, lon: float) -> tuple[dict | None, float]:
     return (_town(closest) if closest else None), best * 111.2
 
 
+def largest(south: float, west: float, north: float, east: float, limit: int) -> list[dict]:
+    """The largest towns in an area, largest first. East may be past 180 and west before -180."""
+    squares, inside = _towns()[2], []
+    for row in range(math.floor(south), math.floor(north) + 1):
+        for column in range(math.floor(west), math.floor(east) + 1):
+            around = 360 * ((column + 180) // 360)
+            inside += [at for lat, lon, at in squares.get((row, column - around), ())
+                       if south <= lat <= north and west <= lon + around <= east]
+    return [_town(at) for at in sorted(inside)[:limit]]  # the list has the largest towns first
+
+
 def search(query: str, limit: int = 8) -> list[dict]:
     """Towns whose name starts with the query, such as "dayton", "dayton oh" or "Dayton, Ohio", largest first."""
     text, starts, _ = _towns()

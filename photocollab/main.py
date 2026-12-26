@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, background, dates, places
+from . import auth, background, dates, maps, places
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
@@ -311,10 +311,16 @@ def create_app(config: Config | None = None) -> FastAPI:
             years = [dict(row) for row in con.execute(
                 f"SELECT p.year, count(*) AS count FROM photos p WHERE {where} AND p.year IS NOT NULL"
                 " GROUP BY p.year ORDER BY p.year", args)]
-            spots = [dict(row) for row in con.execute(
-                f"SELECT p.location_label AS name, count(*) AS count FROM photos p WHERE {where} AND p.location IS NOT NULL"
-                " GROUP BY p.location_label ORDER BY p.location_label COLLATE NOCASE", args)]
-            result = {"albums": albums, "people": people, "years": years, "places": spots, "all": count(),
+            spots = {}  # photos with the same place name can have different pins, and the most used one is shown
+            for row in con.execute(
+                    f"SELECT p.location_label AS name, p.location, count(*) AS count FROM photos p WHERE {where} AND p.location"
+                    " IS NOT NULL GROUP BY p.location_label, p.location ORDER BY p.location_label COLLATE NOCASE, count DESC", args):
+                pin = json.loads(row["location"])
+                spot = spots.setdefault(row["name"], {"name": row["name"], "count": 0, "lat": None, "lon": None})
+                spot["count"] += row["count"]
+                if spot["lat"] is None:
+                    spot.update(lat=pin["lat"], lon=pin["lon"])
+            result = {"albums": albums, "people": people, "years": years, "places": list(spots.values()), "all": count(),
                       "undated": count("p.date IS NULL"), "review": count(PENDING),
                       "faces": con.execute(f"SELECT count(DISTINCT group_id) FROM faces WHERE {UNNAMED} AND "
                                            + visible(user, "photo_id")[0], args).fetchone()[0]}
@@ -413,6 +419,13 @@ def create_app(config: Config | None = None) -> FastAPI:
                 used.append(place)
         towns = [describe({"name": "", "lat": town["lat"], "lon": town["lon"]}) for town in places.search(q)]
         return used[:4] + towns
+
+    @app.get("/api/places/map")
+    def place_map(response: Response, lat: float, lon: float, _=Depends(signed_in)):
+        """What to draw on the little map of a place."""
+        pin = places.clean({"lat": lat, "lon": lon})
+        response.headers["Cache-Control"] = "private, max-age=86400"
+        return maps.draw(pin["lat"], pin["lon"])
 
     @app.get("/api/photos/{photo_id}")
     def photo(photo_id: int, user=Depends(signed_in)):

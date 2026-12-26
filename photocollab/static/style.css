@@ -4,6 +4,7 @@
   --ink: #1b1c1e; --caption: #3d3e39; --muted: #55564f; --line: #d5d5cf; --rim: #bdbdb7; --edge: #a9a9a3;
   --blue: #2349c8; --press: #16308a; --link: #2349c8; --deep: #16308a; --tint: #e3e9fc;
   --rust: #a8470b; --peach: #fff0e3; --warn: #8f3b07; --red: #a3261b;
+  --sea: #c9dcea; --land: #f6f5f0; --region: #dce7c3; --border: #b5b4ab; --shore: #7d8c55; --pin: #c8321f;
 }
 :root[data-theme=dark] {
   color-scheme: dark;
@@ -11,6 +12,7 @@
   --ink: #ececea; --caption: #c9c9c4; --muted: #a9aaa4; --line: #36383d; --rim: #505258; --edge: #6b6d74;
   --blue: #3a5fdc; --press: #2c4dbf; --link: #9db4ff; --deep: #c6d2ff; --tint: #27325a;
   --rust: #b0500f; --peach: #35261a; --warn: #f0ad78; --red: #ff9d90;
+  --sea: #17232e; --land: #34363b; --region: #4a5a3a; --border: #5d6067; --shore: #93a872; --pin: #f0563f;
 }
 * { box-sizing: border-box; min-width: 0; }
 html, body { height: 100%; }
@@ -140,9 +142,22 @@ form .avatar { width: 64px; height: 64px; }
 .faces button:hover { background: var(--tint); }
 .faces img { width: 96px; height: 96px; margin-bottom: 8px; border-radius: 50%; object-fit: cover; background: var(--blank); }
 .faces .initial { display: grid; place-items: center; width: 96px; height: 96px; margin-bottom: 8px; border-radius: 50%; background: var(--tint); color: var(--deep); font-size: 36px; font-weight: 600; }
-.places { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
-.places button { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); text-align: left; overflow-wrap: anywhere; }
+.places { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+.places button { display: flex; flex-direction: column; gap: 2px; padding: 0 0 12px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--paper); text-align: left; overflow-wrap: anywhere; }
 .places button:hover { background: var(--tint); }
+.places button > :not(.map) { padding: 0 14px; }
+.map { display: grid; place-items: center; width: 100%; aspect-ratio: 28 / 15; margin-bottom: 9px; border-bottom: 1px solid var(--line); background: var(--well); }
+.map[data-lat] { background: var(--sea); }
+.map svg { display: block; width: 100%; height: 100%; }
+.map path { fill-rule: evenodd; stroke-linejoin: round; }
+.map .land { fill: var(--land); stroke: var(--border); stroke-width: .8; }
+.map .here { fill: var(--region); stroke: var(--shore); }
+.map .lake { fill: var(--sea); }
+.map circle { fill: var(--ink); }
+.map text { fill: var(--ink); font-size: 10.5px; paint-order: stroke; stroke: var(--land); stroke-width: 2.5px; stroke-linejoin: round; }
+.map .region { font-size: 12px; font-weight: 700; }
+.map .pin path { fill: var(--pin); stroke: #fff; stroke-width: 1.5; }
+.map .pin circle { fill: #fff; }
 .finder { flex: 0 1 280px; }
 #to-name { margin-top: 32px; scroll-margin-top: 12px; }
 #to-name > p { margin-bottom: 14px; }
