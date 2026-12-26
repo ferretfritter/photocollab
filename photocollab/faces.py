@@ -54,8 +54,8 @@ class Engine:
 
     def __init__(self, folder: Path):
         cv2.setNumThreads(1)
-        self.finder = Model(Path(__file__).parent / "yunet.onnx")  # models.FINDER for pictures of any size, see tools/build_yunet.py
-        self.comparer = Model(folder / models.COMPARER)
+        self.finder = Model(Path(__file__).parent / "yunet.onnx", (1, 3, SMALL, SMALL))  # models.FINDER for pictures of any size, see tools/build_yunet.py
+        self.comparer = Model(folder / models.COMPARER, (1, 3, 112, 112))
         self.straightener = cv2.FaceRecognizerSF.create(str(folder / models.COMPARER), "")
 
     @property

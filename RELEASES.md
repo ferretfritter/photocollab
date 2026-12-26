@@ -16,6 +16,12 @@ The newest release is first. The version that is running is shown at the bottom 
 ### Changed
 - After a second **✕** on a suggested name, no more names are suggested for that face. It says **Who is this?** again,
   and you can still type a name.
+- If the GPU cannot be used, **Settings > System** explains it in a plain sentence, with the error below it. A GPU that
+  failed is tried again after a while, not only at the next start.
+
+### Fixed
+- Learning what photos show always fell back to the CPU, because the check of the GPU at the start asked it to look at
+  hundreds of pictures at once.
 
 ## 0.9.4 (2026-12-26)
 

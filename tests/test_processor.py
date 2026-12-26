@@ -8,8 +8,10 @@ import pytest
 from photocollab import background, processor
 from photocollab.faces import OUTPUTS
 
+SHAPE = (1, 3, 64, 96)
+shapes = []
 YUNET = Path(processor.__file__).parent / "yunet.onnx"
-PICTURE = {"input": np.zeros((1, 3, 64, 96), np.float32)}
+PICTURE = {"input": np.zeros(SHAPE, np.float32)}
 Real = processor.onnxruntime.InferenceSession
 
 
@@ -27,6 +29,7 @@ class Card:
         return self.real.get_inputs()
 
     def run(self, outputs, inputs):
+        shapes.append(inputs["input"].shape)
         if processor.GPU in self.providers and self.broken:
             raise RuntimeError("CUDA out of memory")
         return [out + self.wrong for out in self.real.run(outputs, inputs)] if processor.GPU in self.providers else self.real.run(outputs, inputs)
@@ -40,37 +43,53 @@ def card(monkeypatch):
     monkeypatch.setattr(processor.onnxruntime, "InferenceSession", Card)
     monkeypatch.setattr(Card, "broken", False)
     monkeypatch.setattr(Card, "wrong", 0)
+    shapes.clear()
     return Card
 
 
 def test_without_a_card_the_cpu_is_used():
-    model = processor.Model(YUNET)
+    model = processor.Model(YUNET, SHAPE)
     assert model.processor["gpu"] is None and len(model.run(OUTPUTS, PICTURE)) == 12
 
 
 def test_a_card_is_used_and_named(card):
-    model = processor.Model(YUNET)
-    assert model.processor == {"gpu": "NVIDIA Pretend 3060", "why": None}
+    model = processor.Model(YUNET, SHAPE)
+    assert model.processor == {"gpu": "NVIDIA Pretend 3060", "why": None, "details": None}
+    assert set(shapes) == {SHAPE}  # the check must not use more memory than normal work
     assert len(model.run(OUTPUTS, PICTURE)) == 12
 
 
 def test_the_cpu_takes_over_when_the_card_fails(card):
-    model = processor.Model(YUNET)
+    model = processor.Model(YUNET, SHAPE)
     card.broken = True
     assert len(model.run(OUTPUTS, PICTURE)) == 12  # nothing is lost
-    assert model.processor["gpu"] is None and "CUDA out of memory" in model.processor["why"]
+    assert model.processor["gpu"] is None and "enough free memory" in model.processor["why"]
+    assert model.processor["details"] == "CUDA out of memory"  # not in the sentence itself
+
+
+def test_a_card_that_failed_is_tried_again_later(card, monkeypatch):
+    model = processor.Model(YUNET, SHAPE)
+    card.broken = True
+    model.run(OUTPUTS, PICTURE)
+    card.broken = False
+    model.run(OUTPUTS, PICTURE)
+    assert model.processor["gpu"] is None  # not at once
+    now = processor.time.monotonic()
+    monkeypatch.setattr(processor.time, "monotonic", lambda: now + processor.RETRY + 1)
+    assert len(model.run(OUTPUTS, PICTURE)) == 12
+    assert model.processor == {"gpu": "NVIDIA Pretend 3060", "why": None, "details": None}
 
 
 def test_the_cpu_takes_over_when_the_libraries_do_not_load(card, monkeypatch):
     monkeypatch.setattr(card, "get_providers", lambda self: [processor.CPU])
-    model = processor.Model(YUNET)
+    model = processor.Model(YUNET, SHAPE)
     assert model.processor["gpu"] is None and "did not start" in model.processor["why"]
 
 
 @pytest.mark.parametrize("wrong", [.5, float("nan")])
 def test_a_card_that_calculates_wrongly_is_not_used(card, wrong):
     card.wrong = wrong
-    model = processor.Model(YUNET)
+    model = processor.Model(YUNET, SHAPE)
     assert model.processor["gpu"] is None and "other results" in model.processor["why"]
 
 

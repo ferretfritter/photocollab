@@ -8,6 +8,7 @@ import functools
 import logging
 import os
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +18,7 @@ log = logging.getLogger("photocollab")
 
 GPU, CPU = "CUDAExecutionProvider", "CPUExecutionProvider"
 OLDEST_DRIVER = 12000  # the driver has to know CUDA 12
+RETRY = 600  # seconds after which a card that failed is tried again, if there is work
 THREADS = max(1, (os.cpu_count() or 2) // 2)  # leave room for the website
 
 
@@ -69,11 +71,20 @@ def graphics_card() -> tuple[str | None, str | None]:
     return name, problem
 
 
-def _agree(one: onnxruntime.InferenceSession, other: onnxruntime.InferenceSession) -> bool:
+def _memory() -> str:
+    """How much memory of the graphics card is free, as a sentence, or nothing if the driver does not say."""
+    try:
+        driver, sizes, card = ctypes.CDLL("libnvidia-ml.so.1"), (ctypes.c_ulonglong * 3)(), ctypes.c_void_p()
+        if driver.nvmlInit_v2() or driver.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(card)) or driver.nvmlDeviceGetMemoryInfo(card, sizes):
+            return ""
+        return f" {sizes[1] / 2**30:.1f} of its {sizes[0] / 2**30:.0f} GB are free now."
+    except (OSError, AttributeError):
+        return ""
+
+
+def _agree(one: onnxruntime.InferenceSession, other: onnxruntime.InferenceSession, shape: tuple[int, ...]) -> bool:
     """Whether two sessions of a model give practically the same results. New faces are compared with those found earlier."""
-    noise = np.random.default_rng(1)
-    inputs = {part.name: noise.uniform(-1, 1, [side if isinstance(side, int) else 320 for side in part.shape]).astype(np.float32)
-              for part in one.get_inputs()}
+    inputs = {one.get_inputs()[0].name: np.random.default_rng(1).uniform(-1, 1, shape).astype(np.float32)}
     for a, b in zip(one.run(None, inputs), other.run(None, inputs)):
         a, b = a.ravel(), b.ravel()
         if not np.linalg.norm(a - b) <= 0.02 * np.linalg.norm(b) + 1e-3:  # also when something is not a number
@@ -82,17 +93,21 @@ def _agree(one: onnxruntime.InferenceSession, other: onnxruntime.InferenceSessio
 
 
 class Model:
-    """A model that is ready to run. It can be used by several threads at once."""
+    """A model that is ready to run. It can be used by several threads at once.
 
-    def __init__(self, path: Path, gpu: bool = True):
-        self.path, self.lock = path, threading.Lock()
-        self.gpu, self.why = graphics_card() if gpu else (None, None)
+    `shape` is that of one normal input, to check a graphics card with. Without it, the model only runs on the CPU.
+    """
+
+    def __init__(self, path: Path, shape: tuple[int, ...] | None = None):
+        self.path, self.shape, self.lock = path, shape, threading.Lock()
+        self.card, self.why = graphics_card() if shape else (None, None)
+        self.gpu, self.details, self.retry_at = self.card, None, None
         self.session = self._open()
 
     @property
     def processor(self) -> dict:
-        """The name of the graphics card in use, or None and possibly why."""
-        return {"gpu": self.gpu, "why": self.why}
+        """The name of the graphics card in use, or None and possibly why, with the error itself as `details`."""
+        return {"gpu": self.gpu, "why": self.why, "details": self.details}
 
     def _open(self) -> onnxruntime.InferenceSession:
         options = onnxruntime.SessionOptions()
@@ -105,20 +120,34 @@ class Model:
                     (GPU, {"use_tf32": "0", "cudnn_conv_algo_search": "HEURISTIC", "arena_extend_strategy": "kSameAsRequested"}), CPU])
                 if GPU not in session.get_providers():
                     self.gpu, self.why = None, "NVIDIA's libraries did not start. The container log has the details"
-                elif not _agree(session, onnxruntime.InferenceSession(str(self.path), options, providers=[CPU])):
+                elif not _agree(session, onnxruntime.InferenceSession(str(self.path), options, providers=[CPU]), self.shape):
                     log.warning("The GPU does not calculate %s like the CPU, so it is not used", self.path.name)
                     self.gpu, self.why = None, "The GPU gave other results than the CPU, so it is not used"
                 else:
                     return session
             except Exception as error:
+                session = None  # so that its memory is free
                 self._give_up(error)
         return onnxruntime.InferenceSession(str(self.path), options, providers=[CPU])
 
     def _give_up(self, error: Exception) -> None:
         log.warning("The GPU failed on %s, so the CPU takes over", self.path.name, exc_info=error)
-        self.gpu, self.why = None, f"The GPU stopped working and is tried again at the next start: {str(error)[:200]}"
+        error.__traceback__ = None  # it holds on to the session, and so to its memory
+        self.gpu, self.details, self.retry_at = None, str(error)[:500] or type(error).__name__, time.monotonic() + RETRY
+        full = any(sign in self.details.lower() for sign in ("allocate", "out of memory"))
+        self.why = f"The GPU did not have enough free memory.{_memory()}" if full else "The GPU stopped working."
+        self.why += " It is tried again later, when there are photos to look at, and at the next start"
+
+    def _try_again(self) -> None:
+        """Go back to a graphics card that failed a while ago, for example because another program needed its memory."""
+        with self.lock:
+            if self.retry_at and time.monotonic() >= self.retry_at:
+                self.gpu, self.why, self.details, self.retry_at = self.card, None, None, None
+                self.session = self._open()
 
     def run(self, outputs: list[str], inputs: dict) -> list:
+        if self.retry_at and time.monotonic() >= self.retry_at:
+            self._try_again()
         session = self.session
         try:
             return session.run(outputs, inputs)
@@ -127,6 +156,8 @@ class Model:
                 raise
             with self.lock:
                 if self.session is session:  # no other thread was first
-                    self._give_up(error)
+                    self.gpu = None
                     self.session = self._open()
+                    session = None
+                    self._give_up(error)
             return self.session.run(outputs, inputs)
