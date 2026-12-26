@@ -298,6 +298,7 @@ class FaceFinder(Job):
         if not self.caught_up:
             self._catch_up()
             self.caught_up = True
+        self._recognize_waiting(stopping)
         while not (stopping and stopping.is_set()):
             with self.db.read() as con:
                 left = self.left(con)
@@ -368,26 +369,69 @@ class FaceFinder(Job):
         for face_id, name in joined:
             self._tag(face_id, name)
 
-    def add_drawn(self, photo_id: int, box: tuple[float, float, float, float]) -> tuple[int, bool]:
-        """Add a face where someone drew a box. Returns its id and whether it is clear enough to recognize."""
-        with turn.first():
-            face = self._with_file(photo_id, lambda path: self.engine.look_at(path, box))
+    def add_drawn(self, photo_id: int, box: tuple[float, float, float, float]) -> int:
+        """Add a face where someone drew a box, and return its id. It can be named at once, because nothing is looked at
+        yet: `recognize` does that, at the latest when the job comes by."""
         with self.db.write() as con:
             if not con.execute("SELECT 1 FROM photos WHERE id = ?", (photo_id,)).fetchone():
                 raise Refused("That photo was not found.")
             others = con.execute("SELECT x, y, w, h, turn FROM faces WHERE photo_id = ? AND NOT hidden", (photo_id,)).fetchall()
             if any(_same_place(box, tuple(other)[:4]) for other in others):
                 raise Refused("There is a frame around that face already.")
-            clear = face is not None
-            if not clear:  # nothing is like it, so it is only ever named by hand
-                face = Face(*box, 0, np.zeros(self.engine.length, np.float32), others[0]["turn"] if others else 0)
-            joined = self._add(con, photo_id, [face], drawn=True)
-            face_id = con.execute("SELECT max(id) FROM faces WHERE photo_id = ?", (photo_id,)).fetchone()[0]
-            if not clear:
-                con.execute("UPDATE faces SET fixed = 1 WHERE id = ?", (face_id,))
-        for one, name in joined:
-            self._tag(one, name)
-        return face_id, clear
+            # Nothing is like an empty look, so until it is looked at, only a person can name this face.
+            look = np.zeros((self.engine or Engine).length, np.float32)
+            face_id = self.library.new_id(con, "face")
+            con.execute("INSERT INTO faces (id, photo_id, group_id, x, y, w, h, score, look, turn, fixed, unseen) VALUES (?,?,?,?,?,?,?,0,?,?,1,1)",
+                        (face_id, photo_id, new_group(con), *box, look.tobytes(), others[0]["turn"] if others else 0))
+        return face_id
+
+    def recognize(self, face_id: int) -> bool:
+        """Look at a face that someone drew. Returns whether it is clear enough to recognize. A name that it got
+        meanwhile stays, and then the look only helps to find that person in other photos."""
+        waiting = "SELECT * FROM faces WHERE id = ? AND unseen"
+        with self.db.read() as con:
+            face = con.execute(waiting, (face_id,)).fetchone()
+            if not face:
+                done = con.execute("SELECT look FROM faces WHERE id = ?", (face_id,)).fetchone()
+                return bool(done and _looks([done]).any())
+        with turn.first():
+            box = tuple(face[key] for key in "xywh")
+            found = self._with_file(face["photo_id"], lambda path: self.engine.look_at(path, box))
+        joined = []
+        with self.db.write() as con:
+            face = con.execute(waiting, (face_id,)).fetchone()
+            if not face:  # it was taken back, or somebody else was first
+                return False
+            con.execute("UPDATE faces SET unseen = 0 WHERE id = ?", (face_id,))
+            if not found:
+                return False
+            con.execute("UPDATE faces SET score = ?, look = ?, turn = ? WHERE id = ?",
+                        (found.score, found.look.astype(np.float32).tobytes(), found.turn, face_id))
+            answered = con.execute("SELECT 1 FROM face_rejects WHERE face_id = ?", (face_id,)).fetchone()
+            if not (face["person_id"] or face["hidden"] or answered):
+                there = con.execute("SELECT group_id, person_id FROM faces WHERE photo_id = ? AND id != ?",
+                                    (face["photo_id"], face_id)).fetchall()
+                group = self._choose(con, [found], there, drawn=True).get(0, face["group_id"])
+                con.execute("UPDATE faces SET group_id = ?, fixed = 0 WHERE id = ?", (group, face_id))
+                joined = con.execute("SELECT name FROM faces JOIN people ON people.id = person_id WHERE group_id = ? LIMIT 1",
+                                     (group,)).fetchall()
+        for row in joined:
+            self._tag(face_id, row["name"])
+        return True
+
+    def _recognize_waiting(self, stopping: threading.Event | None) -> None:
+        """Look at the faces that were drawn while PhotoCollab could not, or was stopped."""
+        with self.db.read() as con:
+            waiting = [row[0] for row in con.execute("SELECT id FROM faces WHERE unseen ORDER BY id")]
+        for face_id in waiting:
+            if stopping and stopping.is_set():
+                return
+            try:
+                self.recognize(face_id)
+            except Exception as error:
+                log.warning("Could not look at a drawn face: %s", error)
+                with self.db.write() as con:  # it can still be named by hand
+                    con.execute("UPDATE faces SET unseen = 0 WHERE id = ?", (face_id,))
 
     def _with_file(self, photo_id: int, work):
         if not self.engine:
@@ -405,13 +449,9 @@ class FaceFinder(Job):
                 raise Refused("The photo's file could not be read.") from error
         raise Refused("The photo's file was not found.")
 
-    def _add(self, con, photo_id: int, found: list[Face], drawn: bool = False) -> list[tuple[int, str]]:
-        """Store the faces of one photo, and say which of them belong to someone with a name."""
-        there = con.execute("SELECT x, y, w, h, group_id, person_id FROM faces WHERE photo_id = ?", (photo_id,)).fetchall()
-        if not drawn:
-            found = [face for face in found if not any(_same_place((face.x, face.y, face.w, face.h), tuple(old)[:4]) for old in there)]
-        if not found:
-            return []
+    @staticmethod
+    def _choose(con, found: list[Face], there: list, drawn: bool = False) -> dict[int, int]:
+        """The group that each new face of a photo belongs to, for those that look like one. `there` are its other faces."""
         rows = con.execute("SELECT group_id, look FROM faces WHERE NOT fixed").fetchall()
         groups, looks = _averages(rows, lambda row: row["group_id"])
         # Nobody is in one photo twice, and a face that someone drew is not one to hide.
@@ -425,6 +465,15 @@ class FaceFinder(Job):
             for i, j in sorted(np.argwhere(alike >= SAME).tolist(), key=lambda pair: -alike[pair[0], pair[1]]):
                 if i not in choice and groups[j] not in choice.values() and groups[j] not in taken:
                     choice[i] = groups[j]
+        return choice
+
+    def _add(self, con, photo_id: int, found: list[Face]) -> list[tuple[int, str]]:
+        """Store the faces of one photo, and say which of them belong to someone with a name."""
+        there = con.execute("SELECT x, y, w, h, group_id, person_id FROM faces WHERE photo_id = ?", (photo_id,)).fetchall()
+        found = [face for face in found if not any(_same_place((face.x, face.y, face.w, face.h), tuple(old)[:4]) for old in there)]
+        if not found:
+            return []
+        choice = self._choose(con, found, there)
         joined = []
         for i, face in enumerate(found):
             group = choice.get(i) or new_group(con)

@@ -1,6 +1,7 @@
 """Slow work on photos, such as finding faces, done one job after another so that they do not compete for the processor."""
 import logging
 import threading
+import time
 from collections import deque
 from contextlib import contextmanager
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -51,6 +52,7 @@ class Job:
 
     def __init__(self):
         self.status = {"running": False, "done": 0, "total": 0, "file": None, "error": None, "processor": None}
+        self.hurry = threading.Event()  # set when there is work that should not wait for the next round
 
     def open(self) -> None:
         """Load what the job needs, such as a model. Called before every `look`, so do it only once."""
@@ -99,6 +101,7 @@ def run(jobs: list[Job], stopping: threading.Event) -> None:
     while not stopping.is_set():
         wait = 10
         for job in jobs:
+            job.hurry.clear()
             try:
                 job.open()
                 job.look(stopping)
@@ -108,4 +111,6 @@ def run(jobs: list[Job], stopping: threading.Event) -> None:
                 job.status["error"], wait = job.problem, 300
             finally:
                 job.status.update(running=False, file=None)
-        stopping.wait(wait)
+        until = time.monotonic() + wait
+        while time.monotonic() < until and not stopping.wait(.5) and not any(job.hurry.is_set() for job in jobs):
+            pass

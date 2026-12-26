@@ -674,6 +674,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     def download(photo_id: int, user=Depends(owner)):
         with db.read() as con:
             row = find(con, user, photo_id)
+        if row["unwritten"] == 1:  # someone was named a moment ago
+            library.write_file(photo_id)
         return FileResponse(config.library / row["path"], filename=row["name"])
 
     # ---- faces -----------------------------------------------------------
@@ -851,15 +853,22 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.post("/api/photos/{photo_id}/faces")
     def add_face(photo_id: int, box: Box, user=Depends(owner)):
-        """Add a face that was not found, in a box that the owner drew."""
+        """Add a face that was not found, in a box that the owner drew. It is not recognized yet, so that this is quick."""
         with db.read() as con:
             photo = find(con, user, photo_id)
         w, h = min(box.w, 1 - box.x), min(box.h, 1 - box.y)
         if min(w * photo["width"], h * photo["height"]) < 10:
             raise Refused("That frame is too small.")
-        face_id, clear = finder.add_drawn(photo_id, (box.x, box.y, w, h))
+        return {"id": finder.add_drawn(photo_id, (box.x, box.y, w, h))}
+
+    @app.post("/api/faces/{face_id}/recognize")
+    def recognize_face(face_id: int, user=Depends(owner)):
+        """Look at a face that the owner drew, and say who it could be."""
         with db.read() as con:
-            return {"id": face_id, "clear": clear, "name": find_face(con, user, face_id)["name"]}
+            find_face(con, user, face_id)
+        clear = finder.recognize(face_id)
+        face = one_face(face_id, user)
+        return {"clear": clear, "name": face and face["name"], "guess": face and face["guess"]}
 
     @app.post("/api/photos/{photo_id}/faces/search")
     def find_more_faces(photo_id: int, user=Depends(owner)):

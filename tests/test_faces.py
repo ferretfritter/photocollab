@@ -94,6 +94,7 @@ def test_naming_a_face_names_it_everywhere_and_can_be_undone(site):
 
     done = name(site, face, "mary").json()
     assert len(done["changes"]) == 3 and done["left"] == 0
+    write_waiting(site)
     for shade in (1, 2, 3):
         assert detail(site.owner, site.ids[shade])["people"] == ["Mary"]
         assert tags(site.library / f"Undated/{shade}.jpg")["XMP-iptcExt:PersonInImage"] == "Mary"
@@ -118,6 +119,7 @@ def test_new_photos_of_a_named_person_are_tagged(site):
     site.finder.look()
     ids = {p["name"]: p["id"] for p in site.owner.get("/api/photos").json()["photos"]}
     assert detail(site.owner, ids["new.jpg"])["people"] == ["Mary"]
+    write_waiting(site)
     assert tags(site.library / "Undated/new.jpg")["XMP-iptcExt:PersonInImage"] == "Mary"
     unsure = detail(site.owner, ids["unsure.jpg"])
     assert not unsure["people"] and unsure["faces"][0]["guess"] == "Mary"  # it asks instead
@@ -154,6 +156,7 @@ def test_changing_a_face_in_one_photo_leaves_the_others(site):
     name(site, faces(site.owner, site.ids[1])[0], "Mary")
     changed = only(faces(site.owner, site.ids[2])[0], "June")  # with a name already
     assert people() == [["Mary"], ["June"], ["Mary"]]
+    write_waiting(site)
     assert tags(site.library / "Undated/2.jpg")["XMP-iptcExt:PersonInImage"] == "June"
     while site.finder._join_groups():
         pass
@@ -330,8 +333,9 @@ def test_looking_at_a_photo_again(site):
 
 def test_drawing_a_face(site):
     draw = lambda shade, **box: site.owner.post(f"/api/photos/{site.ids[shade]}/faces", json={"x": .1, "y": .1, "w": .3, "h": .3} | box)
+    recognize = lambda face: site.owner.post(f"/api/faces/{face['id']}/recognize").json()
     early = draw(3, x=.12, y=.2, w=.2).json()  # before the photo was looked at
-    assert not early["clear"] and early["name"] is None
+    assert recognize(early) == {"clear": False, "name": None, "guess": None}
     site.finder.look()
     assert [f["id"] for f in faces(site.owner, site.ids[3])] == [early["id"]]  # the same face is not added again
     name(site, faces(site.owner, site.ids[1])[0], "Mary")
@@ -342,11 +346,15 @@ def test_drawing_a_face(site):
 
     site.finder.engine.drawn = list(like(MARY, np.eye(8)[6], .9))
     drawn = draw(4).json()
-    assert drawn["clear"] and drawn["name"] == "Mary" and detail(site.owner, site.ids[4])["people"] == ["Mary"]
+    assert faces(site.owner, site.ids[4])[0]["name"] is None  # until it is looked at
+    assert site.carol.post(f"/api/faces/{drawn['id']}/recognize").status_code in (403, 404)
+    assert recognize(drawn) == {"clear": True, "name": "Mary", "guess": None} == recognize(drawn)
+    write_waiting(site)
+    assert detail(site.owner, site.ids[4])["people"] == ["Mary"]
     assert named(site.library / "Undated/4.jpg") == ["Mary"] and named(site.library / "Undated/3.jpg") == ["Ann"]
     site.finder.engine.drawn = list(like(MARY, np.eye(8)[7], .42))
     unsure = draw(6).json()
-    assert unsure["name"] is None and faces(site.owner, site.ids[6])[0]["guess"] == "Mary"
+    assert recognize(unsure) == {"clear": True, "name": None, "guess": "Mary"}
     site.finder._catch_up()
     assert [f["id"] for f in faces(site.owner, site.ids[6])] == [unsure["id"]]
 
@@ -358,9 +366,12 @@ def test_taking_back_a_drawn_face(site):
     before = site.owner.get("/api/faces").json()
     draw = lambda: site.owner.post(f"/api/photos/{site.ids[4]}/faces", json={"x": .1, "y": .2, "w": .2, "h": .3}).json()
     drawn = draw()
-    assert drawn["name"] == "Mary" and detail(site.owner, site.ids[4])["people"] == ["Mary"]
+    assert site.owner.post(f"/api/faces/{drawn['id']}/recognize").json()["name"] == "Mary"
+    write_waiting(site)
+    assert detail(site.owner, site.ids[4])["people"] == ["Mary"]
     assert site.carol.delete(f"/api/faces/{drawn['id']}").status_code == 403
     assert site.owner.delete(f"/api/faces/{drawn['id']}").status_code == 200
+    write_waiting(site)
     assert detail(site.owner, site.ids[4])["people"] == faces(site.owner, site.ids[4]) == []
     assert named(site.library / "Undated/4.jpg") == [] and site.owner.get("/api/faces").json() == before
     site.looks[4] = [like(MARY, np.eye(8)[7], .9)]  # there is a face after all
@@ -368,6 +379,62 @@ def test_taking_back_a_drawn_face(site):
     assert len(found) == 1 and found[0] > drawn["id"]
     site.owner.delete(f"/api/faces/{found[0]}")
     assert draw()["id"] > found[0]
+
+
+def test_a_typed_name_does_not_wait_for_recognition(site):
+    site.finder.look()
+    name(site, faces(site.owner, site.ids[1])[0], "Mary")
+    write_waiting(site)
+    engine, file = site.finder.engine, site.library / "Undated/4.jpg"
+    engine.drawn = list(like(MARY, np.eye(8)[6], .9))
+    site.finder.engine = None  # it has not even started
+    drawn = site.owner.post(f"/api/photos/{site.ids[4]}/faces", json={"x": .1, "y": .2, "w": .2, "h": .3}).json()["id"]
+    before = file.read_bytes()
+    assert site.owner.post(f"/api/faces/{drawn}/name", json={"name": "Ann", "only": True}).status_code == 200
+    assert [f["name"] for f in faces(site.owner, site.ids[4])] == ["Ann"] == detail(site.owner, site.ids[4])["people"]
+    assert file.read_bytes() == before
+    again = FaceFinder(site.finder.config, site.finder.db, site.finder.library)  # after a restart
+    again.engine = engine
+    again.look()
+    write_waiting(site)
+    assert named(file) == ["Ann"] == [f["name"] for f in faces(site.owner, site.ids[4])]
+    with site.app.state.db.read() as con:
+        row = con.execute("SELECT look, unseen, fixed FROM faces WHERE id = ?", (drawn,)).fetchone()
+    assert np.frombuffer(row["look"], np.float32) @ MARY > .8 and not row["unseen"] and row["fixed"]
+    # What it looks like now helps to find Ann.
+    engine.drawn = list(like(np.frombuffer(row["look"], np.float32), np.eye(8)[7], .99))
+    other = site.owner.post(f"/api/photos/{site.ids[6]}/faces", json={"x": .1, "y": .2, "w": .2, "h": .3}).json()["id"]
+    site.finder.engine = engine
+    site.owner.post(f"/api/faces/{other}/recognize")
+    assert faces(site.owner, site.ids[4])[0]["name"] == "Ann"
+
+    engine.look_at = lambda path, box: 1 / 0  # and when looking fails, the name stays and it is not tried for ever
+    broken = site.owner.post(f"/api/photos/{site.ids[4]}/faces", json={"x": .6, "y": .2, "w": .2, "h": .3}).json()["id"]
+    site.owner.post(f"/api/faces/{broken}/name", json={"name": "Bob", "only": True})
+    site.finder.look()
+    with site.app.state.db.read() as con:
+        assert not con.execute("SELECT 1 FROM faces WHERE unseen").fetchone()
+    assert detail(site.owner, site.ids[4])["people"] == ["Ann", "Bob"]
+
+
+def test_a_photo_changed_while_its_file_is_written(site, monkeypatch):
+    """Naming does not wait for a file that is being written, and that file is then written again."""
+    site.finder.look()
+    face, write, done = faces(site.owner, site.ids[1])[0], metadata.write, []
+
+    def meanwhile(path, **contents):
+        write(path, **contents)
+        if not done:
+            done.append(site.owner.post(f"/api/faces/{face['id']}/name", json={"name": "Ann", "only": True}).status_code)
+
+    site.owner.post(f"/api/faces/{face['id']}/name", json={"name": "Mary", "only": True})
+    monkeypatch.setattr(metadata, "write", meanwhile)
+    site.app.state.writer.look()
+    assert done == [200] and named(site.library / "Undated/1.jpg") == []
+    write_waiting(site)
+    assert named(site.library / "Undated/1.jpg") == ["Ann"] and not list(site.library.rglob(".*"))
+    name(site, faces(site.owner, site.ids[2])[1], "June")  # a download has the newest names
+    assert b"June" in site.owner.get(f"/api/photos/{site.ids[2]}/file").content
 
 
 def test_looking_again_goes_before_other_jobs(site):
@@ -682,6 +749,7 @@ def test_boxes_follow_the_names_of_faces(site):
     site.owner.post("/api/photos/change", json={"ids": [site.ids[2]], "add_person": "Mary"})
     assert regions(two) is None  # it is not known which of the faces is Mary
     change = only(first, "Mary")  # who was tagged already
+    write_waiting(site)
     size, [box] = regions(two)
     photo = detail(site.owner, site.ids[2])
     assert size == {"W": photo["width"], "H": photo["height"], "Unit": "pixel"}
@@ -692,8 +760,10 @@ def test_boxes_follow_the_names_of_faces(site):
     assert regions(two) is None
     only(first, "Mary")
     only(second, "Bob")
+    write_waiting(site)
     assert named(two) == ["Bob", "Mary"]
     swap = only(second, "Mary")
+    write_waiting(site)
     assert named(two) == ["Mary", "Mary"]
     undo(swap)
     assert named(two) == ["Bob", "Mary"]
@@ -702,6 +772,7 @@ def test_boxes_follow_the_names_of_faces(site):
     site.owner.patch(f"/api/people/{people['Bob']}", json={"name": "Robert"})
     assert named(two) == ["Mary", "Robert"]
     gone = site.owner.post(f"/api/faces/{second['id']}/remove").json()["changes"]
+    write_waiting(site)
     assert named(two) == ["Mary"]
     undo(gone)
     site.owner.post("/api/faces/show", json={"ids": [second["id"]]})

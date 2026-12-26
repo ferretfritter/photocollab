@@ -2,6 +2,12 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.8 (2026-12-26)
+
+### Changed
+- Saving a name on a face no longer waits. The frame and the name are saved first. Recognizing a face that you drew, and
+  writing the names into the photo's file, follow in the background, also after a restart. A name you typed stays as it is.
+
 ## 0.9.7 (2026-12-26)
 
 ### New

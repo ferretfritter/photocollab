@@ -67,7 +67,8 @@ CREATE TABLE IF NOT EXISTS faces (
   id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE, group_id INTEGER NOT NULL,
   person_id INTEGER REFERENCES people ON DELETE SET NULL, x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
   score REAL NOT NULL, look BLOB NOT NULL, turn INTEGER NOT NULL DEFAULT 0,
-  hidden INTEGER NOT NULL DEFAULT 0, fixed INTEGER NOT NULL DEFAULT 0);
+  hidden INTEGER NOT NULL DEFAULT 0, fixed INTEGER NOT NULL DEFAULT 0,
+  unseen INTEGER NOT NULL DEFAULT 0); -- `unseen` faces were drawn and still have to be looked at
 -- Whose face it is not. `everyone` says that this was answered for all faces of the group at once.
 CREATE TABLE IF NOT EXISTS face_rejects (
   face_id INTEGER NOT NULL REFERENCES faces ON DELETE CASCADE, name TEXT NOT NULL COLLATE NOCASE,
@@ -82,6 +83,7 @@ ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "e
                    **dict.fromkeys(("can_suggest", "can_comment"), "INTEGER NOT NULL DEFAULT 1")},
          "suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL",
                          "everywhere": "INTEGER NOT NULL DEFAULT 0"},
+         "faces": {"unseen": "INTEGER NOT NULL DEFAULT 0"},
          "people": {"born": "TEXT", "description": "TEXT NOT NULL DEFAULT ''", "links": "TEXT NOT NULL DEFAULT '[]'"},
          "photos": {"location": "TEXT", "location_label": "TEXT NOT NULL DEFAULT ''",
                     "location_checked": "INTEGER NOT NULL DEFAULT 0", "people_found": "TEXT", "regions_found": "TEXT",
