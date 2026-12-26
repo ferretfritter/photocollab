@@ -450,16 +450,18 @@ async function giveName(face, name, all) {
     const other = state.photos.find((p) => p.face && p.face.id !== face.id);
     await (other ? go('face', other.face.id) : go('people'));
   } else if (state.view === 'face' && all) { state.library = await api('GET', '/library'); const person = state.library.people.find((p) => p.name.toLowerCase() === name.toLowerCase()); if (person) await go('person', person.id); } else await refresh();
-  if (onUnnamed() && state.big) $('.right').classList.remove('open'); // on a phone, back to the photo
+  if (state.big) $('.right').classList.remove('open'); // on a phone, back to the photo
   toast(all ? `${name} is named in ${plural(changes.length, 'photo')}.` : `Saved as ${name}, in this photo only.`, changes.length ? changes : undefined);
 }
 
-// Says that a face is not who the app thinks, and then asks who it is.
-async function notThem(face, all) {
+// Says that a face is not who the app thinks, and then asks who it is, on the frame itself if the answer was given there.
+async function notThem(face, all, onFrame) {
   const name = face.guess, { ids, enough } = await api('POST', `/faces/${face.id}/reject`, { name, everyone: all });
   await refresh();
   toast(enough ? 'No more names will be suggested for this face.' : `You will not be asked again whether this is ${name}.`, () => api('POST', '/faces/unreject', { name, ids }));
-  if (!all && state.photo?.id === face.photo) edit({ face: face.id });
+  if (onFrame) { // another guess gets its own answer
+    if (!state.photo?.faces.find((f) => f.id === face.id)?.guess) typeNameOf(face.id);
+  } else if (!all && state.photo?.id === face.photo) edit({ face: face.id });
   if (all && state.view === 'face') $('#group-name')?.focus();
 }
 
@@ -520,11 +522,11 @@ function missingFaces(photo) {
 }
 
 // The green check and red x beside a name the app is not sure of.
-function yesOrNo(face, all) {
+function yesOrNo(face, all, onFrame) {
   const where = all && face.photos > 1 ? ` in all ${face.photos} photos` : '';
   const round = (kind, sign, text, action) => button(sign, (event) => { const both = [...event.target.parentNode.children]; both.forEach((b) => { b.disabled = true; }); return attempt(action).finally(() => both.forEach((b) => { b.disabled = false; })); }, `answer.${kind}`, { title: text, 'aria-label': text });
   return h('span.answers', {}, round('yes', '✓', isOwner() ? `Yes, this is ${face.guess}${where}` : `Suggest ${face.guess}`, () => giveName(face, face.guess, all)),
-    isOwner() && round('no', '✕', `No, this is not ${face.guess}${where}`, () => notThem(face, all)));
+    isOwner() && round('no', '✕', `No, this is not ${face.guess}${where}`, () => notThem(face, all, onFrame)));
 }
 
 // Asks for the name of a face: in its own photo, or of everyone in the group with `everyone`.
@@ -554,7 +556,7 @@ function faceForm(face, { everyone = false, cancel } = {}) {
 
 // A photo with a box on each face. Every face is labelled when `all` is set, else only those without a name.
 function withFaces(photo, image, all) {
-  const stay = onUnnamed() && state.big; // while going through the faces, the photo stays open beside the form
+  const stay = state.big; // the photo stays open beside the form
   const name = (f) => () => { state.big = stay; $('.right').classList.add('open'); edit({ face: f.id }); renderMain(); };
   const see = (f) => () => { state.big = stay; $('.right').classList.add('open'); edit({ who: f.name, seen: f.id }); renderMain(); };
   const target = state.view === 'face' && !state.q ? state.photos.find((p) => p.id === photo.id)?.face?.id : null; // the face being named
@@ -563,8 +565,8 @@ function withFaces(photo, image, all) {
     const frame = h('button.face' + mark, { type: 'button', style: place(f), title: what, 'aria-label': what, onclick });
     if (!all) return frame;
     const lit = (on) => () => frame.classList.toggle('lit', on); // shows which face a label is for
-    labels.push({ face: f, node: h('.tag' + (f.name || f.guess ? '' : '.unknown') + mark, { 'data-face': f.id, onmouseenter: lit(true), onmouseleave: lit(false) },
-      h('button.name', { type: 'button', title: maySuggest() && (isOwner() || !f.name) ? 'Type a name' : f.name, onclick: maySuggest() && (isOwner() || !f.name) ? () => typeName(f) : onclick }, f.name || (f.guess ? `${f.guess}?` : 'Who is this?')), !f.name && f.guess && yesOrNo(f, false)),
+    labels.push({ face: f, node: h('.tag' + (f.name || f.guess ? '' : '.unknown') + mark, { 'data-face': f.id, onclick: (event) => { if (event.target === event.currentTarget) event.target.querySelector('.name')?.click(); }, onmouseenter: lit(true), onmouseleave: lit(false) },
+      h('button.name', { type: 'button', title: maySuggest() && (isOwner() || !f.name) ? 'Type a name' : f.name, onclick: maySuggest() && (isOwner() || !f.name) ? () => typeName(f) : onclick }, f.name || (f.guess ? `${f.guess}?` : 'Who is this?')), !f.name && f.guess && yesOrNo(f, false, true)),
       drop: isOwner() && button('✕', (event) => { event.target.disabled = true; return attempt(() => removeFace(f)).finally(() => { event.target.disabled = false; }); }, 'drop', { title: 'Remove this face from the photo', 'aria-label': f.name ? `Remove the face of ${f.name} from the photo` : 'Remove this face from the photo', onmouseenter: lit(true), onmouseleave: lit(false) }) });
     return frame;
   });
