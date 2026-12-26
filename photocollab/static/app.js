@@ -478,8 +478,8 @@ const typeNameOf = (id) => document.querySelector(`.big .tag[data-face="${id}"] 
 // Below an enlarged photo, for faces that were not found: draw a frame, or look again.
 function missingFaces(photo) {
   if (!isOwner() || !state.library.finder || photo.deleted) return '';
-  const row = h('.row.missing');
-  const rest = () => row.replaceChildren(h('span.muted', {}, 'Is a face missing?'), button('Draw a frame', draw), button('Look again', () => lookAgain(photo), 'button', { disabled: state.again.some((one) => one.id === photo.id && !one.result) }));
+  const row = h('.row.missing'), looking = state.again.some((one) => one.id === photo.id && !one.result);
+  const rest = () => row.replaceChildren(h('span.muted', {}, 'Is a face missing?'), button('Draw a frame', draw, 'button', { disabled: looking }), button('Look again', () => lookAgain(photo), 'button', { disabled: looking }));
   const draw = () => {
     const framed = $('.big .framed'), sheet = h('.sheet'), box = h('span.drawn', { hidden: true });
     const stop = () => { sheet.remove(); framed.classList.remove('drawing'); document.removeEventListener('keydown', escape); if (row.isConnected) rest(); };
@@ -496,13 +496,8 @@ function missingFaces(photo) {
       const drawn = show(), { width, height } = sheet.getBoundingClientRect();
       from = null;
       if (drawn.w * width < 8 || drawn.h * height < 8) { box.hidden = true; return; } // only a click
-      sheet.style.pointerEvents = 'none';
-      attempt(async () => {
-        const face = await api('POST', `/photos/${photo.id}/faces`, drawn);
-        await refresh();
-        toast(face.name ? `This was recognized as ${face.name}.` : face.clear ? 'The face was added.' : 'The face was added. It is not clear enough to suggest names.', () => api('POST', `/faces/${face.id}/remove`));
-        if (!face.name && !state.photo.faces.find((f) => f.id === face.id)?.guess) typeNameOf(face.id);
-      }).finally(stop);
+      document.removeEventListener('keydown', escape);
+      nameDrawn(photo, drawn, { framed, sheet, row, stop });
     };
     framed.classList.add('drawing');
     framed.append(sheet);
@@ -511,6 +506,58 @@ function missingFaces(photo) {
   };
   rest();
   return row;
+}
+
+// Asks for the name of a face as soon as its frame is drawn, while the face is saved and recognized behind it.
+// What was found is offered beside the name box, so that it never gets in the way of typing.
+function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
+  const input = h('input.field', { list: 'people', maxLength: 100, required: true, autocomplete: 'off', placeholder: 'Type a name', 'aria-label': 'Who is this?' });
+  const save = h('button.button.primary', { type: 'submit' }, 'Save'), hint = h('span.hint', { role: 'status' }, 'Checking who this could be...');
+  const open = () => sheet.isConnected; // not after going to another photo, which leaves the face without a name
+  let face, saving, busy = false, cancelled = false;
+  const add = () => { saving = api('POST', `/photos/${photo.id}/faces`, drawn); saving.then(found, failed); return saving; };
+  const failed = (error) => { saving = null; if (cancelled) return; if (open()) hint.replaceChildren(error.message); else toast(error.message); };
+  const found = async (added) => {
+    face = { ...added, photo: photo.id };
+    if (cancelled) return attempt(() => api('DELETE', `/faces/${face.id}`));
+    const guess = face.name || (face.clear && (await api('GET', `/faces/${face.id}`).catch(() => null))?.guess);
+    if (busy || !open()) return;
+    hint.replaceChildren(guess ? button(`✓ ${guess}`, () => give(guess), 'button', { 'aria-label': `Yes, this is ${guess}` }) : face.clear ? 'Nobody known looks like this.' : 'Not clear enough to recognize.');
+    put();
+  };
+  const give = async (name) => {
+    if (busy || !name) return;
+    busy = save.disabled = true;
+    save.textContent = 'Saving...';
+    try {
+      await (saving ?? add()); // the name waits until there is a face to give it to
+      const known = face?.name?.toLowerCase() === name.toLowerCase();
+      if (!known) await giveName({ ...face, photo: photo.id }, name, false);
+      else { await refresh(); toast(`Saved as ${face.name}, in this photo only.`); }
+      close();
+    } catch (error) {
+      busy = save.disabled = false;
+      save.textContent = 'Save';
+      if (open()) hint.replaceChildren(error.message); else toast(`${name} was not saved. ${error.message}`);
+    }
+  };
+  const close = () => { node.remove(); framed.style.marginBottom = ''; stop(); };
+  const cancel = () => { if (busy) return; cancelled = true; close(); if (face) attempt(() => api('DELETE', `/faces/${face.id}`)); };
+  const leave = async () => { if (busy) return; busy = true; try { await (saving ?? add()); await refresh(); close(); } catch { busy = false; } }; // the hint says what went wrong
+  const node = h('.tag.typing.new', { onkeydown: (event) => { if (event.key === 'Escape') cancel(); } },
+    h('form', { onsubmit: (event) => { event.preventDefault(); give(input.value.trim()); } }, input, save), hint);
+  const put = () => { // below the frame, or above it where there is no room
+    const { clientWidth: width, clientHeight: height } = framed, below = (drawn.y + drawn.h) * height + 5, above = drawn.y * height - node.offsetHeight - 5;
+    node.style.left = `${Math.max(0, Math.min(width - node.offsetWidth, (drawn.x + drawn.w / 2) * width - node.offsetWidth / 2))}px`;
+    node.style.top = `${below + node.offsetHeight > height && above >= 0 ? above : below}px`;
+  };
+  sheet.onpointerdown = sheet.onpointermove = sheet.onpointerup = null;
+  sheet.classList.add('drawn-on');
+  framed.append(node);
+  put();
+  input.focus();
+  add();
+  row.replaceChildren(h('span', {}, 'Who is this?'), button('Leave without a name', leave), button('Cancel', cancel));
 }
 
 // Looks for more faces in one photo. The photo itself and the tasks at the bottom left show that, and what came of it.

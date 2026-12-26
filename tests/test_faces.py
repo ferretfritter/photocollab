@@ -351,9 +351,28 @@ def test_drawing_a_face(site):
     assert [f["id"] for f in faces(site.owner, site.ids[6])] == [unsure["id"]]
 
 
+def test_taking_back_a_drawn_face(site):
+    site.finder.look()
+    name(site, faces(site.owner, site.ids[1])[0], "Mary")
+    site.finder.engine.drawn = list(like(MARY, np.eye(8)[6], .9))
+    before = site.owner.get("/api/faces").json()
+    draw = lambda: site.owner.post(f"/api/photos/{site.ids[4]}/faces", json={"x": .1, "y": .2, "w": .2, "h": .3}).json()
+    drawn = draw()
+    assert drawn["name"] == "Mary" and detail(site.owner, site.ids[4])["people"] == ["Mary"]
+    assert site.carol.delete(f"/api/faces/{drawn['id']}").status_code == 403
+    assert site.owner.delete(f"/api/faces/{drawn['id']}").status_code == 200
+    assert detail(site.owner, site.ids[4])["people"] == faces(site.owner, site.ids[4]) == []
+    assert named(site.library / "Undated/4.jpg") == [] and site.owner.get("/api/faces").json() == before
+    site.looks[4] = [like(MARY, np.eye(8)[7], .9)]  # there is a face after all
+    found = site.owner.post(f"/api/photos/{site.ids[4]}/faces/search").json()["ids"]
+    assert len(found) == 1 and found[0] > drawn["id"]
+    site.owner.delete(f"/api/faces/{found[0]}")
+    assert draw()["id"] > found[0]
+
+
 def test_looking_again_goes_before_other_jobs(site):
     """The jobs stop between two photos while someone waits for one photo, and go on after it."""
-    engine, done, during, asked, answer = site.finder.engine, [], [], threading.Event(), threading.Event()
+    engine, done, during, asked = site.finder.engine, [], [], threading.Event()
     find, more = engine.find, engine.find_more
 
     def slow(path):

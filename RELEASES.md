@@ -9,12 +9,15 @@ The newest release is first. The version that is running is shown at the bottom 
   The panel at the bottom left shows it too.
 
 ### Changed
+- After you draw a frame, you can type the name at once. The app recognizes the face meanwhile and offers a name if it
+  knows one. **Cancel** takes the frame away again.
 - **Look again** and **Draw a frame** go first. Finding faces in other photos and learning what photos show wait until
   they are done.
 - An enlarged photo stays open when you click a frame, so the names on the frames stay there to click and type in.
 - After the ✕ on a frame, you type the right name on the frame too, instead of in the pane on the right.
 
 ### Fixed
+- In light mode, a name typed on a frame was white on white, so it could not be read.
 - A click on the edge of a name on a frame did nothing. Now the whole label lets you type.
 - When you had already said which face in a photo is someone, another face in that photo could still be given the same
   name by itself, or when that person was named on the **People** page. Now it is left for you to name.

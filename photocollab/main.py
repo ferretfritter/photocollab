@@ -843,6 +843,12 @@ def create_app(config: Config | None = None) -> FastAPI:
             change = library.remove_face(con, find_face(con, user, face_id))
         return {"changes": [change] if change else []}
 
+    @app.delete("/api/faces/{face_id}")
+    def forget_face(face_id: int, user=Depends(owner)):
+        """Take back a face that the owner drew, before giving it a name."""
+        with library.change() as con:
+            library.forget_face(con, find_face(con, user, face_id))
+
     @app.post("/api/photos/{photo_id}/faces")
     def add_face(photo_id: int, box: Box, user=Depends(owner)):
         """Add a face that was not found, in a box that the owner drew."""
