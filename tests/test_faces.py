@@ -12,7 +12,7 @@ from PIL import Image, ImageOps
 
 from photocollab import metadata, models
 from photocollab.config import Config
-from photocollab.faces import SURE, Engine, Face
+from photocollab.faces import SURE, Engine, Face, FaceFinder
 from photocollab.main import create_app
 from tests.test_app import HEADERS, decide, detail, make_photo, suggest, tags
 
@@ -346,6 +346,71 @@ def test_drawing_a_face(site):
     assert unsure["name"] is None and faces(site.owner, site.ids[6])[0]["guess"] == "Mary"
     site.finder._catch_up()
     assert [f["id"] for f in faces(site.owner, site.ids[6])] == [unsure["id"]]
+
+
+def test_only_the_user_changes_a_confirmed_face(site, monkeypatch):
+    """Whatever the app does by itself, or for other faces, a face keeps the name that somebody gave it."""
+    marys = {shade: [like(MARY, np.eye(8)[i], .9)] for i, shade in enumerate((1, 3, 4, 5, 6), 3)}
+    site.looks.clear()
+    site.looks.update(marys)
+    site.looks[2] = [like(MARY, np.eye(8)[2], .9), JUN]
+    site.finder.look()
+    face = lambda shade, at=0: faces(site.owner, site.ids[shade])[at]
+    only = lambda shade, who, at=0: site.owner.post(f"/api/faces/{face(shade, at)['id']}/name", json={"name": who, "only": True})
+    only(3, "Ann")                                           # typed, though everything about the face says Mary
+    only(2, "Mary", 1)                                       # and here Mary is the other face
+    site.owner.post(f"/api/faces/{face(4)['id']}/remove")    # not wanted at all
+    name(site, face(1), "Mary")                              # a whole group, which leaves out all of these
+    only(5, "Bob")                                           # a name that the group gave, corrected in one photo
+
+    def state():
+        with site.app.state.db.read() as con:
+            return {row["id"]: tuple(row) for row in con.execute(
+                "SELECT faces.id, photo_id, name, x, y, w, h, hidden FROM faces LEFT JOIN people ON people.id = person_id")}
+
+    confirmed = state()
+    people = lambda: {shade: detail(site.owner, site.ids[shade])["people"] for shade in range(1, 7)}
+    tagged = people()
+    assert tagged == {1: ["Mary"], 2: ["Mary"], 3: ["Ann"], 4: [], 5: ["Bob"], 6: ["Mary"]}
+
+    def unchanged():
+        site.finder._catch_up()
+        now = state()
+        assert {i: now[i] for i in confirmed} == confirmed and people() == tagged
+
+    unchanged()
+    for shade in range(1, 7):  # look again, which finds the same faces, here a little to the side
+        site.finder.engine.more = [Face(f.x + .02, f.y, f.w, f.h, f.score, f.look) for f in
+                                   site.finder.engine.find(site.source / f"{shade}.jpg")]
+        assert site.owner.post(f"/api/photos/{site.ids[shade]}/faces/search").json()["ids"] == []
+    unchanged()
+    with site.app.state.db.write() as con:  # the normal search does every photo again
+        con.execute("DELETE FROM face_scans")
+    site.finder.look()
+    unchanged()
+    for same in (.05, .99):  # other limits, as in a later version
+        monkeypatch.setattr("photocollab.faces.SAME", same)
+        unchanged()
+    monkeypatch.undo()
+    with site.app.state.db.write() as con:  # another model, or a graphics card, that sees everyone as Mary
+        con.execute("UPDATE faces SET look = ?", (np.asarray(MARY, np.float32).tobytes(),))
+    unchanged()
+    again = FaceFinder(site.finder.config, site.finder.db, site.finder.library)  # a restart
+    again.engine = site.finder.engine
+    again.look()
+    unchanged()
+    name(site, face(6), "Mary")  # naming the group again
+    unchanged()
+
+
+def test_nobody_is_named_twice_in_a_photo(site):
+    site.finder.look()
+    mary, other = faces(site.owner, site.ids[2])
+    site.owner.post(f"/api/faces/{other['id']}/name", json={"name": "Mary", "only": True})
+    done = name(site, faces(site.owner, site.ids[1])[0], "Mary").json()["changes"]
+    assert len(done) == 2 and [f["name"] for f in faces(site.owner, site.ids[2])] == [None, "Mary"]
+    site.finder._catch_up()  # the group is hers now, and this face is still in it
+    assert [f["name"] for f in faces(site.owner, site.ids[2])] == [None, "Mary"]
 
 
 def test_joining_two_people_keeps_their_faces(site):

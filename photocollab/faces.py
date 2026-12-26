@@ -482,7 +482,10 @@ class FaceFinder(Job):
                 still = con.execute("SELECT 1 FROM faces JOIN people ON people.id = person_id WHERE group_id = ? AND name = ?",
                                     (face["group_id"], name)).fetchone()
                 wrong = con.execute("SELECT 1 FROM face_rejects WHERE face_id = ? AND name = ?", (face_id, name)).fetchone()
-                if still and not wrong and not face["person_id"] and not face["hidden"]:
+                there = con.execute("SELECT 1 FROM faces JOIN people ON people.id = person_id WHERE photo_id = ? AND name = ?",
+                                    (face["photo_id"], name)).fetchone()  # nobody is in one photo twice
+                # Only a face without a name gets one here. A name that is there may be one that somebody confirmed.
+                if still and not wrong and not there and not face["person_id"] and not face["hidden"]:
                     self.library.name_face(con, face, name)
         except Refused as error:
             log.warning("Could not tag %s: %s", name, error)

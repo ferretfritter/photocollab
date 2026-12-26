@@ -2,6 +2,12 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.7 (2026-12-26)
+
+### Fixed
+- When you had already said which face in a photo is someone, another face in that photo could still be given the same
+  name by itself, or when that person was named on the **People** page. Now it is left for you to name.
+
 ## 0.9.6 (2026-12-26)
 
 ### Changed

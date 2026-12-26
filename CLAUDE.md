@@ -11,4 +11,6 @@
 - Leave the version in `pyproject.toml` alone. Changing that file makes everyone download the models again.
 - Work that runs in the background must be safe to stop at any moment. `tests/test_restarts.py` stops each job at many
   moments; `STOPS=100000 uv run pytest -n 4 tests/test_restarts.py` tries every one.
+- A face that somebody named, confirmed or removed only changes when the user asks for it. Work that runs by itself may
+  only name faces without a name. `test_only_the_user_changes_a_confirmed_face` checks this.
 - The originals are never changed. Everything is done to the copies.
