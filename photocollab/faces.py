@@ -166,6 +166,17 @@ def _averages(rows, key) -> tuple[list, np.ndarray]:
     return list(keys), total / np.maximum(np.linalg.norm(total, axis=1, keepdims=True), 1e-6)
 
 
+def not_these(con) -> dict[int, set[str]]:
+    """Names, in lower case, that unnamed groups were said not to have: for the whole group, or for each of its faces."""
+    result = {}
+    for row in con.execute(
+            "SELECT group_id, lower(r.name) AS name FROM face_rejects r JOIN faces f ON f.id = face_id WHERE person_id IS NULL"
+            " GROUP BY group_id, lower(r.name) HAVING max(everyone) OR count(*) = (SELECT count(*) FROM faces o"
+            " WHERE o.group_id = f.group_id AND o.person_id IS NULL AND NOT o.hidden)"):
+        result.setdefault(row["group_id"], set()).add(row["name"])
+    return result
+
+
 def guesses(con, groups: list[int]) -> dict[int, list[str]]:
     """Names of people that unnamed groups look like, likeliest first."""
     if not groups:
@@ -174,15 +185,17 @@ def guesses(con, groups: list[int]) -> dict[int, list[str]]:
         "SELECT name, group_id, look FROM faces JOIN people ON people.id = person_id").fetchall(),
         lambda row: (row["name"], row["group_id"]))
     marks = ",".join("?" * len(groups))
-    unnamed, looks = _averages(con.execute(  # a face someone took a name off is not guessed again
-        f"SELECT group_id, look FROM faces WHERE person_id IS NULL AND NOT fixed AND group_id IN ({marks})", groups).fetchall(),
+    unnamed, looks = _averages(con.execute(  # older versions did not keep which name was taken off a fixed face
+        "SELECT group_id, look FROM faces WHERE person_id IS NULL"
+        f" AND (NOT fixed OR id IN (SELECT face_id FROM face_rejects)) AND group_id IN ({marks})", groups).fetchall(),
         lambda row: row["group_id"])
     if not named or not unnamed:
         return {}
-    result = {}
+    result, wrong = {}, not_these(con)
     for group, alike in zip(unnamed, looks @ known.T):
         order = [i for i in np.argsort(-alike) if alike[i] >= MAYBE]
-        result[group] = list(dict.fromkeys(named[i][0] for i in order))
+        result[group] = [name for name in dict.fromkeys(named[i][0] for i in order)
+                         if name.lower() not in wrong.get(group, ())]
     return result
 
 
@@ -307,15 +320,18 @@ class FaceFinder(Job):
             for start in range(0, len(groups), 1000):
                 alike = looks[start:start + 1000] @ looks.T
                 pairs += [(float(alike[i, j]), start + i, j) for i, j in np.argwhere(alike >= SAME).tolist() if start + i < j]
-            used = set()
+            used, wrong = set(), not_these(con)
+            names = {row["id"]: row["name"] for row in con.execute("SELECT id, name FROM people")}
             for _, i, j in sorted(pairs, reverse=True):
                 a, b = groups[i], groups[j]
                 if a in used or b in used or photos[a] & photos[b] or shown[a] != shown[b] or a in people and b in people:
                     continue
+                if names.get(people.get(a), "").lower() in wrong.get(b, ()) or names.get(people.get(b), "").lower() in wrong.get(a, ()):
+                    continue
                 used |= {a, b}  # its average look has changed, so it waits for the next round
                 a, b = (b, a) if b in people else (a, b)
                 if a in people:
-                    name = con.execute("SELECT name FROM people WHERE id = ?", (people[a],)).fetchone()["name"]
+                    name = names[people[a]]
                     joined += [(row["id"], name) for row in rows if row["group_id"] == b and not row["hidden"]]
                 con.execute("UPDATE faces SET group_id = ? WHERE group_id = ?", (a, b))
         for face_id, name in joined:
@@ -329,7 +345,8 @@ class FaceFinder(Job):
                 face = con.execute("SELECT * FROM faces WHERE id = ?", (face_id,)).fetchone()
                 still = con.execute("SELECT 1 FROM faces JOIN people ON people.id = person_id WHERE group_id = ? AND name = ?",
                                     (face["group_id"], name)).fetchone()
-                if still and not face["person_id"] and not face["hidden"]:
+                wrong = con.execute("SELECT 1 FROM face_rejects WHERE face_id = ? AND name = ?", (face_id, name)).fetchone()
+                if still and not wrong and not face["person_id"] and not face["hidden"]:
                     self.library.name_face(con, face, name)
         except Refused as error:
             log.warning("Could not tag %s: %s", name, error)

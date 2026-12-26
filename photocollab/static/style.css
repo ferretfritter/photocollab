@@ -3,7 +3,7 @@
   --paper: #fff; --well: #efefec; --soft: #f2f2ef; --blank: #d9d9d4; --bubble: #1b1c1e;
   --ink: #1b1c1e; --caption: #3d3e39; --muted: #55564f; --line: #d5d5cf; --rim: #bdbdb7; --edge: #a9a9a3;
   --blue: #2349c8; --press: #16308a; --link: #2349c8; --deep: #16308a; --tint: #e3e9fc;
-  --rust: #a8470b; --peach: #fff0e3; --warn: #8f3b07; --red: #a3261b;
+  --rust: #a8470b; --peach: #fff0e3; --warn: #8f3b07; --red: #a3261b; --green: #1d7a3a;
   --sea: #c9dcea; --land: #f6f5f0; --region: #dce7c3; --border: #b5b4ab; --shore: #7d8c55; --pin: #c8321f;
 }
 :root[data-theme=dark] {
@@ -11,7 +11,7 @@
   --paper: #1e1f22; --well: #131416; --soft: #2b2d31; --blank: #303238; --bubble: #3b3d43;
   --ink: #ececea; --caption: #c9c9c4; --muted: #a9aaa4; --line: #36383d; --rim: #505258; --edge: #6b6d74;
   --blue: #3a5fdc; --press: #2c4dbf; --link: #9db4ff; --deep: #c6d2ff; --tint: #27325a;
-  --rust: #b0500f; --peach: #35261a; --warn: #f0ad78; --red: #ff9d90;
+  --rust: #b0500f; --peach: #35261a; --warn: #f0ad78; --red: #ff9d90; --green: #7fd69a;
   --sea: #17232e; --land: #34363b; --region: #4a5a3a; --border: #5d6067; --shore: #93a872; --pin: #f0563f;
 }
 * { box-sizing: border-box; min-width: 0; }
@@ -145,6 +145,16 @@ form .avatar { width: 64px; height: 64px; }
 .spot { position: absolute; border-radius: 8px; box-shadow: 0 0 0 1px rgb(0 0 0 / .5), 0 0 0 2000px rgb(0 0 0 / .4); }
 .tile .closeup { position: absolute; right: 8px; bottom: 8px; width: 72px; height: 72px; border: 3px solid #ffd23f; border-radius: 50%; }
 .tile .closeup.left-side { right: auto; left: 8px; }
+.answers { display: inline-flex; gap: 6px; }
+.answers .answer, .person .answers .answer, .faces .answers .answer { display: grid; place-items: center; width: 32px; height: 32px; min-height: 0; padding: 0; border: 2px solid; border-radius: 50%; background: var(--paper); font-weight: 700; line-height: 1; }
+.answers .yes { color: var(--green) !important; }
+.answers .no { color: var(--red) !important; }
+.answers .answer:hover { background: var(--tint); }
+.answers .answer:disabled { opacity: .45; }
+.person .answers { margin-right: 5px; }
+.asked { position: relative; }
+.faces .asked > button { width: 100%; height: 100%; padding-bottom: 54px; }
+.asked .answers { position: absolute; bottom: 12px; left: 0; right: 0; justify-content: center; gap: 12px; }
 .faces { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 14px; }
 .faces button { display: flex; flex-direction: column; align-items: center; padding: 14px 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); overflow-wrap: anywhere; }
 .faces button:hover { background: var(--tint); }

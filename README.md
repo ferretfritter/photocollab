@@ -80,7 +80,8 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed, but 
 
 - **Faces to name** lists people without a name, those in the most photos first. Naming a face names
   that person in every photo where they are recognized, and in new photos later. Undo takes it all back.
-- If it is less sure, it asks, for example **Mary?**, and nothing is written until you agree.
+- If it is less sure, it asks, for example **Mary?**, and nothing is written until you agree. The green
+  check says yes. The red x says no, and that name is not suggested for that face again.
 - Naming or changing a face inside a photo changes only that photo, and the app never uses that face to
   tag others. **Name in all photos instead** names it everywhere. Removing a person with **✕** is also for
   that photo only, and that face is not given the name again.

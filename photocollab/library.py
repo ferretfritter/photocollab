@@ -473,10 +473,12 @@ class Library:
             con.execute("INSERT OR IGNORE INTO photo_people SELECT ?, id FROM people WHERE name = ?", (photo_id, name))
         # Taking a person off a photo also takes the name off their face. That face then stays apart, so that
         # it is not recognized as them again.
-        for face in con.execute("SELECT id FROM faces WHERE photo_id = ? AND person_id NOT IN"
+        for face in con.execute("SELECT faces.id, name FROM faces JOIN people ON people.id = person_id"
+                                " WHERE photo_id = ? AND person_id NOT IN"
                                 " (SELECT person_id FROM photo_people WHERE photo_id = ?)", (photo_id, photo_id)).fetchall():
             con.execute("UPDATE faces SET person_id = NULL, fixed = 1, group_id = (SELECT max(group_id) + 1 FROM faces)"
                         " WHERE id = ?", (face["id"],))
+            con.execute("INSERT OR IGNORE INTO face_rejects (face_id, name) VALUES (?, ?)", (face["id"], face["name"]))
         # Someone with a birth date or details is kept, so that those are still there if they are tagged again.
         con.execute("DELETE FROM people WHERE born IS NULL AND description = '' AND links = '[]' AND id NOT IN (SELECT person_id FROM photo_people)")
 
@@ -524,6 +526,8 @@ class Library:
         before = self.people_of(con, face["photo_id"])
         self.set_face(con, face["id"], name)
         self.keep_apart(con, face["id"])
+        if face["name"]:
+            con.execute("INSERT OR IGNORE INTO face_rejects (face_id, name) VALUES (?, ?)", (face["id"], face["name"]))
         there = {row["name"].lower() for row in con.execute(
             "SELECT name FROM faces JOIN people ON people.id = person_id WHERE photo_id = ?", (face["photo_id"],))}
         gone = (face["name"] or "").lower()  # unless they have another face in this photo
@@ -545,6 +549,7 @@ class Library:
         con.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", (name,))
         con.execute("UPDATE faces SET person_id = (SELECT id FROM people WHERE name = ?), hidden = 0 WHERE id = ?",
                     (name, face_id))
+        con.execute("DELETE FROM face_rejects WHERE face_id = ? AND name = ?", (face_id, name))
 
     def _photo(self, con, photo_id: int):
         """A photo about to be changed. What its file says by itself must be known, or it would be lost."""
@@ -570,7 +575,10 @@ class Library:
                       "SELECT id, status, value FROM suggestions WHERE photo_id = ?", (photo_id,))},
                   "faces": [list(row) for row in con.execute(
                       "SELECT faces.id, group_id, fixed, name FROM faces LEFT JOIN people ON people.id = person_id"
-                      " WHERE photo_id = ?", (photo_id,))]}
+                      " WHERE photo_id = ?", (photo_id,))],
+                  "rejects": [list(row) for row in con.execute(
+                      "SELECT face_id, name, everyone FROM face_rejects WHERE face_id IN"
+                      " (SELECT id FROM faces WHERE photo_id = ?)", (photo_id,))]}
         return con.execute("INSERT INTO changes (photo_id, before, created_at) VALUES (?, ?, ?)",
                            (photo_id, json.dumps(before), time.time())).lastrowid
 
@@ -658,6 +666,8 @@ class Library:
         for face_id, group_id, fixed, name in before.get("faces", []):
             con.execute("UPDATE faces SET group_id = ?, fixed = ?, person_id = (SELECT id FROM people WHERE name = ?)"
                         " WHERE id = ?", (group_id, fixed, name, face_id))
+        con.execute("DELETE FROM face_rejects WHERE face_id IN (SELECT id FROM faces WHERE photo_id = ?)", (change["photo_id"],))
+        con.executemany("INSERT INTO face_rejects VALUES (?, ?, ?)", before.get("rejects", []))
         con.execute("DELETE FROM changes WHERE id = ?", (change_id,))
         return change["photo_id"]
 
