@@ -80,7 +80,8 @@ record the day of the scan there, so dates from 2000 on are ignored unless
 
 ### Places
 
-A place is a pin on the map, a name such as "Grandma's house", or both. The pin comes from a
+A place is a pin on the map, a name such as "Grandma's house", or both. Places used before are
+offered first, with their name and pin, from the photos that person may see. A new pin comes from a
 town in a list inside the app, or from coordinates pasted from any map. Nothing is sent to an
 online service. **Open map** opens OpenStreetMap at the pin, so that site then sees the coordinates.
 

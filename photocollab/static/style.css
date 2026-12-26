@@ -111,9 +111,10 @@ main { background: var(--well); padding: 18px 20px 90px; }
 .person button { min-height: 38px; padding: 0 12px; border: 0; background: none; }
 .person button + button { padding: 0 12px 0 2px; color: var(--muted); }
 .results:empty { display: none; }
-.results { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.results { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; max-height: 330px; overflow-y: auto; }
+.results p { padding: 7px 12px 3px; background: var(--well); font-weight: 600; }
 .results button { padding: 9px 12px; border: 0; background: var(--paper); text-align: left; overflow-wrap: anywhere; }
-.results button + button { border-top: 1px solid var(--line); }
+.results > * + * { border-top: 1px solid var(--line); }
 .results button:hover, .results button:focus-visible { background: var(--tint); }
 .results button:focus-visible { outline-offset: -3px; }
 .results span { display: block; }

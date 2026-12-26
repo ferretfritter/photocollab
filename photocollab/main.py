@@ -404,21 +404,23 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.get("/api/places")
     def find_places(q: str = "", user=Depends(signed_in)):
-        """Places already used in photos this person may see, then towns."""
+        """Places already used in photos this person may see, the latest first, then towns. Without a query, only the first."""
         where, args = visible(user)
         words = places.plain(q[:100]).replace(",", " ").split()
-        if not words:
-            return []
         with db.read() as con:
             rows = con.execute(f"SELECT p.location, count(*) AS count FROM photos p WHERE {where} AND p.location IS NOT NULL"
-                               " GROUP BY p.location ORDER BY count DESC", args).fetchall()
-        used = []
-        for place in (describe(json.loads(row["location"])) for row in rows):
+                               " GROUP BY p.location ORDER BY max(p.modified_at) DESC", args).fetchall()
+        used = {}  # pins with the same words, such as "Near Dayton, Ohio", are offered once
+        for row in rows:
+            place = describe(json.loads(row["location"]))
             text = " " + places.plain(f"{place['name']} {place['pin']}")
-            if place["name"] and all(f" {word}" in text for word in words):
-                used.append(place)
-        towns = [describe({"name": "", "lat": town["lat"], "lon": town["lon"]}) for town in places.search(q)]
-        return used[:4] + towns
+            if all(f" {word}" in text for word in words):
+                same = used.setdefault((place["name"], place["pin"]), {**place, "used": 0})
+                same["used"] += row["count"]
+        found = list(used.values())[:8]
+        pins = {(place["lat"], place["lon"]) for place in found if not place["name"]}
+        return found + [describe({"name": "", "lat": town["lat"], "lon": town["lon"]}) for town in places.search(q)
+                        if (town["lat"], town["lon"]) not in pins]
 
     @app.get("/api/places/map")
     def place_map(response: Response, lat: float, lon: float, _=Depends(signed_in)):

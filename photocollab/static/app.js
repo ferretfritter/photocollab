@@ -570,25 +570,29 @@ function coordinates(text) {
   return Math.abs(pin.lat) <= 90 && Math.abs(pin.lon) <= 180 ? pin : null;
 }
 
-// A place editor: a pin, from a town or coordinates, and a name. `value()` returns the place.
+// A place editor: a pin, from a town or coordinates, and a name, or both from a place used before. `value()` returns the place.
 function placeEditor(start) {
   let pin = start && start.lat !== null ? { lat: start.lat, lon: start.lon } : null, timer, turn = 0;
   const results = h('.results'), note = h('p.small.muted.wrap', { 'aria-live': 'polite' });
-  const where = h('input.field', { id: 'place-where', value: start?.pin || '', maxLength: 100, autocomplete: 'off', placeholder: 'Dayton, Ohio' });
+  const where = h('input.field', { id: 'place-where', value: start?.pin || '', maxLength: 100, autocomplete: 'off', placeholder: "Grandma's house or Dayton, Ohio" });
   const name = h('input.field', { id: 'place-name', value: start?.name || '', maxLength: 200, autocomplete: 'off', placeholder: "Grandma's house" });
   const pick = (place) => {
     pin = place.lat === null ? null : { lat: place.lat, lon: place.lon };
     where.value = place.pin;
-    if (place.name) name.value = place.name;
+    if (place.used || place.name) name.value = place.name;
     results.replaceChildren();
     note.textContent = '';
-    where.focus();
+    // A place used before is complete, so saving is next.
+    (place.used ? node.closest('section, .card, dialog').querySelector('.primary') : where).focus();
   };
-  const look = async (mine) => {
-    const found = await api('GET', '/places?' + new URLSearchParams({ q: where.value })).catch((e) => { note.textContent = e.message; });
+  const look = async (mine, q) => {
+    const found = await api('GET', '/places?' + new URLSearchParams({ q })).catch((e) => { note.textContent = e.message; });
     if (mine !== turn || !found) return;
-    results.replaceChildren(...found.map((p) => h('button', { type: 'button', onclick: () => pick(p) }, p.label, p.name && h('span.small.muted', {}, p.pin ? `${p.pin}, used before` : 'Used before'))));
-    note.textContent = found.length ? '' : 'No town found. Try the nearest larger one, or only fill in the name below.';
+    const used = found.filter((p) => p.used && (q || p.name !== start?.name || p.pin !== start?.pin)), towns = found.filter((p) => !p.used);
+    const group = (heading, list) => (list.length ? [h('p.small.muted', {}, heading), ...list.map((p) => h('button', { type: 'button', onclick: () => pick(p) }, p.label,
+      p.used && h('span.small.muted', {}, [p.name && p.pin, plural(p.used, 'photo')].filter(Boolean).join(', '))))] : []);
+    results.replaceChildren(...group('Used before', used), ...group('Towns', towns));
+    note.textContent = found.length || !q ? '' : 'No place found. Try the nearest larger town, or only fill in the name below.';
   };
   where.addEventListener('input', () => {
     const mine = ++turn;
@@ -596,14 +600,17 @@ function placeEditor(start) {
     pin = coordinates(where.value);
     results.replaceChildren();
     note.textContent = pin ? 'Using these coordinates.' : '';
-    if (!pin && where.value.trim().length > 1) timer = setTimeout(() => look(mine), 200);
+    const q = where.value.trim();
+    if (!pin && q.length !== 1) timer = setTimeout(() => look(mine, q), 200);
   });
   const value = () => {
-    if (where.value.trim() && !pin) throw new Error('Choose a town from the list, or clear that field.');
+    if (where.value.trim() && !pin) throw new Error('Choose a place from the list, or clear that field.');
     if (!pin && !name.value.trim()) throw new Error('Choose a town or enter a name.');
     return { name: name.value, lat: pin?.lat ?? null, lon: pin?.lon ?? null };
   };
-  return { node: h('.stack', {}, labelled('Town, or coordinates copied from a map', where), results, note, labelled('Name of the place, if it has one', name)), value };
+  look(turn, '');
+  const node = h('.stack', {}, labelled('Find a place used before or a town, or paste coordinates', where), results, note, labelled('Name of the place, if it has one', name));
+  return { node, value };
 }
 
 const mapLink = (place) => place.lat !== null && h('a.link', { href: `https://www.openstreetmap.org/?mlat=${place.lat}&mlon=${place.lon}#map=13/${place.lat}/${place.lon}`, target: '_blank', rel: 'noreferrer' }, 'Open map');

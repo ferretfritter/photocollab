@@ -547,3 +547,27 @@ def test_places_have_a_pin_for_their_map(site):
     assert site.carol.get("/api/places/map", params={"lat": 99, "lon": 0}).status_code == 400
     assert site.carol.get("/api/places/map", params={"lat": "nan", "lon": 0}).status_code == 400
     assert site.client(None).get("/api/places/map", params={"lat": 1, "lon": 1}).status_code == 401
+
+
+def test_places_used_before_are_offered_again(site):
+    hidden = site.ids["19811225_091500_sc.jpg"]
+    near = {"name": "", "lat": 39.7, "lon": -84.2}
+    cabin = {"name": "Lake cabin", "lat": None, "lon": None}
+    for photo, place in ((hidden, HOUSE), (site.first, DAYTON), (site.second, near), (site.second, cabin)):
+        site.owner.post("/api/photos/change", json={"ids": [photo], "location": place})
+
+    def found(client, q=""):
+        return [(p["label"], p.get("used")) for p in client.get("/api/places", params={"q": q}).json()]
+
+    dayton = ("Dayton, Ohio, United States", 1)
+    assert found(site.owner) == [("Lake cabin", 1), dayton, ("Grandma's house", 1)]  # the latest first
+    assert found(site.carol) == [("Lake cabin", 1), dayton]  # but not from a photo that is not shared
+    assert found(site.owner, "house grandmas") == [("Grandma's house", 1)] and found(site.carol, "house") == [
+        p for p in found(site.carol, "house") if p[1] is None]
+    assert found(site.owner, "dayton, ohio") == [dayton]  # not a second time as a town
+    house = site.owner.get("/api/places", params={"q": "grandma"}).json()[0]
+    assert {key: house[key] for key in HOUSE} == HOUSE
+    # Pins that read the same are one choice.
+    site.owner.post("/api/photos/change", json={"ids": [site.first], "location": near})
+    site.owner.post("/api/photos/change", json={"ids": [site.second], "location": {**near, "lat": 39.701}})
+    assert [used for label, used in found(site.carol) if label.startswith("Near ")] == [2]
