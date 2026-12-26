@@ -571,19 +571,24 @@ class Library:
         self.update(con, face["photo_id"], later=True, **({"people": people} if people != before else {}))
         return change
 
+    def unname_face(self, con, face) -> int:
+        """Take the wrong name off a face, and off its photo unless another face there has it. The face stays, to be
+        named later, and is not taken for that person again. Call it like `name_face`."""
+        change = self.snapshot(con, face["photo_id"])
+        before = self.people_of(con, face["photo_id"])
+        con.execute("UPDATE faces SET person_id = NULL WHERE id = ?", (face["id"],))
+        self.keep_apart(con, face["id"])
+        con.execute("INSERT OR IGNORE INTO face_rejects (face_id, name) VALUES (?, ?)", (face["id"], face["name"]))
+        other = con.execute("SELECT 1 FROM faces JOIN people ON people.id = person_id WHERE photo_id = ? AND name = ?",
+                            (face["photo_id"], face["name"])).fetchone()
+        people = [n for n in before if n.lower() != face["name"].lower()]
+        self.update(con, face["photo_id"], later=True, **({} if other else {"people": people}))
+        return change
+
     def remove_face(self, con, face) -> int | None:
         """Take a face off its photo, with its name if it has one. The picture stays as it is. Returns the change of
         the photo's people, if any. The face is only hidden, so that it is not found again and can be brought back."""
-        change = None
-        if face["name"]:
-            change = self.snapshot(con, face["photo_id"])
-            before = self.people_of(con, face["photo_id"])
-            con.execute("UPDATE faces SET person_id = NULL WHERE id = ?", (face["id"],))
-            self.keep_apart(con, face["id"])
-            other = con.execute("SELECT 1 FROM faces JOIN people ON people.id = person_id WHERE photo_id = ? AND name = ?",
-                                (face["photo_id"], face["name"])).fetchone()
-            people = [n for n in before if n.lower() != face["name"].lower()]
-            self.update(con, face["photo_id"], later=True, **({} if other else {"people": people}))
+        change = self.unname_face(con, face) if face["name"] else None
         con.execute("UPDATE faces SET hidden = 1 WHERE id = ?", (face["id"],))
         return change
 

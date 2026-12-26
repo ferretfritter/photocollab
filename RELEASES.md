@@ -2,6 +2,12 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.9 (2026-12-26)
+
+### New
+- A wrong name can be taken off a face when you do not know yet who it is: click the name on the frame and then **Remove
+  the name**, or click the person in the right pane. The frame stays and asks "Who is this?" again.
+
 ## 0.9.8 (2026-12-26)
 
 ### Changed

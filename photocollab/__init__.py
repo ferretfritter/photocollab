@@ -1,1 +1,1 @@
-__version__ = "0.9.8"  # the newest one in RELEASES.md
+__version__ = "0.9.9"  # the newest one in RELEASES.md
