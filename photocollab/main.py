@@ -53,7 +53,7 @@ class UserChange(Profile):
 
 
 class Value(BaseModel):
-    value: dict | str
+    value: dict | str | None  # None as a place means that the photo should have none
     face: int | None = None
     everywhere: bool = False
 
@@ -136,7 +136,7 @@ def clean_value(kind: str, value):
     if kind == "date":
         return dates.clean(value)
     if kind == "location":
-        return places.clean(value)
+        return places.clean(value) if value is not None else None
     if kind == "age":
         if not isinstance(value, dict):
             raise Refused("That suggestion is not valid.")
@@ -587,7 +587,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 item = {"id": s["id"], "by": s["name"], "mine": s["user_id"] == user["id"], "kind": s["kind"],
                         "value": value, "status": s["status"], "at": s["created_at"], "face": s["face_id"], "everywhere": bool(s["everywhere"]),
                         "label": shown(value)}
-                if s["kind"] == "location":
+                if s["kind"] == "location" and value:
                     item["value"] = describe(value)
                 if is_owner and s["kind"] == "date" and s["status"] == "pending":
                     item["path"] = library.choose_path(con, value, row["source"], row["original"], photo_id)
@@ -779,6 +779,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             if kind in ONE_ANSWER:  # a new date or place replaces this person's earlier one
                 con.execute("DELETE FROM suggestions WHERE photo_id = ? AND user_id = ? AND kind = ?"
                             " AND status = 'pending'", (photo_id, user["id"], kind))
+            if kind == "location" and not value and not photo["location"]:
+                raise Refused("This photo has no place to remove.")
             if kind == "age":
                 if photo["date"]:
                     raise Refused("This photo already has a date.")
@@ -891,16 +893,21 @@ def create_app(config: Config | None = None) -> FastAPI:
         changes, path = [], None
         for photo_id in dict.fromkeys(body.ids):
             with library.change() as con:  # one photo at a time, as each may move its file
-                find(con, user, photo_id)
+                photo = find(con, user, photo_id)
                 people = library.people_of(con, photo_id)
                 each = dict(new)
                 if added or body.remove_person:
                     gone = (body.remove_person or "").lower()
                     each["people"] = [n for n in people if n.lower() != gone] + ([added] if added else [])
+                if each == {"location": None} and photo["location_checked"] and not photo["location"]:
+                    continue  # there is no place to remove
                 changes.append(library.snapshot(con, photo_id))
                 for answer in ONE_ANSWER:
                     if new.get(answer):
                         set_aside(con, photo_id, answer)
+                if "location" in new and not new["location"]:  # nobody has to ask for that any more
+                    con.execute("UPDATE suggestions SET status = 'declined' WHERE photo_id = ? AND kind = 'location'"
+                                " AND value = 'null' AND status = 'pending'", (photo_id,))
                 path = library.update(con, photo_id, **each)
         return {"changes": changes, "path": path}
 

@@ -3,7 +3,8 @@
 - This repository is public. Never put names of family members, folders, servers or other private details in code,
   tests, commit messages or documents.
 - Every push to `main` publishes an image that people install. Before each one:
-  1. Raise `__version__` in `photocollab/__init__.py`: the last number for fixes, the middle one for features.
+  1. Raise `__version__` in `photocollab/__init__.py`: always the last number only, also for new features, such as
+     0.9.1 to 0.9.2. The app is in early development, and only the owner of this repository decides on a bigger step.
   2. Add that version at the top of `RELEASES.md`, with the date and what is new, changed and fixed, in plain
      language for the people who use the app. A test checks that both have the same version.
   3. Pushes that change nothing in the image can have `[skip ci]` in the commit message instead.

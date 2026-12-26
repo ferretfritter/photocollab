@@ -2,6 +2,12 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.1 (2026-12-26)
+
+### New
+- A place can be removed from a photo with **Remove** next to it, or from many photos with **Select** and then
+  **Remove place**. Both can be undone. Relatives can suggest removing a place.
+
 ## 0.9.0 (2026-12-26)
 
 ### New

@@ -606,7 +606,7 @@ function selectionBar() {
   const done = async (text, undo) => { state.selecting = false; state.selected.clear(); await refresh(); toast(text, undo); };
   return h('.selection.row', {}, h('strong', {}, `${ids.length.toLocaleString()} selected`),
     button(`Select all ${state.total.toLocaleString()}`, () => attempt(async () => { if (!await loadPhotos({ all: true })) return; state.photos.forEach((p) => state.selected.add(p.id)); renderMain(); })), add,
-    button('Set date', () => bulkDate(ids, done), 'button', { disabled: none }), button('Set place', () => bulkPlace(ids, done), 'button', { disabled: none }), button('Tag person', () => bulkPerson(ids, done), 'button', { disabled: none }),
+    button('Set date', () => bulkDate(ids, done), 'button', { disabled: none }), button('Set place', () => bulkPlace(ids, done), 'button', { disabled: none }), button('Remove place', (e) => removePlaces(ids, done, e.target), 'button', { disabled: none }), button('Tag person', () => bulkPerson(ids, done), 'button', { disabled: none }),
     album && button('Remove from album', () => attempt(async () => { await inBatches(ids, (batch) => api('PATCH', '/albums/' + album, { remove: batch })); await done(`Removed ${plural(ids.length, 'photo')} from the album.`); }), 'button', { disabled: none }));
 }
 
@@ -723,11 +723,13 @@ function placeSection(photo, pending) {
   const editing = state.edit?.place, place = photo.location, editor = editing && placeEditor(place);
   const save = () => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], location: editor.value() }), 'Place saved to the photo.')
     : act(() => api('POST', `/photos/${photo.id}/suggestions/location`, { value: editor.value() }), 'Sent to the owner for approval.'));
-  return h('section', {}, h('.spread', {}, h('h3', {}, 'Place'), !editing && maySuggest() && button(isOwner() ? (place ? 'Change' : 'Set place') : 'Suggest a place', () => edit({ place: true }), 'link')),
-    place ? h('div', {}, h('p.value.wrap', {}, place.label), placeDetail(place), mapLink(place)) : h('p.value', {}, 'No place yet'),
-    !isOwner() && pending.filter((s) => s.kind === 'location').map((s) => h('.row.pending', {}, `${s.mine ? 'You' : s.by} suggested ${s.label}, pending.`, withdraw(s))),
-    editing && editor.node, editing && h('.row', {}, button(isOwner() ? 'Save to photo' : 'Send suggestion', save, 'button.primary'), button('Cancel', () => edit(null)),
-      isOwner() && place && button('Remove place', () => act(() => api('POST', '/photos/change', { ids: [photo.id], clear_location: true }), 'The place was removed.'), 'button.danger')));
+  const remove = () => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], clear_location: true }), 'The place was removed.')
+    : act(() => api('POST', `/photos/${photo.id}/suggestions/location`, { value: null }), 'Sent to the owner for approval.'));
+  return h('section', {}, h('.spread', {}, h('h3', {}, 'Place'), !editing && maySuggest() && h('span.row', { style: 'gap: 14px' }, button(isOwner() ? (place ? 'Change' : 'Set place') : 'Suggest a place', () => edit({ place: true }), 'link'),
+    isOwner() && place && button('Remove', remove, 'link', { 'aria-label': 'Remove place' }))),
+    place ? h('div', {}, h('p.value.wrap', {}, place.label), placeDetail(place), mapLink(place), !isOwner() && !editing && maySuggest() && !pending.some((s) => s.mine && s.kind === 'location' && !s.value) && h('div', {}, button('Suggest removing this place', remove, 'link'))) : h('p.value', {}, 'No place yet'),
+    !isOwner() && pending.filter((s) => s.kind === 'location').map((s) => h('.row.pending', {}, `${s.mine ? 'You' : s.by} suggested ${s.value ? s.label : 'removing the place'}, pending.`, withdraw(s))),
+    editing && editor.node, editing && h('.row', {}, button(isOwner() ? 'Save to photo' : 'Send suggestion', save, 'button.primary'), button('Cancel', () => edit(null))));
 }
 
 // ---- photo details --------------------------------------------------------
@@ -755,17 +757,17 @@ function reviewSection(photo, pending) {
   // Approving a face's name also names it in its other photos.
   const spread = async (result) => { for (const f of result.faces || []) result.changes = [...(result.changes || [result.change]), ...await nameEverywhere(f.id, f.name)]; return result; };
   const decide = (s, approve, value) => act(async () => spread(await api('POST', `/suggestions/${s.id}/decide`, { approve, value })), (r) => (approve
-    ? s.kind === 'date' || s.kind === 'age' ? `Approved. Saved as ${r.path}.` : s.kind === 'location' ? 'Approved. The place is saved to the photo.' : s.kind === 'person' ? `Approved. The person is tagged in ${plural(r.changes?.length || 1, 'photo')}.` : 'Approved. Added to the photo description.'
+    ? s.kind === 'date' || s.kind === 'age' ? `Approved. Saved as ${r.path}.` : s.kind === 'location' ? (value ?? s.value ? 'Approved. The place is saved to the photo.' : 'Approved. The place was removed.') : s.kind === 'person' ? `Approved. The person is tagged in ${plural(r.changes?.length || 1, 'photo')}.` : 'Approved. Added to the photo description.'
     : s.kind === 'comment' ? 'Disapproved. The comment stays in the conversation but is not written to the photo.' : 'Disapproved. The photo was not changed.'));
   const card = (s) => {
-    const head = h('p.small.muted.row', {}, s.face && faceImage(s.face), `${s.by} ${{ date: 'suggests a date', age: 'says how old someone is', location: 'suggests a place', person: 'tagged a person', comment: 'left a comment' }[s.kind]}`);
+    const head = h('p.small.muted.row', {}, s.face && faceImage(s.face), `${s.by} ${{ date: 'suggests a date', age: 'says how old someone is', location: s.value ? 'suggests a place' : 'suggests removing the place', person: 'tagged a person', comment: 'left a comment' }[s.kind]}`);
     if (state.edit?.id === s.id) {
       const editor = ['date', 'age'].includes(s.kind) ? dateEditor(s.kind === 'age' ? s.date : s.value, wouldFile(photo)) : s.kind === 'location' ? placeEditor(s.value) : null;
       const input = editor ? null : s.kind === 'person' ? h('input.field', { id: 'edit-text', value: s.value, list: 'people' }) : h('textarea.field', { id: 'edit-text', rows: 3, value: s.value });
       return h('.card', {}, head, editor ? editor.node : labelled(s.kind === 'person' ? 'Name' : 'Description text', input),
         h('.row', {}, button('Save and approve', () => attempt(async () => decide(s, true, editor ? editor.value() : input.value)), 'button.primary'), button('Cancel', () => edit(null))));
     }
-    return h('.card', {}, head, h('p.value.wrap', {}, s.label), s.kind === 'location' && [placeDetail(s.value), mapLink(s.value)], h('p.small.muted.wrap', {}, s.kind === 'date' ? `Files as ${s.path}` : s.kind === 'age' ? s.problem || ageResult(s) : s.kind === 'location' ? "Approving replaces the photo's place" : s.kind === 'person' ? s.everywhere && others(s) > 0 ? `Names the same face in ${others(s) + 1} photos` : 'Approving tags this person in the photo' : "Approving adds this to the photo's description"),
+    return h('.card', {}, head, h('p.value.wrap', {}, s.kind === 'location' && !s.value ? 'No place' : s.label), s.kind === 'location' && s.value && [placeDetail(s.value), mapLink(s.value)], h('p.small.muted.wrap', {}, s.kind === 'date' ? `Files as ${s.path}` : s.kind === 'age' ? s.problem || ageResult(s) : s.kind === 'location' ? (s.value ? "Approving replaces the photo's place" : photo.location ? `Approving removes ${photo.location.label}` : 'This photo has no place now') : s.kind === 'person' ? s.everywhere && others(s) > 0 ? `Names the same face in ${others(s) + 1} photos` : 'Approving tags this person in the photo' : "Approving adds this to the photo's description"),
       h('.row', {}, button('Approve', () => decide(s, true), 'button.primary', { disabled: !!s.problem }), button(s.kind === 'age' ? 'Edit date' : 'Edit', () => edit({ id: s.id })), button('Disapprove', () => decide(s, false))));
   };
   const several = pending.length > 1 && !state.edit && !pending.some((s) => s.problem) && [['date', 'age'], ['location']].every((kinds) => pending.filter((s) => kinds.includes(s.kind)).length < 2);
@@ -932,6 +934,16 @@ function bulkPlace(ids, done) {
     e.target.disabled = true;
     try { const location = editor.value(), results = await inBatches(ids, (batch) => api('POST', '/photos/change', { ids: batch, location })); box.close(); await done(`Set the place of ${plural(ids.length, 'photo')}.`, results.flatMap((r) => r.changes)); } catch (x) { error.textContent = x.message; e.target.disabled = false; }
   }, 'button.primary', { style: 'align-self: flex-start' }));
+}
+
+// Photos without a place are left as they are, so only those that had one are counted.
+function removePlaces(ids, done, pressed) {
+  pressed.disabled = true;
+  return attempt(async () => {
+    const changes = (await inBatches(ids, (batch) => api('POST', '/photos/change', { ids: batch, clear_location: true }))).flatMap((r) => r.changes);
+    if (!changes.length) return toast(ids.length === 1 ? 'This photo has no place.' : 'None of these photos has a place.');
+    await done(`Removed the place from ${plural(changes.length, 'photo')}.`, changes);
+  }).finally(() => { pressed.disabled = false; });
 }
 
 const bulkPerson = (ids, done) => ask(`Tag someone in ${plural(ids.length, 'photo')}`, 'Name', '', 'Save to photos', async (name) => { const results = await inBatches(ids, (batch) => api('POST', '/photos/change', { ids: batch, add_person: name })); await done(`Tagged ${name} in ${plural(ids.length, 'photo')}.`, results.flatMap((r) => r.changes)); });
