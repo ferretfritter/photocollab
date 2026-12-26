@@ -2,23 +2,33 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
-## 0.7.0 (not published yet)
+## 0.8.0 (2026-12-25)
 
 ### New
+- Finding faces and learning what photos show can use an NVIDIA graphics card, with the image tagged `gpu`. The README
+  says how to set it up. Without a card, or if it fails, the processor does the work as before.
+- The details of what PhotoCollab is doing say whether each job runs on the GPU or the CPU.
+
+### Changed
+- Finding faces is faster on any server, because the next photo is prepared while the last one is looked at.
+
+## 0.7.0 (2026-12-25)
+
+### New
+- On the Places page, moving the mouse from left to right across a place shows the photos taken there.
 - The Places page shows the photos without a place, grouped by the folder they came from, so that a whole folder can
   get its place at once. Relatives see theirs by year and can suggest a place.
 - Files that could not be copied, looked at or written are listed when you click the panel at the bottom left.
   They are tried again at every start, or with **Try again**.
 - The version is shown in the settings, and every image also has its version as a tag.
 - This list of releases.
-- Finding faces and learning what photos show can use an NVIDIA graphics card, with the image tagged `gpu`. The README
-  says how to set it up. Without a card, or if it fails, the processor does the work as before.
-- The details of what PhotoCollab is doing say whether each job runs on the GPU or the CPU.
 
 ### Changed
 - Opening any photo view starts with nothing selected, and the right panel is only there while a photo is.
   Click a blank area beside the photos to close it.
-- Finding faces is faster on any server, because the next photo is prepared while the last one is looked at.
+- Naming or changing a face inside a photo changes only that photo. **Name in all photos instead** and the
+  **People** page still name a face everywhere it is recognized.
+- Clicking a named face in an enlarged photo shows that person beside it, where a wrong name can be changed.
 - Updates download only what changed, instead of the whole app with its models.
 
 ### Fixed

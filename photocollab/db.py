@@ -71,7 +71,8 @@ CREATE INDEX IF NOT EXISTS faces_person ON faces (person_id);
 ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "email"), "TEXT NOT NULL DEFAULT ''"),
                    "picture": "TEXT",  # changes with each new picture, so that browsers fetch it
                    **dict.fromkeys(("can_suggest", "can_comment"), "INTEGER NOT NULL DEFAULT 1")},
-         "suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL"},
+         "suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL",
+                         "everywhere": "INTEGER NOT NULL DEFAULT 0"},
          "people": {"born": "TEXT", "description": "TEXT NOT NULL DEFAULT ''", "links": "TEXT NOT NULL DEFAULT '[]'"},
          "photos": {"location": "TEXT", "location_label": "TEXT NOT NULL DEFAULT ''",
                     "location_checked": "INTEGER NOT NULL DEFAULT 0", "people_found": "TEXT",

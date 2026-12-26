@@ -575,6 +575,20 @@ def test_places_used_before_are_offered_again(site):
     assert [used for label, used in found(site.carol) if label.startswith("Near ")] == [2]
 
 
+def test_flipping_through_the_photos_of_a_place(site):
+    hidden = site.ids["19811225_091500_sc.jpg"]
+    site.owner.post("/api/photos/change", json={"ids": [site.first, site.second, hidden], "location": HOUSE})
+    site.owner.post("/api/photos/change", json={"ids": [site.second], "date": SUMMER})
+
+    def of(client, name=HOUSE["name"]):
+        return client.get("/api/places/photos", params={"name": name}).json()
+
+    assert of(site.owner) == [site.second, hidden, site.first]  # the undated one is last
+    assert of(site.carol) == [site.second, site.first]  # without the one that is not shared
+    assert of(site.owner, "Elsewhere") == []
+    assert site.client(None).get("/api/places/photos", params={"name": HOUSE["name"]}).status_code == 401
+
+
 def test_photos_without_a_place(site):
     def missing(client):
         return [(g["key"], g["count"]) for g in client.get("/api/places/missing").json()]

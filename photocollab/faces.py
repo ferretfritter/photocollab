@@ -3,6 +3,9 @@
 Every face belongs to a group. Naming a face names its group, and a new face that
 joins a named group gets that name. A person can have several groups, for example
 as a child and as an adult.
+
+A face that was named or corrected in one photo only is `fixed`: it has a group of its own that no other face
+joins. It still counts when guessing who an unnamed face looks like.
 """
 import logging
 import threading
@@ -265,7 +268,7 @@ class FaceFinder(Job):
         """Store the faces of one photo, and say which of them belong to someone with a name."""
         if not found:
             return []
-        rows = con.execute("SELECT group_id, look FROM faces WHERE NOT fixed OR person_id IS NOT NULL").fetchall()
+        rows = con.execute("SELECT group_id, look FROM faces WHERE NOT fixed").fetchall()
         groups, looks = _averages(rows, lambda row: row["group_id"])
         choice = {}
         if groups:
@@ -292,7 +295,7 @@ class FaceFinder(Job):
         joined = []
         with self.db.write() as con:
             rows = con.execute("SELECT id, photo_id, group_id, person_id, hidden, look FROM faces"
-                               " WHERE NOT fixed OR person_id IS NOT NULL").fetchall()
+                               " WHERE NOT fixed").fetchall()
             groups, looks = _averages(rows, lambda row: row["group_id"])
             photos, people, shown = {}, {}, {}
             for row in rows:
