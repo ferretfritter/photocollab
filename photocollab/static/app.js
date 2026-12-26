@@ -466,6 +466,16 @@ async function notThem(face, all, onFrame) {
   if (all && state.view === 'face') $('#group-name')?.focus();
 }
 
+// Takes a wrong name off a face when it is not known yet who it is. The frame stays.
+async function removeName(face) {
+  const { changes } = await api('POST', `/faces/${face.id}/unname`);
+  await refresh();
+  toast(`${face.name}'s name was removed from this face.`, changes);
+}
+
+const removeNameButton = (face, kind = 'button', text = 'Remove the name') => face.name && isOwner() && button(text, (event) => { event.target.disabled = true; return attempt(() => removeName(face)).finally(() => { event.target.disabled = false; }); }, kind,
+  { onmousedown: (event) => event.preventDefault(), style: 'align-self: flex-start' }); // keeps the cursor in the name box, which closes without it
+
 // Takes the frame off something that is not a face, or a face that does not matter. The picture stays as it is.
 async function removeFace(face) {
   const { changes } = await api('POST', `/faces/${face.id}/remove`);
@@ -643,9 +653,9 @@ function withFaces(photo, image, all) {
     const save = h('button.button.primary', { type: 'submit' }, isOwner() ? 'Save' : 'Suggest'), place = () => placeLabels(framed, image, labels);
     const close = () => { node.classList.remove('typing'); node.replaceChildren(...was); place(); };
     const form = h('form', { onsubmit: (event) => { event.preventDefault(); save.disabled = true; return attempt(() => giveName(face, input.value.trim(), false)).finally(() => { save.disabled = false; }); },
-      onkeydown: (event) => { if (event.key === 'Escape') close(); }, onfocusout: (event) => { if (!input.value.trim() && form.isConnected && !form.contains(event.relatedTarget)) close(); } }, input, save);
+      onkeydown: (event) => { if (event.key === 'Escape') close(); }, onfocusout: (event) => { if (!input.value.trim() && form.isConnected && !form.contains(event.relatedTarget)) close(); } }, input, save), unname = removeNameButton(face);
     node.classList.add('typing');
-    node.replaceChildren(form);
+    node.replaceChildren(form, ...(unname ? [h('span.hint', {}, unname)] : []));
     place();
     input.focus();
   };
@@ -1126,6 +1136,7 @@ function personCard(photo, name) {
   };
   return h('.card.who', {}, h('.row', {}, face && faceImage(face.id), h('strong.grow', {}, name), button('Close', () => edit(null), 'link')),
     owner && face && (state.edit.wrong ? faceForm(face, { cancel: () => edit({ ...state.edit, wrong: false }) }) : button(`Not ${name}? Change it in this photo`, () => { edit({ ...state.edit, wrong: true }); $('#face-name')?.focus(); }, 'link', { style: 'align-self: flex-start' })),
+    face && removeNameButton(face, 'link', 'Not sure who this is? Remove the name'),
     owner && h('.spread', {}, h('span', {}, person.born ? `Born ${person.born_label}` : 'No birth date yet'), button(person.born ? 'Change' : 'Add birth date', () => birthDialog(person), 'link')),
     owner && h('.spread', {}, h('span.wrap', {}, person.description || (person.links.length ? '' : 'No details yet')), button(person.description || person.links.length ? 'Change' : 'Add details', () => detailsDialog(person), 'link')),
     owner && person.links.filter((link) => /^https?:/i.test(link)).map((link) => h('a.link.wrap', { href: link, target: '_blank', rel: 'noreferrer' }, link)),

@@ -143,7 +143,7 @@ form .avatar { width: 64px; height: 64px; }
 .tag { position: absolute; display: flex; align-items: center; gap: 5px; max-width: 100%; padding: 1px 7px; border-radius: 6px; background: var(--bubble); color: #fff; font-size: 13px; white-space: nowrap; cursor: text; }
 .tag .name { min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; overflow: hidden; max-width: 180px; text-overflow: ellipsis; cursor: text; }
 .tag:has(.answers) { padding: 3px 4px 3px 10px; border-radius: 18px; }
-.tag.typing { z-index: 2; padding: 4px; border-radius: 10px; }
+.tag.typing { z-index: 2; flex-direction: column; align-items: stretch; padding: 4px; border-radius: 10px; }
 .tag form { display: flex; gap: 4px; }
 .tag form .field { width: 170px; min-width: 0; min-height: 34px; padding: 4px 9px; }
 .tag form .button { min-height: 34px; padding: 0 11px; }
@@ -153,10 +153,10 @@ form .avatar { width: 64px; height: 64px; }
 @keyframes leave { 80% { opacity: 1; } 100% { opacity: 0; visibility: hidden; } }
 .missing { justify-content: center; margin-top: 14px; }
 .drawing .tag, .drawing .drop { visibility: hidden; }
-.drawing .tag.new { visibility: visible; z-index: 4; flex-direction: column; align-items: stretch; }
+.drawing .tag.new { visibility: visible; z-index: 4; }
 .tag .field, .tag .button:not(.primary) { color: var(--ink); }
 .tag .hint { padding: 0 5px 2px; font-size: 13px; white-space: normal; }
-.tag .hint .button { width: 100%; min-height: 34px; }
+.tag .hint .button { width: 100%; min-height: 34px; overflow: hidden; text-overflow: ellipsis; }
 .sheet.drawn-on { cursor: default; touch-action: auto; }
 .sheet { position: absolute; inset: 0; z-index: 3; cursor: crosshair; touch-action: none; }
 .drawn { position: absolute; border: 2px dashed #ffd23f; border-radius: 8px; box-shadow: 0 0 0 1px rgb(0 0 0 / .5); }

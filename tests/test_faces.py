@@ -739,6 +739,29 @@ def write_waiting(site):
         assert not con.execute("SELECT 1 FROM photos WHERE unwritten").fetchone()
 
 
+def test_taking_a_name_off_a_face(site):
+    site.finder.look()
+    name(site, faces(site.owner, site.ids[1])[0], "Mary")
+    first, second = faces(site.owner, site.ids[2])
+    file, gone = site.library / "Undated/2.jpg", lambda face: site.owner.post(f"/api/faces/{face['id']}/unname")
+    assert first["name"] == "Mary" and site.carol.post(f"/api/faces/{first['id']}/unname").status_code == 403
+    changes = gone(first).json()["changes"]
+    write_waiting(site)
+    assert [f["name"] for f in faces(site.owner, site.ids[2])] == [None, None] and named(file) == []
+    assert detail(site.owner, site.ids[2])["people"] == [] and detail(site.owner, site.ids[1])["people"] == ["Mary"]
+    assert faces(site.owner, site.ids[2])[0]["guess"] is None and gone(first).json() == {"changes": []}
+    site.finder._catch_up()  # it does not get the name back by itself, but it can be given again
+    assert faces(site.owner, site.ids[2])[0]["name"] is None
+    site.owner.post("/api/undo", json={"ids": changes})
+    assert [f["name"] for f in faces(site.owner, site.ids[2])] == ["Mary", None] and named(file) == ["Mary"]
+
+    site.owner.post(f"/api/faces/{second['id']}/name", json={"name": "Mary", "only": True})
+    gone(first)  # another face there is still Mary
+    write_waiting(site)
+    assert detail(site.owner, site.ids[2])["people"] == ["Mary"] == named(file)
+    assert name(site, first, "June").status_code == 200
+
+
 def test_boxes_follow_the_names_of_faces(site):
     site.finder.look()
     two, one = site.library / "Undated/2.jpg", site.library / "Undated/1.jpg"

@@ -845,6 +845,13 @@ def create_app(config: Config | None = None) -> FastAPI:
             change = library.remove_face(con, find_face(con, user, face_id))
         return {"changes": [change] if change else []}
 
+    @app.post("/api/faces/{face_id}/unname")
+    def unname_face(face_id: int, user=Depends(owner)):
+        """Take the name off a face when it is not known yet who it is."""
+        with library.change() as con:
+            face = find_face(con, user, face_id)
+            return {"changes": [library.unname_face(con, face)] if face["name"] else []}
+
     @app.delete("/api/faces/{face_id}")
     def forget_face(face_id: int, user=Depends(owner)):
         """Take back a face that the owner drew, before giving it a name."""
