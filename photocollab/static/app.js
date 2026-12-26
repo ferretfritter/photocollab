@@ -284,7 +284,7 @@ function renderMain() {
       isOwner() && state.total > 0 && button(state.selecting ? 'Cancel selection' : 'Select', () => { state.selecting = !state.selecting; state.selected.clear(); state.anchor = null; renderMain(); }),
       h('label.row', {}, 'Sort by', sort),
       sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
-    !state.q && state.view === 'face' && state.face && !state.face.name ? h('.whois', {}, faceForm(state.face)) : '',
+    !state.q && state.view === 'face' && state.face && !state.face.name ? h('.whois', {}, faceForm(state.face, { everyone: true })) : '',
     state.selecting ? selectionBar() : '', state.photos.length ? grid() : emptyView());
   main.scrollTop = top;
 }
@@ -376,39 +376,47 @@ async function nameEverywhere(id, name) {
   return changes;
 }
 
-function faceForm(face, cancel) {
-  const input = h('input.field', { id: 'face-name', list: 'people', maxLength: 100, required: true, value: face.guess || '', autocomplete: 'off' });
-  const save = (event) => {
-    event.preventDefault();
-    const name = input.value.trim(), submit = event.target.querySelector('[type=submit]');
-    submit.disabled = true;
+// Asks for the name of a face: in its own photo, or of everyone in the group with `everyone`.
+function faceForm(face, { everyone = false, cancel } = {}) {
+  const id = everyone ? 'group-name' : 'face-name', input = h('input.field', { id, list: 'people', maxLength: 100, required: true, value: face.guess || '', autocomplete: 'off' });
+  const give = (all) => {
+    if (!form.reportValidity()) return;
+    const name = input.value.trim(), buttons = [...form.querySelectorAll('button')];
+    buttons.forEach((b) => { b.disabled = true; });
     return attempt(async () => {
       if (!isOwner()) {
-        await api('POST', `/photos/${face.photo}/suggestions/person`, { value: name, face: face.id });
+        await api('POST', `/photos/${face.photo}/suggestions/person`, { value: name, face: face.id, everywhere: all });
         await refresh();
         return toast('Sent to the owner for approval.');
       }
-      const changes = await nameEverywhere(face.id, name);
-      if (state.view === 'face') { state.library = await api('GET', '/library'); const person = state.library.people.find((p) => p.name.toLowerCase() === name.toLowerCase()); if (person) await go('person', person.id); } else await refresh();
-      toast(`${name} is named in ${plural(changes.length, 'photo')}.`, changes);
-    }).finally(() => { submit.disabled = false; });
+      const changes = all ? await nameEverywhere(face.id, name) : (await api('POST', `/faces/${face.id}/name`, { name, only: true })).changes;
+      if (state.view === 'face' && !all && +state.value === face.id) { // this page is about the others now
+        const other = state.photos.find((p) => p.face && p.face.id !== face.id);
+        await (other ? go('face', other.face.id) : go('people'));
+      } else if (state.view === 'face' && all) { state.library = await api('GET', '/library'); const person = state.library.people.find((p) => p.name.toLowerCase() === name.toLowerCase()); if (person) await go('person', person.id); } else await refresh();
+      toast(all ? `${name} is named in ${plural(changes.length, 'photo')}.` : `Saved as ${name}, in this photo only.`, changes.length ? changes : undefined);
+    }).finally(() => { buttons.forEach((b) => { b.disabled = false; }); });
   };
   const hide = () => attempt(async () => {
-    const group = state.view === 'face', { ids } = await api('POST', `/faces/${face.id}/hide`, { group });
+    const group = everyone, { ids } = await api('POST', `/faces/${face.id}/hide`, { group });
     if (group) await go('people'); else await refresh();
     state.library = await api('GET', '/library');
     renderNav();
     toast(group ? 'You will not be asked about this person.' : 'You will not be asked about this face.', () => api('POST', '/faces/show', { ids }));
   });
-  return h('form.stack', { onsubmit: save }, h('.row', {}, faceImage(face.id), h('div', {}, h('label', { htmlFor: 'face-name' }, face.guess ? `Is this ${face.guess}?` : 'Who is this?'),
-    face.photos > 1 && state.view !== 'face' && h('div', {}, button(`See all ${face.photos} photos`, () => go('face', face.id), 'link')))), input,
-  h('.row', {}, h('button.button.primary', { type: 'submit' }, !isOwner() ? 'Suggest name' : face.photos > 1 ? `Name in ${face.photos} photos` : 'Save name'), cancel && button('Cancel', cancel), isOwner() && button("Don't ask again", hide)));
+  const others = !everyone && !face.name && face.photos > 1;
+  const form = h('form.stack', { onsubmit: (event) => { event.preventDefault(); give(everyone); } }, h('.row', {}, faceImage(face.id), h('div', {}, h('label', { htmlFor: id }, face.name ? `Not ${face.name}? Who is this?` : face.guess ? `Is this ${face.guess}?` : 'Who is this?'),
+    others && state.view !== 'face' && h('div', {}, button(`See all ${face.photos} photos`, () => go('face', face.id), 'link')))), input,
+  h('.row', {}, h('button.button.primary', { type: 'submit' }, !isOwner() ? 'Suggest name' : everyone && face.photos > 1 ? `Name in ${face.photos} photos` : 'Save name'), cancel && button('Cancel', cancel), isOwner() && !face.name && button("Don't ask again", hide)),
+  !everyone && isOwner() && h('p.small.muted', {}, 'This changes only this photo.'),
+  others && isOwner() && button(`Name in all ${face.photos} photos instead`, () => give(true), 'link', { style: 'align-self: flex-start' }));
+  return form;
 }
 
 // A photo with a box on each face. Every face is labelled when `all` is set, else only those without a name.
 function withFaces(photo, image, all) {
   const name = (f) => () => { state.big = false; $('.right').classList.add('open'); edit({ face: f.id }); renderMain(); };
-  const see = (f) => () => { const p = state.library.people.find((x) => x.name === f.name); if (p) go('person', p.id); };
+  const see = (f) => () => { state.big = false; $('.right').classList.add('open'); edit({ who: f.name, seen: f.id }); renderMain(); };
   const target = state.view === 'face' && !state.q ? state.photos.find((p) => p.id === photo.id)?.face?.id : null; // the face being named
   return h('.framed', {}, image, photo.faces.filter((f) => (f.name ? all : maySuggest())).map((f) => h('button.face' + (f.name ? '' : '.unknown') + (f.id === target ? '.target' : ''), { type: 'button', style: place(f),
     title: f.name || 'Name this person', 'aria-label': f.name || 'Name this person', onclick: f.name ? see(f) : name(f) }, all && h('span', {}, f.name || 'Who is this?'))));
@@ -679,7 +687,7 @@ function reviewSection(photo, pending) {
       return h('.card', {}, head, editor ? editor.node : labelled(s.kind === 'person' ? 'Name' : 'Description text', input),
         h('.row', {}, button('Save and approve', () => attempt(async () => decide(s, true, editor ? editor.value() : input.value)), 'button.primary'), button('Cancel', () => edit(null))));
     }
-    return h('.card', {}, head, h('p.value.wrap', {}, s.label), s.kind === 'location' && [placeDetail(s.value), mapLink(s.value)], h('p.small.muted.wrap', {}, s.kind === 'date' ? `Files as ${s.path}` : s.kind === 'age' ? s.problem || ageResult(s) : s.kind === 'location' ? "Approving replaces the photo's place" : s.kind === 'person' ? others(s) > 0 ? `Names the same face in ${others(s) + 1} photos` : 'Approving tags this person in the photo' : "Approving adds this to the photo's description"),
+    return h('.card', {}, head, h('p.value.wrap', {}, s.label), s.kind === 'location' && [placeDetail(s.value), mapLink(s.value)], h('p.small.muted.wrap', {}, s.kind === 'date' ? `Files as ${s.path}` : s.kind === 'age' ? s.problem || ageResult(s) : s.kind === 'location' ? "Approving replaces the photo's place" : s.kind === 'person' ? s.everywhere && others(s) > 0 ? `Names the same face in ${others(s) + 1} photos` : 'Approving tags this person in the photo' : "Approving adds this to the photo's description"),
       h('.row', {}, button('Approve', () => decide(s, true), 'button.primary', { disabled: !!s.problem }), button(s.kind === 'age' ? 'Edit date' : 'Edit', () => edit({ id: s.id })), button('Disapprove', () => decide(s, false))));
   };
   const several = pending.length > 1 && !state.edit && !pending.some((s) => s.problem) && [['date', 'age'], ['location']].every((kinds) => pending.filter((s) => kinds.includes(s.kind)).length < 2);
@@ -741,7 +749,7 @@ function detailsDialog(person) {
 
 // What opens when a person in the photo is clicked: who they are, and how old they are here.
 function personCard(photo, name) {
-  const person = state.library.people.find((p) => p.name === name), face = photo.faces.find((f) => f.name === name), owner = isOwner(), age = photo.ages?.[name];
+  const person = state.library.people.find((p) => p.name === name), face = photo.faces.find((f) => f.name === name && f.id === state.edit.seen) ?? photo.faces.find((f) => f.name === name), owner = isOwner(), age = photo.ages?.[name];
   if (!person) return '';
   const input = h('input.field', { id: 'age', type: 'number', inputMode: 'numeric', min: 0, max: 120, required: true, style: 'width: 90px' });
   const note = h('p.small.muted.wrap', { 'aria-live': 'polite' }), submit = h('button.button.primary', { type: 'submit', disabled: true }, owner ? 'Set date' : 'Suggest');
@@ -764,6 +772,7 @@ function personCard(photo, name) {
       : act(() => api('POST', `/photos/${photo.id}/suggestions/age`, { value: { person: name, age: +input.value } }), 'Sent to the owner for approval.');
   };
   return h('.card.who', {}, h('.row', {}, face && faceImage(face.id), h('strong.grow', {}, name), button('Close', () => edit(null), 'link')),
+    owner && face && (state.edit.wrong ? faceForm(face, { cancel: () => edit({ ...state.edit, wrong: false }) }) : button(`Not ${name}? Change it in this photo`, () => { edit({ ...state.edit, wrong: true }); $('#face-name')?.focus(); }, 'link', { style: 'align-self: flex-start' })),
     owner && h('.spread', {}, h('span', {}, person.born ? `Born ${person.born_label}` : 'No birth date yet'), button(person.born ? 'Change' : 'Add birth date', () => birthDialog(person), 'link')),
     owner && h('.spread', {}, h('span.wrap', {}, person.description || (person.links.length ? '' : 'No details yet')), button(person.description || person.links.length ? 'Change' : 'Add details', () => detailsDialog(person), 'link')),
     owner && person.links.filter((link) => /^https?:/i.test(link)).map((link) => h('a.link.wrap', { href: link, target: '_blank', rel: 'noreferrer' }, link)),
@@ -784,7 +793,7 @@ function peopleSection(photo, pending) {
     h('.row', {}, photo.people.map((name) => h('span.person', {}, faceOf(name) && faceImage(faceOf(name).id), button([name, photo.ages?.[name] && h('span.small.muted', {}, `, ${photo.ages[name]}`)], () => edit(state.edit?.who === name ? null : { who: name }), '', { 'aria-expanded': String(state.edit?.who === name) }),
       isOwner() && button('✕', () => act(() => api('POST', '/photos/change', { ids: [photo.id], remove_person: name }), `${name} was removed from this photo.`), '', { 'aria-label': `Remove ${name}` }))),
       unnamed.filter((f) => f !== chosen).map((f) => h('span.person.unnamed', {}, faceImage(f.id), button(f.guess ? `${f.guess}?` : 'Who is this?', () => edit({ face: f.id }), '')))),
-    photo.people.includes(state.edit?.who) && personCard(photo, state.edit.who), chosen && faceForm(chosen, () => edit(null)),
+    photo.people.includes(state.edit?.who) && personCard(photo, state.edit.who), chosen && faceForm(chosen, { cancel: () => edit(null) }),
     !isOwner() && pending.filter((s) => s.kind === 'age').map((s) => h('.row.pending', {}, `${s.mine ? 'You' : s.by} suggested: ${s.label}, pending.`, withdraw(s))),
     !isOwner() && pending.filter((s) => s.kind === 'person').map((s) => h('.row.pending', {}, `${s.label}, suggested by ${s.mine ? 'you' : s.by}, pending.`, withdraw(s))),
     input ? h('form.stack', { onsubmit: save }, labelled('Who is in this photo?', input), h('.row', {}, h('button.button.primary', { type: 'submit' }, isOwner() ? 'Save name' : 'Suggest name'), button('Cancel', () => edit(null))))
@@ -828,7 +837,7 @@ function ask(heading, text, start, label, action) {
 }
 
 const newAlbum = () => ask('New album', 'Name', '', 'Create album', async (name) => { const { id } = await api('POST', '/albums', { name }); state.library = await api('GET', '/library'); await go('album', id); });
-const renamePerson = () => ask('Rename person', "Name. Using another person's name joins the two.", title(), 'Rename everywhere', async (name) => { const { id } = await api('PATCH', '/people/' + state.value, { name }); state.library = await api('GET', '/library'); await loadPhoto(state.photo?.id); await go('person', id); });
+const renamePerson = () => ask('Rename person', "Name. This changes it in all their photos, and using another person's name joins the two. To correct one photo, click the face in that photo.", title(), 'Rename everywhere', async (name) => { const { id } = await api('PATCH', '/people/' + state.value, { name }); state.library = await api('GET', '/library'); await loadPhoto(state.photo?.id); await go('person', id); });
 
 function bulkDate(ids, done) {
   const editor = dateEditor({ k: 'year' }), error = h('p.error', { role: 'alert' });

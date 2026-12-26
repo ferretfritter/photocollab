@@ -518,6 +518,27 @@ class Library:
             self.update(con, face["photo_id"], people=[*people, name])
         return change
 
+    def name_one_face(self, con, face, name: str) -> int:
+        """Name or correct a face in its own photo only. Call it like `name_face`."""
+        change = self.snapshot(con, face["photo_id"])
+        before = self.people_of(con, face["photo_id"])
+        self.set_face(con, face["id"], name)
+        self.keep_apart(con, face["id"])
+        there = {row["name"].lower() for row in con.execute(
+            "SELECT name FROM faces JOIN people ON people.id = person_id WHERE photo_id = ?", (face["photo_id"],))}
+        gone = (face["name"] or "").lower()  # unless they have another face in this photo
+        people = [n for n in before if n.lower() != gone or gone in there]
+        if name.lower() not in (n.lower() for n in people):
+            people.append(name)
+        if people != before:
+            self.update(con, face["photo_id"], people=people)
+        return change
+
+    @staticmethod
+    def keep_apart(con, face_id: int) -> None:
+        """Take a face out of its group for good, so that what is said about it is about this photo only."""
+        con.execute("UPDATE faces SET fixed = 1, group_id = (SELECT max(group_id) + 1 FROM faces) WHERE id = ?", (face_id,))
+
     @staticmethod
     def set_face(con, face_id: int, name: str) -> None:
         """Say whose face it is. The person must be tagged in the photo before the change ends."""

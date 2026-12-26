@@ -121,6 +121,52 @@ def test_taking_a_name_off_sticks(site):
     assert detail(site.owner, site.ids[3])["people"] == ["June"]
 
 
+def test_changing_a_face_in_one_photo_leaves_the_others(site):
+    site.finder.look()
+    only = lambda face, who: site.owner.post(f"/api/faces/{face['id']}/name", json={"name": who, "only": True}).json()["changes"]
+    people = lambda: [detail(site.owner, site.ids[s])["people"] for s in (1, 2, 3)]
+
+    first = only(faces(site.owner, site.ids[1])[0], "Ann")  # without a name yet
+    while site.finder._join_groups():
+        pass
+    site.finder.look()
+    assert people() == [["Ann"], [], []]
+    rest = faces(site.owner, site.ids[3])[0]
+    assert rest["photos"] == 2 and rest["guess"] == "Ann"
+    site.owner.post("/api/undo", json={"ids": first})
+    assert people() == [[], [], []] and faces(site.owner, site.ids[1])[0]["photos"] == 3
+
+    name(site, faces(site.owner, site.ids[1])[0], "Mary")
+    changed = only(faces(site.owner, site.ids[2])[0], "June")  # with a name already
+    assert people() == [["Mary"], ["June"], ["Mary"]]
+    assert tags(site.library / "Undated/2.jpg")["XMP-iptcExt:PersonInImage"] == "June"
+    while site.finder._join_groups():
+        pass
+    site.finder.look()
+    assert people() == [["Mary"], ["June"], ["Mary"]]
+    assert only(faces(site.owner, site.ids[2])[0], "june") == []
+    site.looks[8] = [MARY]
+    make_photo(site.source / "new.jpg", 160)
+    site.app.state.library.scan()
+    site.finder.look()
+    new = next(p["id"] for p in site.owner.get("/api/photos").json()["photos"] if p["name"] == "new.jpg")
+    assert detail(site.owner, new)["people"] == ["Mary"]
+    site.owner.post("/api/undo", json={"ids": changed})
+    assert people() == [["Mary"]] * 3
+
+
+def test_a_name_suggested_in_one_photo_is_for_that_photo(site):
+    site.finder.look()
+    face = faces(site.carol, site.ids[1])[0]
+    site.carol.post(f"/api/photos/{site.ids[1]}/suggestions/person", json={"value": "Mary", "face": face["id"]})
+    suggestion = detail(site.owner, site.ids[1])["suggestions"][0]
+    assert not suggestion["everywhere"]
+    assert decide(site.owner, suggestion).json()["faces"] == []
+    site.finder._join_groups()
+    site.finder.look()
+    assert [detail(site.owner, site.ids[s])["people"] for s in (1, 2, 3)] == [["Mary"], [], []]
+
+
 def test_joining_two_people_keeps_their_faces(site):
     site.finder.look()
     name(site, faces(site.owner, site.ids[1])[0], "Mary")
@@ -144,7 +190,7 @@ def test_a_relative_suggests_and_the_owner_approves(site):
     assert site.carol.post(f"/api/faces/{face['id']}/name", json={"name": "Mary"}).status_code == 403
     assert site.carol.post(f"/api/faces/{face['id']}/hide", json={}).status_code == 403
     assert site.carol.post("/api/faces/show", json={"ids": [face["id"]]}).status_code == 403
-    sent = {"value": "Mary", "face": hidden["id"]}
+    sent = {"value": "Mary", "face": hidden["id"], "everywhere": True}
     assert site.carol.post(f"/api/photos/{site.ids[1]}/suggestions/person", json=sent).status_code == 404
     sent["face"] = face["id"]
     assert site.carol.post(f"/api/photos/{site.ids[1]}/suggestions/person", json=sent).status_code == 200
