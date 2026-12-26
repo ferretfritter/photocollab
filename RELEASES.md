@@ -2,6 +2,14 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.4 (2026-12-26)
+
+### New
+- In an enlarged photo, the small **✕** on the top right corner of a frame removes that face from the photo, for example
+  when it is not a face at all. If it had a name, the name is taken off the photo too. The picture itself stays as it
+  is, the face is not found again, and it can be undone.
+- Clicking a name on a frame lets you type the right one there, also for a face that already has a name.
+
 ## 0.9.3 (2026-12-26)
 
 ### New

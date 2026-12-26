@@ -538,6 +538,21 @@ class Library:
             self.update(con, face["photo_id"], people=people)
         return change
 
+    def remove_face(self, con, face) -> int | None:
+        """Take a face off its photo, with its name if it has one. The picture stays as it is. Returns the change of
+        the photo's people, if any. The face is only hidden, so that it is not found again and can be brought back."""
+        change = None
+        if face["name"]:
+            change = self.snapshot(con, face["photo_id"])
+            before = self.people_of(con, face["photo_id"])
+            con.execute("UPDATE faces SET person_id = NULL WHERE id = ?", (face["id"],))
+            self.keep_apart(con, face["id"])
+            if not con.execute("SELECT 1 FROM faces JOIN people ON people.id = person_id WHERE photo_id = ? AND name = ?",
+                               (face["photo_id"], face["name"])).fetchone():
+                self.update(con, face["photo_id"], people=[n for n in before if n.lower() != face["name"].lower()])
+        con.execute("UPDATE faces SET hidden = 1 WHERE id = ?", (face["id"],))
+        return change
+
     @staticmethod
     def keep_apart(con, face_id: int) -> None:
         """Take a face out of its group for good, so that what is said about it is about this photo only."""

@@ -461,6 +461,13 @@ async function notThem(face, all) {
   if (all && state.view === 'face') $('#group-name')?.focus();
 }
 
+// Takes the frame off something that is not a face, or a face that does not matter. The picture stays as it is.
+async function removeFace(face) {
+  const { changes } = await api('POST', `/faces/${face.id}/remove`);
+  await refresh();
+  toast(face.name && changes.length ? `The face was removed, and ${face.name}'s name with it.` : 'The face was removed from this photo.', async () => { await undoAll(changes); await api('POST', '/faces/show', { ids: [face.id] }); });
+}
+
 // The green check and red x beside a name the app is not sure of.
 function yesOrNo(face, all) {
   const where = all && face.photos > 1 ? ` in all ${face.photos} photos` : '';
@@ -506,10 +513,24 @@ function withFaces(photo, image, all) {
     if (!all) return frame;
     const lit = (on) => () => frame.classList.toggle('lit', on); // shows which face a label is for
     labels.push({ face: f, node: h('.tag' + (f.name || f.guess ? '' : '.unknown') + mark, { onmouseenter: lit(true), onmouseleave: lit(false) },
-      h('button.name', { type: 'button', tabIndex: -1, 'aria-hidden': 'true', onclick }, f.name || (f.guess ? `${f.guess}?` : 'Who is this?')), !f.name && f.guess && yesOrNo(f, false)) });
+      h('button.name', { type: 'button', title: maySuggest() && (isOwner() || !f.name) ? 'Type a name' : f.name, onclick: maySuggest() && (isOwner() || !f.name) ? () => typeName(f) : onclick }, f.name || (f.guess ? `${f.guess}?` : 'Who is this?')), !f.name && f.guess && yesOrNo(f, false)),
+      drop: isOwner() && button('✕', (event) => { event.target.disabled = true; return attempt(() => removeFace(f)).finally(() => { event.target.disabled = false; }); }, 'drop', { title: 'Remove this face from the photo', 'aria-label': f.name ? `Remove the face of ${f.name} from the photo` : 'Remove this face from the photo', onmouseenter: lit(true), onmouseleave: lit(false) }) });
     return frame;
   });
-  const framed = h('.framed', {}, image, frames, labels.map((l) => l.node));
+  // The name box of the right pane, on the frame itself. Escape, or leaving it empty, closes it.
+  const typeName = (face) => {
+    const { node } = labels.find((l) => l.face === face), was = [...node.childNodes];
+    const input = h('input.field', { list: 'people', maxLength: 100, required: true, autocomplete: 'off', placeholder: 'Type a name', 'aria-label': face.name ? `Who is this, if not ${face.name}?` : 'Who is this?' });
+    const save = h('button.button.primary', { type: 'submit' }, isOwner() ? 'Save' : 'Suggest'), place = () => placeLabels(framed, image, labels);
+    const close = () => { node.classList.remove('typing'); node.replaceChildren(...was); place(); };
+    const form = h('form', { onsubmit: (event) => { event.preventDefault(); save.disabled = true; return attempt(() => giveName(face, input.value.trim(), false)).finally(() => { save.disabled = false; }); },
+      onkeydown: (event) => { if (event.key === 'Escape') close(); }, onfocusout: (event) => { if (!input.value.trim() && form.isConnected && !form.contains(event.relatedTarget)) close(); } }, input, save);
+    node.classList.add('typing');
+    node.replaceChildren(form);
+    place();
+    input.focus();
+  };
+  const framed = h('.framed', {}, image, frames, labels.map((l) => l.drop), labels.map((l) => l.node));
   if (labels.length) new ResizeObserver(() => placeLabels(framed, image, labels)).observe(image);
   return framed;
 }
@@ -520,14 +541,19 @@ function placeLabels(framed, image, labels) {
   if (!width || !height) return;
   const boxes = labels.map(({ face: f }) => ({ x: f.x * width, y: f.y * height, w: f.w * width, h: f.h * height }));
   const shared = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  const corners = labels.filter((l) => l.drop).map(({ face: f, drop }) => { // the x to remove a face, on the top right corner of its frame
+    const size = drop.offsetWidth, at = { x: Math.min(width - size, (f.x + f.w) * width - size / 2), y: Math.max(0, f.y * height - size / 2), w: size, h: size };
+    Object.assign(drop.style, { left: `${at.x}px`, top: `${at.y}px` });
+    return at;
+  });
   labels.forEach(({ node }, i) => {
     const w = node.offsetWidth, tall = node.offsetHeight, box = boxes[i];
     if (!w) return; // hidden on a phone
     let best;
-    for (let row = 0; row < labels.length + 2; row++) for (const y of [box.y + box.h + 5 + row * (tall + 3), box.y - tall - 5 - row * (tall + 3)]) for (const aside of [0, -.25, .25, -.5, .5]) {
+    for (let row = 0; row < labels.length + 2; row++) for (const y of [box.y + box.h + 5 + row * (tall + 3), box.y - tall - (corners.length ? 14 : 5) - row * (tall + 3)]) for (const aside of [0, -.25, .25, -.5, .5]) {
       if (y < 0) continue;
       const at = { x: Math.max(0, Math.min(width - w, box.x + box.w / 2 - w / 2 + aside * w)), y, w, h: tall };
-      const cost = 1000 * placed.reduce((sum, other) => sum + shared(at, other), 0) + boxes.reduce((sum, other) => sum + shared(at, other), 0)
+      const cost = 1000 * [...placed, ...corners].reduce((sum, other) => sum + shared(at, other), 0) + boxes.reduce((sum, other) => sum + shared(at, other), 0)
         + 3 * Math.abs(at.x + w / 2 - box.x - box.w / 2) + 12 * row * tall + (y < box.y ? tall : 0) + 4 * Math.max(0, y + tall - height);
       if (!best || cost < best.cost) best = { ...at, cost };
     }

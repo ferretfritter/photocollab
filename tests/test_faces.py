@@ -248,6 +248,30 @@ def test_going_through_the_faces_to_confirm(site):
     assert waiting(site.carol) == [] and ids[2] in waiting(site.owner)
 
 
+def test_removing_a_face_from_a_photo(site):
+    site.finder.look()
+    name(site, faces(site.owner, site.ids[1])[0], "Mary")  # in photos 1, 2 and 3
+    mary = next(f for f in faces(site.owner, site.ids[2]) if f["name"])
+    assert site.carol.post(f"/api/faces/{mary['id']}/remove").status_code == 403
+    changes = site.owner.post(f"/api/faces/{mary['id']}/remove").json()["changes"]
+    assert len(changes) == 1 and detail(site.owner, site.ids[2])["people"] == []
+    assert [f["name"] for f in faces(site.owner, site.ids[2])] == [None]  # only the other face is left
+    assert detail(site.owner, site.ids[1])["people"] == detail(site.owner, site.ids[3])["people"] == ["Mary"]
+    site.finder._catch_up()
+    site.finder.look()
+    assert len(faces(site.owner, site.ids[2])) == 1 and detail(site.owner, site.ids[2])["people"] == []
+
+    site.owner.post("/api/undo", json={"ids": changes})
+    site.owner.post("/api/faces/show", json={"ids": [mary["id"]]})
+    assert {f["name"] for f in faces(site.owner, site.ids[2])} == {"Mary", None}
+    assert detail(site.owner, site.ids[2])["people"] == ["Mary"]
+
+    stranger = faces(site.owner, site.ids[5])[0]  # without a name there is nothing to change in the file
+    assert site.owner.post(f"/api/faces/{stranger['id']}/remove").json() == {"changes": []}
+    assert faces(site.owner, site.ids[5]) == []
+    assert site.ids[5] not in site.owner.get("/api/faces/photos").json()["ids"]
+
+
 def test_joining_two_people_keeps_their_faces(site):
     site.finder.look()
     name(site, faces(site.owner, site.ids[1])[0], "Mary")

@@ -812,6 +812,13 @@ def create_app(config: Config | None = None) -> FastAPI:
             con.executemany("UPDATE faces SET hidden = 1 WHERE id = ?", [(i,) for i in ids])
             return {"ids": ids}
 
+    @app.post("/api/faces/{face_id}/remove")
+    def remove_face(face_id: int, user=Depends(owner)):
+        """Take a face off its photo, such as a pattern that was taken for one."""
+        with library.change() as con:
+            change = library.remove_face(con, find_face(con, user, face_id))
+        return {"changes": [change] if change else []}
+
     @app.post("/api/faces/show")
     def show_faces(body: Faces, _=Depends(owner)):
         with db.write() as con:
