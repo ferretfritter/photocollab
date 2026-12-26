@@ -582,6 +582,13 @@ class Library:
         con.execute("UPDATE faces SET hidden = 1 WHERE id = ?", (face["id"],))
         return change
 
+    def forget_face(self, con, face) -> None:
+        """Take back a face that was drawn just now, as if it had never been there: it may be found or drawn again.
+        An empty row stays, so that its number is never used for another face."""
+        self.remove_face(con, face)
+        self.keep_apart(con, face["id"])
+        con.execute("UPDATE faces SET x = 0, y = 0, w = 0, h = 0, look = zeroblob(length(look)) WHERE id = ?", (face["id"],))
+
     @staticmethod
     def keep_apart(con, face_id: int) -> None:
         """Take a face out of its group for good, so that what is said about it is about this photo only."""

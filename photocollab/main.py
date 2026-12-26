@@ -791,8 +791,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             rows = con.execute(f"SELECT id FROM faces WHERE group_id = ? AND ({UNNAMED} OR id = ?) AND person_id IS NULL"
                                f" AND {visible(user, 'photo_id')[0]}"
                                # not the ones that were said in their own photo to be someone else
-                               " AND (id = ? OR id NOT IN (SELECT face_id FROM face_rejects WHERE name = ? AND NOT everyone))"
-                               " ORDER BY id != ?, photo_id", (face["group_id"], face_id, face_id, name, face_id)).fetchall()
+                               " AND (id = ? OR id NOT IN (SELECT face_id FROM face_rejects WHERE name = ? AND NOT everyone)"
+                               # nor those in a photo where another face is this person
+                               " AND photo_id NOT IN (SELECT photo_id FROM faces JOIN people ON people.id = person_id WHERE name = ?))"
+                               " ORDER BY id != ?, photo_id", (face["group_id"], face_id, face_id, name, name, face_id)).fetchall()
         changes = []
         for row in rows[:20]:
             with library.change() as con:
@@ -840,6 +842,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         with library.change() as con:
             change = library.remove_face(con, find_face(con, user, face_id))
         return {"changes": [change] if change else []}
+
+    @app.delete("/api/faces/{face_id}")
+    def forget_face(face_id: int, user=Depends(owner)):
+        """Take back a face that the owner drew, before giving it a name."""
+        with library.change() as con:
+            library.forget_face(con, find_face(con, user, face_id))
 
     @app.post("/api/photos/{photo_id}/faces")
     def add_face(photo_id: int, box: Box, user=Depends(owner)):

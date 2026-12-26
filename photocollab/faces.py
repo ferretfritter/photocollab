@@ -19,7 +19,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from . import models
-from .background import Job, ahead, workers
+from .background import Job, ahead, turn, workers
 from .config import Config
 from .db import Database
 from .library import Library, Refused
@@ -358,7 +358,8 @@ class FaceFinder(Job):
 
     def find_more(self, photo_id: int) -> None:
         """Look at one photo again, harder. All its faces stay, also those that were removed, and only others are added."""
-        found = self._with_file(photo_id, self.engine.find_more)
+        with turn.first():
+            found = self._with_file(photo_id, lambda path: self.engine.find_more(path))
         with self.db.write() as con:
             if not con.execute("SELECT 1 FROM photos WHERE id = ?", (photo_id,)).fetchone():
                 return
@@ -369,7 +370,8 @@ class FaceFinder(Job):
 
     def add_drawn(self, photo_id: int, box: tuple[float, float, float, float]) -> tuple[int, bool]:
         """Add a face where someone drew a box. Returns its id and whether it is clear enough to recognize."""
-        face = self._with_file(photo_id, lambda path: self.engine.look_at(path, box))
+        with turn.first():
+            face = self._with_file(photo_id, lambda path: self.engine.look_at(path, box))
         with self.db.write() as con:
             if not con.execute("SELECT 1 FROM photos WHERE id = ?", (photo_id,)).fetchone():
                 raise Refused("That photo was not found.")
@@ -482,7 +484,10 @@ class FaceFinder(Job):
                 still = con.execute("SELECT 1 FROM faces JOIN people ON people.id = person_id WHERE group_id = ? AND name = ?",
                                     (face["group_id"], name)).fetchone()
                 wrong = con.execute("SELECT 1 FROM face_rejects WHERE face_id = ? AND name = ?", (face_id, name)).fetchone()
-                if still and not wrong and not face["person_id"] and not face["hidden"]:
+                there = con.execute("SELECT 1 FROM faces JOIN people ON people.id = person_id WHERE photo_id = ? AND name = ?",
+                                    (face["photo_id"], name)).fetchone()  # nobody is in one photo twice
+                # Only a face without a name gets one here. A name that is there may be one that somebody confirmed.
+                if still and not wrong and not there and not face["person_id"] and not face["hidden"]:
                     self.library.name_face(con, face, name)
         except Refused as error:
             log.warning("Could not tag %s: %s", name, error)

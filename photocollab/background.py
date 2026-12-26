@@ -2,12 +2,43 @@
 import logging
 import threading
 from collections import deque
+from contextlib import contextmanager
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Callable, Iterable, Iterator
 
 from .processor import THREADS
 
 log = logging.getLogger("photocollab")
+
+
+PATIENCE = 60  # seconds that the jobs wait at most for something a person asked for
+
+
+class _Turn:
+    """Lets work that a person is waiting for go first. The jobs finish the photos they are at, and then wait."""
+
+    def __init__(self):
+        self.lock, self.asked, self.free = threading.Lock(), 0, threading.Event()
+        self.free.set()
+
+    @contextmanager
+    def first(self):
+        with self.lock:
+            self.asked += 1
+            self.free.clear()
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.asked -= 1
+                if not self.asked:
+                    self.free.set()
+
+    def wait(self) -> None:
+        self.free.wait(PATIENCE)
+
+
+turn = _Turn()
 
 
 class Job:
@@ -41,11 +72,16 @@ def workers(processor: dict) -> int:
 def ahead(work: Callable, items: Iterable, workers: int) -> Iterator[tuple[object, Future]]:
     """Do the work on the next few items at the same time, and give each item with its result in the original order."""
     items, waiting = iter(items), deque()
+
+    def in_turn(item):
+        turn.wait()
+        return work(item)
+
     with ThreadPoolExecutor(workers) as pool:
         try:
             while True:
                 while len(waiting) < 2 * workers and (item := next(items, None)) is not None:
-                    waiting.append((item, pool.submit(work, item)))
+                    waiting.append((item, pool.submit(in_turn, item)))
                 if not waiting:
                     return
                 yield waiting.popleft()
