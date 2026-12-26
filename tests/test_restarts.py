@@ -25,12 +25,17 @@ STOPS = int(os.environ.get("STOPS", 5))  # how many moments to try for each job;
 
 class Faces:
     processor = {"gpu": None, "why": None}
+    length = 8
 
     def find(self, path):
         with Image.open(path) as image:
             shade = image.convert("RGB").getpixel((5, 5))[0]
         look = np.eye(8, dtype=np.float32)[0 if shade < 100 else 1]
         return [Face(.1, .2, .2, .3, 100, look)]
+
+
+    def look_at(self, path, box):
+        return Face(*box, 100, np.eye(8, dtype=np.float32)[0])
 
 
 class Contents:
@@ -227,6 +232,38 @@ def test_stopped_while_writing_details(folder, tmp_path):
 
     in_child(describe)
     stopped_everywhere(folder, tmp_path, lambda f: write_details(start(f)), lambda f: described(*check(f)))
+
+
+def test_stopped_while_naming_a_drawn_face(folder, tmp_path):
+    """A name that was saved is kept, and the face is looked at and the file written later."""
+    in_child(lambda: name_mary(folder))
+    saved = tmp_path / "saved"
+
+    def draw(f):
+        saved.unlink(missing_ok=True)
+        state = start(f)
+        with state.db.read() as con:
+            photo = con.execute("SELECT id FROM photos WHERE original LIKE 'lake%'").fetchone()[0]
+        face_id = state.finder.add_drawn(photo, (.6, .5, .2, .3))
+        with state.library.change() as con:
+            face = con.execute("SELECT *, NULL AS name FROM faces WHERE id = ?", (face_id,)).fetchone()
+            state.library.name_one_face(con, face, "Ann")
+        saved.touch()
+        state.finder.recognize(face_id)
+        write_details(state)
+
+    def kept(f):
+        con, library = database(f), f / "data/library"
+        assert not con.execute("SELECT 1 FROM faces WHERE unseen").fetchone()
+        assert not con.execute("SELECT 1 FROM photos WHERE unwritten OR replacing").fetchone()
+        assert not list(library.rglob(".*"))
+        rows = con.execute("SELECT name, look FROM faces LEFT JOIN people ON people.id = person_id WHERE faces.x = .6").fetchall()
+        assert len(rows) <= 1 and all(np.frombuffer(row["look"], np.float32).any() for row in rows)
+        if saved.exists():
+            assert [row["name"] for row in rows] == ["Ann"]
+        described(con, library)
+
+    stopped_everywhere(folder, tmp_path, draw, kept)
 
 
 @pytest.mark.parametrize("new", [{"description": "At the lake"}, {"date": {"k": "month", "y": 1980, "m": 6}, "description": "At the lake"}])

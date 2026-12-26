@@ -75,6 +75,7 @@ class Library:
     def __init__(self, config: Config, db: Database):
         self.config, self.db = config, db
         self.scan_lock = threading.Lock()
+        self.unwritten = threading.Event()  # tells `DetailsWriter` that there is a file to write
         self.status = {"running": False, "done": 0, "total": 0, "added": 0, "problems": 0, "finished_at": None, "note": None, "step": "", "file": None,
                        "error": None}
         for folder in (config.library, config.cache):
@@ -430,6 +431,7 @@ class Library:
         """
         with self.db.lock:
             self._old = self._new = self._ready = None
+            self._later = False
             try:
                 with self.db.write() as con:
                     yield con
@@ -443,6 +445,8 @@ class Library:
                 self._put_in_place(*self._ready)
             self._remove(self._old)
             self.note.unlink(missing_ok=True)
+            if self._later:
+                self.unwritten.set()
 
     def _moving(self, new: Path | None, old: Path | None = None) -> None:
         """Say which file is about to be made, and which one is to go. Call it inside `change()`, before making it."""
@@ -539,14 +543,15 @@ class Library:
             " AND born IS NOT NULL ORDER BY name", (photo_id,))} if date else {}
 
     def name_face(self, con, face, name: str) -> int:
-        """Name one face and tag the person in its photo. Call it inside `change()`; returns the change, to undo it."""
+        """Name one face and tag the person in its photo. Call it inside `change()`; returns the change, to undo it.
+        This only takes a moment, because the file is written afterwards."""
         change = self.snapshot(con, face["photo_id"])
         people = self.people_of(con, face["photo_id"])
         self.set_face(con, face["id"], name)
         if name.lower() not in (n.lower() for n in people):
-            self.update(con, face["photo_id"], people=[*people, name])
+            self.update(con, face["photo_id"], later=True, people=[*people, name])
         else:  # the file has the name already, but not where they are
-            self.update(con, face["photo_id"])
+            self.update(con, face["photo_id"], later=True)
         return change
 
     def name_one_face(self, con, face, name: str) -> int:
@@ -563,7 +568,7 @@ class Library:
         people = [n for n in before if n.lower() != gone or gone in there]
         if name.lower() not in (n.lower() for n in people):
             people.append(name)
-        self.update(con, face["photo_id"], **({"people": people} if people != before else {}))
+        self.update(con, face["photo_id"], later=True, **({"people": people} if people != before else {}))
         return change
 
     def remove_face(self, con, face) -> int | None:
@@ -578,7 +583,7 @@ class Library:
             other = con.execute("SELECT 1 FROM faces JOIN people ON people.id = person_id WHERE photo_id = ? AND name = ?",
                                 (face["photo_id"], face["name"])).fetchone()
             people = [n for n in before if n.lower() != face["name"].lower()]
-            self.update(con, face["photo_id"], **({} if other else {"people": people}))
+            self.update(con, face["photo_id"], later=True, **({} if other else {"people": people}))
         con.execute("UPDATE faces SET hidden = 1 WHERE id = ?", (face["id"],))
         return change
 
@@ -587,7 +592,7 @@ class Library:
         An empty row stays, so that its number is never used for another face."""
         self.remove_face(con, face)
         self.keep_apart(con, face["id"])
-        con.execute("UPDATE faces SET x = 0, y = 0, w = 0, h = 0, look = zeroblob(length(look)) WHERE id = ?", (face["id"],))
+        con.execute("UPDATE faces SET x = 0, y = 0, w = 0, h = 0, unseen = 0, look = zeroblob(length(look)) WHERE id = ?", (face["id"],))
 
     @staticmethod
     def keep_apart(con, face_id: int) -> None:
@@ -633,12 +638,13 @@ class Library:
         return con.execute("INSERT INTO changes (photo_id, before, created_at) VALUES (?, ?, ?)",
                            (photo_id, json.dumps(before), time.time())).lastrowid
 
-    def update(self, con, photo_id: int, renamed: tuple[str, str] | None = None, **new) -> str:
+    def update(self, con, photo_id: int, renamed: tuple[str, str] | None = None, later: bool = False, **new) -> str:
         """Set any of date, source, description, people and location, and write them all into the file.
 
         `renamed` says that someone has a new name, `found` and `regions` replace what the file said about people by
         itself, and `faces` puts the names on faces back as they were in a `snapshot`.
-        Without anything new, only the file is brought up to date. Call it once inside `change()`, which tidies up
+        Without anything new, only the file is brought up to date. With `later`, `DetailsWriter` writes the file, unless
+        more than its people changed. Call it once inside `change()`, which tidies up
         the file it replaces.
         """
         photo = self._photo(con, photo_id)
@@ -674,15 +680,17 @@ class Library:
                      time.time() if new else photo["modified_at"], json.dumps(found, ensure_ascii=False),
                      json.dumps(regions, ensure_ascii=False), photo_id))
 
+        if later and path == photo["path"] and place == old_place and (date, source, description) == (old_date, photo["source"], photo["description"]):
+            con.execute("UPDATE photos SET unwritten = 1 WHERE id = ?", (photo_id,))
+            self._later = True
+            return path
+
         current, final = self.config.library / photo["path"], self.config.library / path
         final.parent.mkdir(parents=True, exist_ok=True)
         working = self._working(photo_id, path)
         try:
             shutil.copyfile(current, working)
-            metadata.write(working, date, self.people_of(con, photo_id), description, source,
-                           clear_date=bool(old_date and not date), place=place, moved=place != old_place,
-                           details=metadata.person_entries(self.details_of(con, photo_id), found),
-                           faces=self.named_faces(con, photo_id), size=(photo["width"], photo["height"]), regions=regions)
+            metadata.write(working, **self._contents(con, photo_id), clear_date=bool(old_date and not date), moved=place != old_place)
             _to_disk(working)
             if final == current:  # `change()` puts it in place
                 self._ready = photo_id, path
@@ -699,6 +707,49 @@ class Library:
             log.error("Could not write %s: %s", photo["path"], error)
             raise Refused("The change could not be written into the photo, so nothing was changed.") from error
         return path
+
+    def _contents(self, con, photo_id: int) -> dict:
+        """What the database says that a photo's file should say, for `metadata.write`."""
+        photo = con.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
+        known = {key: json.loads(photo[key]) if photo[key] else None for key in ("date", "location", "people_found", "regions_found")}
+        return {"date": known["date"], "people": self.people_of(con, photo_id), "description": photo["description"],
+                "source": photo["source"], "place": known["location"],
+                "details": metadata.person_entries(self.details_of(con, photo_id), known["people_found"]),
+                "faces": self.named_faces(con, photo_id), "size": (photo["width"], photo["height"]), "regions": known["regions_found"]}
+
+    def write_file(self, photo_id: int) -> None:
+        """Bring the file of a photo marked `unwritten` up to date. The slow part is done without keeping others from
+        making changes. If this photo is changed meanwhile, it stays marked, to be written again."""
+        waiting = "SELECT path FROM photos WHERE id = ? AND unwritten = 1"
+        with self.change() as con:
+            photo = con.execute(waiting, (photo_id,)).fetchone()
+            if not photo:  # another change has written it meanwhile
+                return
+            self._photo(con, photo_id)
+            contents = self._contents(con, photo_id)
+        path = photo["path"]
+        working = self._working(photo_id, path)
+        making = working.with_name(f".{photo_id}.working.next{working.suffix}")
+        try:
+            shutil.copyfile(self.config.library / path, making)
+            metadata.write(making, **contents)
+            _to_disk(making)
+            with self.change() as con:
+                photo = con.execute(waiting, (photo_id,)).fetchone()
+                if not photo or photo["path"] != path or self._contents(con, photo_id) != contents:
+                    return
+                self._ready = photo_id, path
+                con.execute("UPDATE photos SET unwritten = 0, replacing = 1 WHERE id = ?", (photo_id,))
+                for made, place in ((metadata.sidecar(making), metadata.sidecar(working)), (making, working)):
+                    if made.exists():
+                        os.replace(made, place)
+        except FileNotFoundError:
+            with self.db.read() as con:
+                photo = con.execute(waiting, (photo_id,)).fetchone()
+            if photo and photo["path"] == path:  # it was not moved or deleted, but is gone
+                raise
+        finally:
+            self._remove(making)
 
     @staticmethod
     def _box_goes(box: dict, gone: set[str], renamed: tuple[str, str] | None) -> bool:
@@ -757,6 +808,7 @@ class DetailsWriter(Job):
         super().__init__()
         self.db, self.library = db, library
         self.status["problems"] = 0
+        self.hurry = library.unwritten
 
     def left(self, con) -> int:
         return con.execute("SELECT count(*) FROM photos WHERE unwritten = 1").fetchone()[0]
@@ -770,13 +822,14 @@ class DetailsWriter(Job):
         for photo_id in ids:
             if stopping and stopping.is_set():
                 return
+            with self.db.read() as con:
+                photo = con.execute("SELECT path FROM photos WHERE id = ?", (photo_id,)).fetchone()
+            if not photo:  # it was deleted
+                continue
+            self.status["file"] = photo["path"]
             try:
-                with self.library.change() as con:
-                    photo = con.execute("SELECT path FROM photos WHERE id = ? AND unwritten = 1", (photo_id,)).fetchone()
-                    if photo:  # else another change has written it meanwhile
-                        self.status["file"] = photo["path"]
-                        self.library.update(con, photo_id)
-            except (Refused, OSError, subprocess.SubprocessError) as error:
+                self.library.write_file(photo_id)
+            except (Refused, metadata.MetadataError, OSError, subprocess.SubprocessError) as error:
                 log.warning("Could not write people into %s: %s", photo["path"], error)
                 self.status["problems"] += 1
                 with self.db.write() as con:  # 2 marks files that could not be written, which `retry_failed` tries again

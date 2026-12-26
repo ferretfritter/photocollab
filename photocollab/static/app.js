@@ -514,15 +514,17 @@ function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
   const input = h('input.field', { list: 'people', maxLength: 100, required: true, autocomplete: 'off', placeholder: 'Type a name', 'aria-label': 'Who is this?' });
   const save = h('button.button.primary', { type: 'submit' }, 'Save'), hint = h('span.hint', { role: 'status' }, 'Checking who this could be...');
   const open = () => sheet.isConnected; // not after going to another photo, which leaves the face without a name
-  let face, saving, busy = false, cancelled = false;
-  const add = () => { saving = api('POST', `/photos/${photo.id}/faces`, drawn); saving.then(found, failed); return saving; };
+  let face, saving, busy = false, cancelled = false, left = false;
+  // The face is saved first, which is quick, so that a name never has to wait for the recognition.
+  const add = () => { saving = api('POST', `/photos/${photo.id}/faces`, drawn); saving.then(added, failed); return saving; };
   const failed = (error) => { saving = null; if (cancelled) return; if (open()) hint.replaceChildren(error.message); else toast(error.message); };
-  const found = async (added) => {
-    face = { ...added, photo: photo.id };
-    if (cancelled) return attempt(() => api('DELETE', `/faces/${face.id}`));
-    const guess = face.name || (face.clear && (await api('GET', `/faces/${face.id}`).catch(() => null))?.guess);
+  const added = async ({ id }) => {
+    face = { id, photo: photo.id };
+    if (cancelled) return attempt(() => api('DELETE', `/faces/${id}`));
+    const seen = await api('POST', `/faces/${id}/recognize`).catch(() => null), guess = seen?.name || seen?.guess;
+    if (left && guess && state.big && state.photo?.id === photo.id && !$('.tag.typing')) return refresh(); // shows the suggestion
     if (busy || !open()) return;
-    hint.replaceChildren(guess ? button(`✓ ${guess}`, () => give(guess), 'button', { 'aria-label': `Yes, this is ${guess}` }) : face.clear ? 'Nobody known looks like this.' : 'Not clear enough to recognize.');
+    hint.replaceChildren(guess ? button(`✓ ${guess}`, () => give(guess), 'button', { 'aria-label': `Yes, this is ${guess}` }) : seen?.clear ? 'Nobody known looks like this.' : seen ? 'Not clear enough to recognize.' : '');
     put();
   };
   const give = async (name) => {
@@ -530,10 +532,8 @@ function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
     busy = save.disabled = true;
     save.textContent = 'Saving...';
     try {
-      await (saving ?? add()); // the name waits until there is a face to give it to
-      const known = face?.name?.toLowerCase() === name.toLowerCase();
-      if (!known) await giveName({ ...face, photo: photo.id }, name, false);
-      else { await refresh(); toast(`Saved as ${face.name}, in this photo only.`); }
+      await (saving ?? add());
+      await giveName(face, name, false);
       close();
     } catch (error) {
       busy = save.disabled = false;
@@ -543,7 +543,7 @@ function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
   };
   const close = () => { node.remove(); framed.style.marginBottom = ''; stop(); };
   const cancel = () => { if (busy) return; cancelled = true; close(); if (face) attempt(() => api('DELETE', `/faces/${face.id}`)); };
-  const leave = async () => { if (busy) return; busy = true; try { await (saving ?? add()); await refresh(); close(); } catch { busy = false; } }; // the hint says what went wrong
+  const leave = async () => { if (busy) return; busy = left = true; try { await (saving ?? add()); await refresh(); close(); } catch { busy = left = false; } }; // the hint says what went wrong
   const node = h('.tag.typing.new', { onkeydown: (event) => { if (event.key === 'Escape') cancel(); } },
     h('form', { onsubmit: (event) => { event.preventDefault(); give(input.value.trim()); } }, input, save), hint);
   const put = () => { // below the frame, or above it where there is no room
