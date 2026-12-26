@@ -472,12 +472,11 @@ async function giveName(face, name, all) {
 
 // Says that a face is not who the app thinks, and then asks who it is, on the frame itself if the answer was given there.
 async function notThem(face, all, onFrame) {
-  const name = face.guess, { ids, enough } = await api('POST', `/faces/${face.id}/reject`, { name, everyone: all });
+  const name = face.guess, { ids } = await api('POST', `/faces/${face.id}/reject`, { name, everyone: all });
   await refresh();
-  toast(enough ? 'No more names will be suggested for this face.' : `You will not be asked again whether this is ${name}.`, () => api('POST', '/faces/unreject', { name, ids }));
-  if (onFrame) { // another guess gets its own answer
-    if (!state.photo?.faces.find((f) => f.id === face.id)?.guess) typeNameOf(face.id);
-  } else if (!all && state.photo?.id === face.photo) edit({ face: face.id });
+  toast('No more names will be suggested for this face.', () => api('POST', '/faces/unreject', { name, ids }));
+  if (onFrame) typeNameOf(face.id);
+  else if (!all && state.photo?.id === face.photo) edit({ face: face.id });
   if (all && state.view === 'face') $('#group-name')?.focus();
 }
 

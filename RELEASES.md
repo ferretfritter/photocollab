@@ -2,6 +2,12 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.13 (2026-12-26)
+
+### Changed
+- After one **✕** on "Is this ...?", no other name is suggested for that face. You can type the name, or leave the face
+  without one.
+
 ## 0.9.12 (2026-12-26)
 
 ### New

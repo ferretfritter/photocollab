@@ -5,7 +5,6 @@ import re
 import secrets
 import threading
 import time
-from collections import Counter
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -19,7 +18,7 @@ from . import __version__, addresses, auth, background, dates, maps, places, pro
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
-from .faces import ENOUGH, FaceFinder, guesses
+from .faces import FaceFinder, guesses
 from .library import SIZES, DetailsWriter, Library, Refused, clean_name, clean_source, clean_text
 from .tasks import Item, Tasks
 
@@ -730,25 +729,24 @@ def create_app(config: Config | None = None) -> FastAPI:
             f" WHERE o.group_id = f.group_id AND NOT o.hidden AND {where}) AS photos FROM faces f"
             " LEFT JOIN people ON people.id = person_id WHERE f.photo_id = ? AND NOT hidden ORDER BY x", (*args, photo_id))]
         maybe = likely(con, user, [face["group_id"] for face in faces if not face["name"]])
-        wrong = {(row["face_id"], row["name"].lower()) for row in con.execute(
-            "SELECT face_id, r.name FROM face_rejects r JOIN faces ON faces.id = face_id WHERE photo_id = ?", (photo_id,))}
+        wrong = {row[0] for row in con.execute(
+            "SELECT face_id FROM face_rejects JOIN faces ON faces.id = face_id WHERE photo_id = ?", (photo_id,))}
         add_guesses(faces, people, maybe, wrong)
         return [{key: value for key, value in face.items() if key != "group_id"} for face in faces]
 
-    def add_guesses(faces: list[dict], people: list[str], maybe: dict[int, list[str]], wrong: set[tuple[int, str]]) -> None:
+    def add_guesses(faces: list[dict], people: list[str], maybe: dict[int, list[str]], wrong: set[int]) -> None:
         """Say who each unnamed face of one photo may be: someone it looks like and who is not in the photo already."""
         unnamed = [face for face in faces if not face["name"]]
         taken = {face["name"] for face in faces}
         loose = [name for name in people if name not in taken]  # tagged by typing, without choosing a face
-        tries = Counter(face_id for face_id, _ in wrong)
         for face in faces:
-            if face["name"] or tries[face["id"]] >= ENOUGH:
+            if face["name"] or face["id"] in wrong:  # after one wrong name, no more are suggested
                 face["guess"] = None
                 continue
             names = maybe.get(face["group_id"], [])
             if len(unnamed) == len(loose) == 1:
                 names = [*names, loose[0]]
-            face["guess"] = next((n for n in names if n not in taken and (face["id"], n.lower()) not in wrong), None)
+            face["guess"] = next((n for n in names if n not in taken), None)
 
     def to_name(user: dict) -> str:
         """SQL for the faces that still need an answer. A relative who suggested a name has given theirs."""
@@ -769,7 +767,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             people.setdefault(row["photo_id"], []).append(row["name"])
         photos = {photo: photos[photo] for photo in set(waiting.values())}
         maybe = likely(con, user, list({face["group_id"] for faces in photos.values() for face in faces if not face["name"]}))
-        wrong = {(row["face_id"], row["name"].lower()) for row in con.execute("SELECT face_id, name FROM face_rejects")}
+        wrong = {row[0] for row in con.execute("SELECT face_id FROM face_rejects")}
         for photo, faces in photos.items():
             add_guesses(faces, people.get(photo, []), maybe, wrong)
         return {photo for photo, faces in photos.items() if any(face["guess"] and face["id"] in waiting for face in faces)}
@@ -860,7 +858,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.post("/api/faces/{face_id}/reject")
     def reject_name(face_id: int, body: NotThem, user=Depends(owner)):
-        """Say that a face, or with `everyone` its whole group, is not this person, so that it is not asked again."""
+        """Say that a face, or with `everyone` its whole group, is not this person, so that no more names are suggested for it."""
         name = clean_name(body.name)
         with db.write() as con:
             face = find_face(con, user, face_id)
@@ -871,8 +869,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 + " AND id NOT IN (SELECT face_id FROM face_rejects WHERE name = ?)",
                 (face["group_id"] if body.everyone else face_id, name))]
             con.executemany("INSERT INTO face_rejects VALUES (?, ?, ?)", [(i, name, body.everyone) for i in ids])
-            tries = con.execute("SELECT count(*) FROM face_rejects WHERE face_id = ?", (face_id,)).fetchone()[0]
-            return {"ids": ids, "enough": tries >= ENOUGH}
+            return {"ids": ids}
 
     @app.post("/api/faces/unreject")
     def unreject_name(body: NotThemAfterAll, _=Depends(owner)):
