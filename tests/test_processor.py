@@ -22,12 +22,15 @@ class Card:
     def get_providers(self):
         return self.providers
 
+    def get_inputs(self):
+        return self.real.get_inputs()
+
     def run(self, outputs, inputs):
         if processor.GPU in self.providers and self.broken:
             raise RuntimeError("CUDA out of memory")
-        return self.real.run(outputs, inputs)
+        return [out + self.wrong for out in self.real.run(outputs, inputs)] if processor.GPU in self.providers else self.real.run(outputs, inputs)
 
-    broken = False
+    broken, wrong = False, 0
 
 
 @pytest.fixture
@@ -35,6 +38,7 @@ def card(monkeypatch):
     monkeypatch.setattr(processor, "graphics_card", lambda: ("NVIDIA Pretend 3060", None))
     monkeypatch.setattr(processor.onnxruntime, "InferenceSession", Card)
     monkeypatch.setattr(Card, "broken", False)
+    monkeypatch.setattr(Card, "wrong", 0)
     return Card
 
 
@@ -60,6 +64,13 @@ def test_the_cpu_takes_over_when_the_libraries_do_not_load(card, monkeypatch):
     monkeypatch.setattr(card, "get_providers", lambda self: [processor.CPU])
     model = processor.Model(YUNET)
     assert model.processor["gpu"] is None and "did not start" in model.processor["why"]
+
+
+@pytest.mark.parametrize("wrong", [.5, float("nan")])
+def test_a_card_that_calculates_wrongly_is_not_used(card, wrong):
+    card.wrong = wrong
+    model = processor.Model(YUNET)
+    assert model.processor["gpu"] is None and "other results" in model.processor["why"]
 
 
 @pytest.mark.parametrize("can_use, name, problem, expected", [

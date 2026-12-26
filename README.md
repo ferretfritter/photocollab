@@ -44,7 +44,8 @@ same on the processor (CPU), only slower.
    ```
 
 3. Click the panel at the bottom left. Each job says whether it is running on the GPU or the CPU, and why if the GPU
-   could not be used. If the card fails while it is working, the CPU takes over.
+   could not be used. The card is only used if it gives the same results as the CPU,
+   and if it fails while it is working, the CPU takes over.
 
 This image is about 3 GB larger, because it contains NVIDIA's libraries. It needs driver 525 or newer, or 570 for the
 RTX 50 series. If the server has no working NVIDIA driver, the app does not start with these lines, so leave them out then.

@@ -10,6 +10,7 @@ import os
 import threading
 from pathlib import Path
 
+import numpy as np
 import onnxruntime
 
 log = logging.getLogger("photocollab")
@@ -63,6 +64,18 @@ def graphics_card() -> tuple[str | None, str | None]:
     return name, problem
 
 
+def _agree(one: onnxruntime.InferenceSession, other: onnxruntime.InferenceSession) -> bool:
+    """Whether two sessions of a model give practically the same results. New faces are compared with those found earlier."""
+    noise = np.random.default_rng(1)
+    inputs = {part.name: noise.uniform(-1, 1, [side if isinstance(side, int) else 320 for side in part.shape]).astype(np.float32)
+              for part in one.get_inputs()}
+    for a, b in zip(one.run(None, inputs), other.run(None, inputs)):
+        a, b = a.ravel(), b.ravel()
+        if not np.linalg.norm(a - b) <= 0.02 * np.linalg.norm(b) + 1e-3:  # also when something is not a number
+            return False
+    return True
+
+
 class Model:
     """A model that is ready to run. It can be used by several threads at once."""
 
@@ -85,9 +98,13 @@ class Model:
                 # Exact enough to give the same results as the CPU, and without trying out every way to calculate for each size.
                 session = onnxruntime.InferenceSession(str(self.path), options, providers=[
                     (GPU, {"use_tf32": "0", "cudnn_conv_algo_search": "HEURISTIC", "arena_extend_strategy": "kSameAsRequested"}), CPU])
-                if GPU in session.get_providers():
+                if GPU not in session.get_providers():
+                    self.gpu, self.why = None, "NVIDIA's libraries did not start. The container log has the details"
+                elif not _agree(session, onnxruntime.InferenceSession(str(self.path), options, providers=[CPU])):
+                    log.warning("The GPU does not calculate %s like the CPU, so it is not used", self.path.name)
+                    self.gpu, self.why = None, "The GPU gave other results than the CPU, so it is not used"
+                else:
                     return session
-                self.gpu, self.why = None, "NVIDIA's libraries did not start. The container log has the details"
             except Exception as error:
                 self._give_up(error)
         return onnxruntime.InferenceSession(str(self.path), options, providers=[CPU])
