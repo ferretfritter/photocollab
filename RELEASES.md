@@ -2,7 +2,7 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
-## 0.7.0 (not published yet)
+## 0.7.0 (2026-12-25)
 
 ### New
 - On the Places page, moving the mouse from left to right across a place shows the photos taken there.
