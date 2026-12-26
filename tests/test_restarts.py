@@ -1,0 +1,299 @@
+"""Stops PhotoCollab dead at many moments of each job, starts it again and checks that nothing is lost, doubled or half done."""
+import os
+import re
+import sqlite3
+import sys
+import traceback
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+import photocollab
+from photocollab import metadata
+from photocollab.config import Config
+from photocollab.faces import Face
+from photocollab.main import create_app
+
+from .test_app import HEADERS, make_photo
+
+APP = str(Path(photocollab.__file__).parent)
+STOPS = int(os.environ.get("STOPS", 12))  # how many moments to try for each job; use a large number to try them all
+
+
+class Faces:
+    def find(self, path):
+        with Image.open(path) as image:
+            shade = image.convert("RGB").getpixel((5, 5))[0]
+        look = np.eye(8, dtype=np.float32)[0 if shade < 100 else 1]
+        return [Face(.1, .2, .2, .3, 100, look)]
+
+
+class Contents:
+    def picture(self, path):
+        with Image.open(path) as image:
+            image.load()
+        return np.ones(4, np.float32) / 2
+
+
+def start(folder):
+    app = create_app(Config(source=folder / "photos", data=folder / "data", scan_minutes=0))
+    app.state.finder.engine, app.state.contents.engine = Faces(), Contents()
+    return app.state
+
+
+def import_photos(state):
+    state.library.scan()
+
+
+def look_at_photos(state):
+    state.contents.look()
+    state.finder.look()
+
+
+def write_details(state):
+    state.writer.look()
+
+
+def work(state):
+    import_photos(state)
+    look_at_photos(state)
+    write_details(state)
+
+
+def in_child(action, stop_at=None):
+    """Do something in a process of its own that dies at the given line of our code. Returns how many lines it ran, or None if it died."""
+    out, into = os.pipe()
+    pid = os.fork()
+    if not pid:
+        code, lines = 1, 0
+
+        def step(frame, event, _):
+            nonlocal lines
+            if not frame.f_code.co_filename.startswith(APP):
+                return None
+            if event == "line":
+                lines += 1
+                if lines == stop_at:
+                    os._exit(9)
+            return step
+
+        try:
+            sys.settrace(step)
+            action()
+            sys.settrace(None)
+            os.write(into, str(lines).encode())
+            code = 0
+        except BaseException:
+            sys.settrace(None)
+            traceback.print_exc()
+        finally:
+            os._exit(code)
+    os.close(into)
+    with os.fdopen(out) as result:
+        lines = result.read()
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    assert code in (0, 9)
+    return int(lines) if code == 0 else None
+
+
+def database(folder):
+    con = sqlite3.connect(folder / "data/photocollab.db")
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def check(folder):
+    """Every photo is there once, whole, and was looked at by every job."""
+    con, library = database(folder), folder / "data/library"
+    photos = con.execute("SELECT * FROM photos").fetchall()
+    files = {str(p.relative_to(library)) for p in library.rglob("*") if p.is_file()}
+    assert files == {p["path"] for p in photos} | {p["path"] + ".xmp" for p in photos if p["path"].endswith(".bmp") and p["description"]}
+    assert len(photos) == len({p["sha256"] for p in photos}) == len(list((folder / "photos").glob("*.*"))) - 1  # one is an exact copy
+    assert not list((folder / "data/cache").rglob("*.tmp"))
+    for photo in photos:
+        for path in (library / photo["path"], folder / f"data/cache/{photo['id'] % 256:02x}/{photo['id']}-thumb.webp"):
+            with Image.open(path) as image:
+                image.load()
+        assert not photo["unwritten"] and not photo["replacing"] and photo["location_checked"] and photo["people_found"] is not None
+        for table, times in (("face_scans", 1), ("contents", 1), ("faces", 1)):
+            assert con.execute(f"SELECT count(*) FROM {table} WHERE photo_id = ?", (photo["id"],)).fetchone()[0] == times
+    assert con.execute("SELECT count(*) FROM seen_files").fetchone()[0] == len(list((folder / "photos").glob("*.*")))
+    return con, library
+
+
+def described(con, library):
+    """What the files say about their people, which must be what the database says."""
+    for photo in con.execute("SELECT * FROM photos").fetchall():
+        tags = metadata.read([library / photo["path"]])[str(library / photo["path"])]
+        names = [row[0] for row in con.execute("SELECT name FROM people JOIN photo_people ON person_id = id WHERE photo_id = ?", (photo["id"],))]
+        written = tags.get("PersonInImage", [])
+        assert ([written] if isinstance(written, str) else written) == names
+        details = [entry.get("PersonDescription") for entry in metadata.found_people(tags)]
+        assert details == [row[0] or None for row in con.execute(
+            "SELECT description FROM people JOIN photo_people ON person_id = id WHERE photo_id = ?", (photo["id"],))]
+
+
+@pytest.fixture
+def folder(tmp_path):
+    base = tmp_path / "base"
+    make_photo(base / "photos/19780701-120100_s_sc.jpg", 20)
+    make_photo(base / "photos/beach.jpg", 40)
+    make_photo(base / "photos/lake.png", 160)
+    make_photo(base / "photos/lake again.png", 160)
+    return base
+
+
+def copies(folder, tmp_path, lines):
+    """Fresh copies of a folder, each with the moment to stop at."""
+    moments = sorted({round(1 + i * (lines - 1) / max(1, min(STOPS, lines) - 1)) for i in range(min(STOPS, lines))})
+    for moment in moments:
+        copy = tmp_path / "copy"
+        os.system(f"rm -rf '{copy}' && cp -a '{folder}' '{copy}'")
+        yield copy, moment
+
+
+def stopped_everywhere(folder, tmp_path, job, then):
+    whole = tmp_path / "whole"
+    os.system(f"cp -a '{folder}' '{whole}'")
+    lines = in_child(lambda: job(whole))
+    for copy, moment in copies(folder, tmp_path, lines):
+        in_child(lambda: job(copy), moment)
+        in_child(lambda: work(start(copy)))
+        try:
+            then(copy)
+        except Exception as error:
+            raise AssertionError(f"Stopped at line {moment} of {lines}: {error!r}") from error
+
+
+def test_stopped_while_importing(folder, tmp_path):
+    stopped_everywhere(folder, tmp_path, lambda f: import_photos(start(f)), check)
+
+
+def test_stopped_while_looking_at_photos(folder, tmp_path):
+    """Someone is known already, so a new photo of them is also tagged and written."""
+    in_child(lambda: name_mary(folder))
+    make_photo(folder / "photos/19790101-000100_s_sc.jpg", 60)
+
+    def look(f):
+        state = start(f)
+        import_photos(state)
+        look_at_photos(state)
+
+    def tagged(f):
+        con, library = check(f)
+        assert con.execute("SELECT count(*) FROM photo_people").fetchone()[0] == 3
+        described(con, library)
+
+    stopped_everywhere(folder, tmp_path, look, tagged)
+
+
+def client(state_folder):
+    app = create_app(Config(source=state_folder / "photos", data=state_folder / "data", scan_minutes=0))
+    app.state.finder.engine, app.state.contents.engine = Faces(), Contents()
+    return app, TestClient(app, headers=HEADERS)
+
+
+def name_mary(folder):
+    app, owner = client(folder)
+    owner.post("/api/setup", json={"username": "Owner", "password": "long enough"})
+    work(app.state)
+    with app.state.db.read() as con:
+        face = con.execute("SELECT faces.id FROM faces JOIN photos ON photos.id = photo_id WHERE original = 'beach.jpg'").fetchone()[0]
+    assert owner.post(f"/api/faces/{face}/name", json={"name": "Mary"}).status_code == 200
+
+
+def test_stopped_while_writing_details(folder, tmp_path):
+    def describe():
+        name_mary(folder)
+        state = start(folder)
+        with state.db.write() as con:
+            state.library.set_details(con, con.execute("SELECT id FROM people").fetchone()[0], "Born Smith", [])
+
+    in_child(describe)
+    stopped_everywhere(folder, tmp_path, lambda f: write_details(start(f)), lambda f: described(*check(f)))
+
+
+@pytest.mark.parametrize("new", [{"description": "At the lake"}, {"date": {"k": "month", "y": 1980, "m": 6}, "description": "At the lake"}])
+def test_stopped_while_saving_a_change(folder, tmp_path, new):
+    """A change is either made in both the database and the file, or in neither."""
+    make_photo(folder / "photos/old.bmp", 200)
+    in_child(lambda: work(start(folder)))
+
+    def save(f):
+        state = start(f)
+        for photo_id in (1, 2, 3, 4):
+            with state.library.change() as con:
+                state.library.snapshot(con, photo_id)
+                state.library.update(con, photo_id, **new)
+
+    def same(f):
+        con, library = check(f)
+        for photo in con.execute("SELECT * FROM photos").fetchall():
+            path = library / photo["path"]
+            path = metadata.sidecar(path) if path.suffix == ".bmp" and photo["description"] else path
+            assert metadata.read([path])[str(path)].get("Description", "") == photo["description"]
+            assert (photo["description"] != "") == (con.execute("SELECT count(*) FROM changes WHERE photo_id = ?", (photo["id"],)).fetchone()[0] == 1)
+
+    stopped_everywhere(folder, tmp_path, save, same)
+
+
+def test_stopped_while_refiling(folder, tmp_path):
+    """Photos whose date was not understood by an older version are filed again."""
+    in_child(lambda: work(start(folder)))
+    con = database(folder)
+    (row,) = con.execute("SELECT * FROM photos WHERE original LIKE '1978%'").fetchall()
+    os.rename(folder / "data/library" / row["path"], folder / "data/library/Undated/x.jpg")
+    con.execute("UPDATE photos SET path = 'Undated/x.jpg', date = NULL, location_checked = 0, people_found = NULL WHERE id = ?", (row["id"],))
+    con.commit()
+    con.close()
+
+    def filed(f):
+        con, _ = check(f)
+        assert con.execute("SELECT path FROM photos WHERE original LIKE '1978%'").fetchone()[0] == row["path"]
+
+    stopped_everywhere(folder, tmp_path, lambda f: import_photos(start(f)), filed)
+
+
+def test_tidying_leaves_other_files(folder):
+    in_child(lambda: work(start(folder)))
+    library = folder / "data/library"
+    (library / "mine.jpg").write_text("not from PhotoCollab")
+    (library / ".DS_Store").write_text("")
+    (library / ".5.working.jpg").write_text("half")
+    start(folder)
+    assert (library / "mine.jpg").exists() and (library / ".DS_Store").exists() and not (library / ".5.working.jpg").exists()
+
+
+def test_failed_files_are_listed_and_tried_again(folder):
+    broken = folder / "photos/broken.jpg"
+    good = (folder / "photos/beach.jpg").read_bytes()
+    broken.write_bytes(b"x" * len(good) + b"y")
+    os.utime(broken, (1e9, 1e9))
+    app, owner = client(folder)
+    owner.post("/api/setup", json={"username": "Owner", "password": "long enough"})
+    app.state.contents.engine = None
+    work_without = app.state
+    work_without.library.scan()
+    work_without.contents.look()
+    failed = owner.get("/api/library").json()["failed"]
+    assert failed["count"] == 4
+    assert {"file": "broken.jpg", "what": "Not copied", "why": "The file is damaged or is not really a photo."} in failed["files"]
+    assert TestClient(app, headers=HEADERS).post("/api/retry").status_code == 401
+
+    app.state.contents.engine = Contents()
+    broken.write_bytes(good + b"y")  # as long as before, with the same time
+    os.utime(broken, (1e9, 1e9))
+    app.state.library.scan()
+    assert owner.get("/api/library").json()["failed"]["count"] == 4  # not again at every scan
+    work(start(folder))
+    assert owner.get("/api/library").json()["failed"] == {"count": 0, "files": []}
+    assert len(owner.get("/api/photos").json()["photos"]) == 4
+
+
+def test_releases_are_kept():
+    """The version in the app is the newest one in the list of releases."""
+    text = (Path(__file__).parents[1] / "RELEASES.md").read_text()
+    assert re.search(r"^## (\S+)", text, re.M)[1] == photocollab.__version__

@@ -1,0 +1,13 @@
+# Working on PhotoCollab
+
+- This repository is public. Never put names of family members, folders, servers or other private details in code,
+  tests, commit messages or documents.
+- Every push to `main` publishes an image that people install. Before each one:
+  1. Raise `__version__` in `photocollab/__init__.py`: the last number for fixes, the middle one for features.
+  2. Add that version at the top of `RELEASES.md`, with the date and what is new, changed and fixed, in plain
+     language for the people who use the app. A test checks that both have the same version.
+  3. Pushes that change nothing in the image can have `[skip ci]` in the commit message instead.
+- Leave the version in `pyproject.toml` alone. Changing that file makes everyone download the models again.
+- Work that runs in the background must be safe to stop at any moment. `tests/test_restarts.py` stops each job at many
+  moments; `STOPS=100000 uv run pytest -n 4 tests/test_restarts.py` tries every one.
+- The originals are never changed. Everything is done to the copies.

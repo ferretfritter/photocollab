@@ -54,6 +54,23 @@ def clean_name(value) -> str:
     return name
 
 
+def _to_disk(path: Path) -> None:
+    """Make sure a file outlasts a power cut before the database counts on it."""
+    with path.open("rb") as file:
+        os.fsync(file.fileno())
+
+
+def _why(problem: str) -> str:
+    """An error in words that help the owner."""
+    for sign, text in (("cannot identify image", "The file is damaged or is not really a photo."),
+                       ("truncated", "The file is damaged: its end is missing."),
+                       ("[Errno 13]", "PhotoCollab is not allowed to read the file."),
+                       ("[Errno 28]", "The disk is full.")):
+        if sign in problem:
+            return text
+    return problem
+
+
 class Library:
     def __init__(self, config: Config, db: Database):
         self.config, self.db = config, db
@@ -62,6 +79,54 @@ class Library:
                        "error": None}
         for folder in (config.library, config.cache):
             folder.mkdir(parents=True, exist_ok=True)
+        self.note = config.library / ".moving"
+        try:
+            self._tidy()
+        except OSError:
+            log.exception("Could not tidy up after the last stop")
+        self.retry_failed()
+
+    # ---- starting again --------------------------------------------------
+
+    def _tidy(self) -> None:
+        """Finish or take back the change that was being made if PhotoCollab was stopped in the middle of one.
+
+        Only files that PhotoCollab was working on are removed, never others it does not know.
+        """
+        with self.db.read() as con:
+            for row in con.execute("SELECT id, path FROM photos WHERE replacing").fetchall():
+                self._put_in_place(row["id"], row["path"])
+            try:
+                moving = json.loads(self.note.read_text())
+            except (FileNotFoundError, ValueError):  # it was stopped before any file was moved
+                moving = []
+            for path in moving:
+                if not con.execute("SELECT 1 FROM photos WHERE path = ?", (path,)).fetchone():
+                    self._remove(self.config.library / path)
+        self.note.unlink(missing_ok=True)
+        for path in self.config.library.rglob(".*"):
+            if re.match(r"\.(incoming\.|\d+\.working\.)", path.name):
+                path.unlink(missing_ok=True)
+        for path in self.config.cache.glob("*/*.tmp"):
+            path.unlink(missing_ok=True)
+
+    def retry_failed(self) -> None:
+        """Give every file that could not be copied, looked at or written another try."""
+        with self.db.write() as con:
+            for table in ("seen_files", "face_scans", "contents"):
+                con.execute(f"DELETE FROM {table} WHERE problem IS NOT NULL")
+            con.execute("UPDATE photos SET unwritten = 1 WHERE unwritten = 2")
+
+    @staticmethod
+    def failed(con, limit: int = 100) -> dict:
+        """The files that something went wrong with, for the owner."""
+        rows = con.execute(
+            "SELECT original AS file, 'Not copied' AS what, problem FROM seen_files WHERE problem IS NOT NULL"
+            " UNION ALL SELECT name, 'Not searched for faces', problem FROM face_scans JOIN photos ON id = photo_id WHERE problem IS NOT NULL"
+            " UNION ALL SELECT name, 'Not included in search by what photos show', problem FROM contents JOIN photos ON id = photo_id"
+            " WHERE problem IS NOT NULL"
+            " UNION ALL SELECT name, 'People''s details not written into the file', '' FROM photos WHERE unwritten = 2").fetchall()
+        return {"count": len(rows), "files": [{"file": row["file"], "what": row["what"], "why": _why(row["problem"])} for row in rows[:limit]]}
 
     # ---- filenames -------------------------------------------------------
 
@@ -201,10 +266,9 @@ class Library:
                             (path, Path(path).name, *self._date_columns(date), row["id"]))
                 if path != row["path"]:
                     current, final = self.config.library / row["path"], self.config.library / path
-                    final.parent.mkdir(parents=True, exist_ok=True)
-                    self._new = final
+                    self._moving(final, current)
                     shutil.copyfile(current, final)
-                    self._old = current
+                    _to_disk(final)
             moved += 1
         if moved:
             log.info("Read better dates from the names of %d photos", moved)
@@ -239,6 +303,7 @@ class Library:
         problem = None
         try:
             shutil.copyfile(original, incoming)
+            _to_disk(incoming)
             with incoming.open("rb") as file:
                 digest = hashlib.file_digest(file, "sha256").hexdigest()
             with self.db.read() as con:
@@ -290,26 +355,21 @@ class Library:
         people = list(people) if isinstance(people, list) else [people]
         details = metadata.found_people(tags)
         people += [entry["PersonName"] for entry in details if 0 < len(entry.get("PersonName", "").strip()) <= 100]
-        now, placed = time.time(), None
-        try:
-            with self.db.write() as con:
-                path = self.choose_path(con, date, source, name)
-                photo_id = con.execute(
-                    "INSERT INTO photos (sha256, original, path, name, width, height, date, date_label, taken, year, source,"
-                    " description, added_at, modified_at, location, location_label, location_checked, people_found)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
-                    (digest, name, path, Path(path).name, width, height, *self._date_columns(date), source,
-                     description, now, now, *self._location_columns(metadata.location(tags)),
-                     json.dumps(details, ensure_ascii=False))).lastrowid
-                self._set_people(con, photo_id, [str(p) for p in people])
-                placed = self.config.library / path
-                placed.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(incoming, placed)
-                preview.save(self._cache_path(photo_id, "thumb"), quality=82)
-        except BaseException:
-            if placed:
-                placed.unlink(missing_ok=True)
-            raise
+        now = time.time()
+        with self.change() as con:
+            path = self.choose_path(con, date, source, name)
+            photo_id = con.execute(
+                "INSERT INTO photos (sha256, original, path, name, width, height, date, date_label, taken, year, source,"
+                " description, added_at, modified_at, location, location_label, location_checked, people_found)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
+                (digest, name, path, Path(path).name, width, height, *self._date_columns(date), source,
+                 description, now, now, *self._location_columns(metadata.location(tags)),
+                 json.dumps(details, ensure_ascii=False))).lastrowid
+            self._set_people(con, photo_id, [str(p) for p in people])
+            placed = self.config.library / path
+            self._moving(placed)
+            os.replace(incoming, placed)
+            preview.save(self._cache_path(photo_id, "thumb"), quality=82)
 
     def _cache_path(self, photo_id: int, size: str) -> Path:
         folder = self.config.cache / f"{photo_id % 256:02x}"
@@ -348,20 +408,46 @@ class Library:
 
     @contextmanager
     def change(self):
-        """A database change that may also move one photo's file.
+        """A database change that may also move or replace one photo's file.
 
-        The old file is removed only after the database has the new path, and
-        the new one is taken away if it never gets there.
+        The old file is removed only after the database has the change, and the new one is taken away if it never
+        gets there. `_tidy` does the same at the next start if PhotoCollab is stopped in between.
         """
         with self.db.lock:
-            self._old = self._new = None
+            self._old = self._new = self._ready = None
             try:
                 with self.db.write() as con:
                     yield con
             except BaseException:
                 self._remove(self._new)
+                if self._ready:
+                    self._remove(self._working(*self._ready))
+                self.note.unlink(missing_ok=True)
                 raise
+            if self._ready:
+                self._put_in_place(*self._ready)
             self._remove(self._old)
+            self.note.unlink(missing_ok=True)
+
+    def _moving(self, new: Path, old: Path | None = None) -> None:
+        """Say which file is about to be made, and which one is to go. Call it inside `change()`, before making it."""
+        new.parent.mkdir(parents=True, exist_ok=True)
+        self.note.write_text(json.dumps([str(path.relative_to(self.config.library)) for path in (new, old) if path]))
+        self._new, self._old = new, old
+
+    def _working(self, photo_id: int, path: str) -> Path:
+        """Where the new version of a photo is made."""
+        final = self.config.library / path
+        return final.with_name(f".{photo_id}.working{final.suffix}")
+
+    def _put_in_place(self, photo_id: int, path: str) -> None:
+        """Replace a photo by its new version, once the database has the change."""
+        working, final = self._working(photo_id, path), self.config.library / path
+        for made, place in ((metadata.sidecar(working), metadata.sidecar(final)), (working, final)):
+            if made.exists():
+                os.replace(made, place)
+        with self.db.write() as con:
+            con.execute("UPDATE photos SET replacing = 0 WHERE id = ?", (photo_id,))
 
     @staticmethod
     def _remove(path: Path | None) -> None:
@@ -500,23 +586,27 @@ class Library:
 
         current, final = self.config.library / photo["path"], self.config.library / path
         final.parent.mkdir(parents=True, exist_ok=True)
-        working = final.with_name(f".{photo_id}.working{final.suffix}")
+        working = self._working(photo_id, path)
         try:
             shutil.copyfile(current, working)
             metadata.write(working, date, self.people_of(con, photo_id), description, source,
                            clear_date=bool(old_date and not date), place=place, moved=place != old_place,
                            details=metadata.person_entries(self.details_of(con, photo_id), found))
+            _to_disk(working)
+            if final == current:  # `change()` puts it in place
+                self._ready = photo_id, path
+                con.execute("UPDATE photos SET replacing = 1 WHERE id = ?", (photo_id,))
+                return path
+            self._moving(final, current)
             if metadata.sidecar(working).exists():
                 os.replace(metadata.sidecar(working), metadata.sidecar(final))
             os.replace(working, final)
-        except metadata.MetadataError as error:
+        except BaseException as error:
+            self._remove(working)
+            if not isinstance(error, metadata.MetadataError):
+                raise
             log.error("Could not write %s: %s", photo["path"], error)
             raise Refused("The change could not be written into the photo, so nothing was changed.") from error
-        finally:
-            working.unlink(missing_ok=True)
-            metadata.sidecar(working).unlink(missing_ok=True)
-        if final != current:
-            self._old, self._new = current, final
         return path
 
     @staticmethod
@@ -560,8 +650,6 @@ class DetailsWriter(Job):
         super().__init__()
         self.db, self.library = db, library
         self.status["problems"] = 0
-        with db.write() as con:  # 2 marks files that could not be written, which get another try now
-            con.execute("UPDATE photos SET unwritten = 1 WHERE unwritten = 2")
 
     def left(self, con) -> int:
         return con.execute("SELECT count(*) FROM photos WHERE unwritten = 1").fetchone()[0]
@@ -584,6 +672,6 @@ class DetailsWriter(Job):
             except (Refused, OSError, subprocess.SubprocessError) as error:
                 log.warning("Could not write people's details into %s: %s", photo["path"], error)
                 self.status["problems"] += 1
-                with self.db.write() as con:
+                with self.db.write() as con:  # 2 marks files that could not be written, which `retry_failed` tries again
                     con.execute("UPDATE photos SET unwritten = 2 WHERE id = ?", (photo_id,))
             self.status["done"] += 1

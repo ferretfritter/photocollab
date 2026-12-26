@@ -1,0 +1,86 @@
+# Releases
+
+The newest release is first. The version that is running is shown at the bottom of the app's settings.
+
+## 0.7.0 (not published yet)
+
+### New
+- The Places page shows the photos without a place, grouped by the folder they came from, so that a whole folder can
+  get its place at once. Relatives see theirs by year and can suggest a place.
+- Files that could not be copied, looked at or written are listed when you click the panel at the bottom left.
+  They are tried again at every start, or with **Try again**.
+- The version is shown in the settings, and every image also has its version as a tag.
+- This list of releases.
+
+### Changed
+- Opening any photo view starts with nothing selected, and the right panel is only there while a photo is.
+  Click a blank area beside the photos to close it.
+- Updates download only what changed, instead of the whole app with its models.
+
+### Fixed
+- Being stopped at a bad moment could leave a recognized person without their tag, a photo with details in its file
+  that the app did not know about, or a leftover file in the library. The next start now finishes or takes back
+  what was going on.
+
+## 0.6.0 (2026-12-25)
+
+### New
+- Birth dates, ages in dated photos, and dating a photo by how old someone is in it.
+- A description and links for each person, written into the files of their photos.
+- An account menu, with a name, email address, picture and password for everyone.
+- The owner chooses for each relative whether they can suggest and comment.
+- Places used before are offered first.
+
+## 0.5.0 (2026-12-25)
+
+### New
+- The Places page shows each place on a small map.
+
+## 0.4.0 (2026-12-25)
+
+### New
+- Dark and light mode, following the system or set with a button.
+
+## 0.3.0 (2026-12-25)
+
+### New
+- People and Places have their own pages, and years are grouped by decade.
+- A panel at the bottom left always shows what the app is working on, with details when clicked.
+- The face being named is pointed out in each photo.
+
+## 0.2.1 (2026-12-25)
+
+### Changed
+- People and Places can be folded away in the left pane.
+
+## 0.2.0 (2026-12-25)
+
+### New
+- Faces are found and grouped, and naming one names that person in every photo.
+- Places: read from files, suggested, approved and written into photos.
+- Search by what photos show, such as "pool" or "birthday cake".
+- Dates are read from folder names too.
+
+## 0.1.3 (2026-12-25)
+
+### New
+- **Show in all photos** opens a photo among those around it.
+- Ranges of years, such as 1960 to 1962.
+
+### Fixed
+- **Select all** selects the whole view, not only the photos loaded so far.
+
+## 0.1.2 (2026-12-25)
+
+### New
+- Dates are read from hand-made names of scans, and photos nobody changed are filed again by them.
+
+## 0.1.1 (2026-12-25)
+
+### Fixed
+- Looking for new photos says what it found, follows linked folders and tries blocked files again.
+
+## 0.1.0 (2026-12-25)
+
+The first release: copying photos in, albums shared with relatives, suggestions and comments, the owner's review,
+undo, and approved details written into the copies of the photos.

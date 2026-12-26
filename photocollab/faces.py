@@ -168,7 +168,7 @@ class FaceFinder(Job):
     def __init__(self, config: Config, db: Database, library: Library):
         super().__init__()
         self.config, self.db, self.library = config, db, library
-        self.engine = None
+        self.engine, self.caught_up = None, False
 
     def open(self) -> None:
         self.engine = self.engine or Engine(self.config.models)
@@ -181,6 +181,9 @@ class FaceFinder(Job):
     def look(self, stopping: threading.Event | None = None) -> None:
         """Look at every photo that was not looked at yet."""
         self.status.update(done=0)
+        if not self.caught_up:
+            self._catch_up()
+            self.caught_up = True
         while not (stopping and stopping.is_set()):
             with self.db.read() as con:
                 left = self.left(con)
@@ -196,6 +199,18 @@ class FaceFinder(Job):
                 self.status["done"] += 1
             while self._join_groups():
                 pass
+
+    def _catch_up(self) -> None:
+        """Join groups and tag recognized people, in case PhotoCollab was stopped between finding faces and doing that."""
+        while self._join_groups():
+            pass
+        with self.db.read() as con:
+            rows = con.execute(
+                "SELECT faces.id, name FROM faces JOIN (SELECT group_id, max(person_id) AS person FROM faces GROUP BY group_id) known"
+                " ON known.group_id = faces.group_id JOIN people ON people.id = person"
+                " WHERE person_id IS NULL AND NOT hidden AND NOT fixed").fetchall()
+        for row in rows:
+            self._tag(row["id"], row["name"])
 
     def _look_at(self, photo_id: int, path: str) -> None:
         found, problem = [], None
