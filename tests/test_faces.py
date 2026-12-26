@@ -75,7 +75,15 @@ def faces(client, photo_id):
 
 
 def name(site, face, who):
-    return site.owner.post(f"/api/faces/{face['id']}/name", json={"name": who})
+    """Name a face everywhere, and wait for its other photos."""
+    response = site.owner.post(f"/api/faces/{face['id']}/name", json={"name": who})
+    site.app.state.tasks.look()
+    return response
+
+
+def undo_task(site, task):
+    assert site.owner.post(f"/api/tasks/{task}/undo").status_code == 200
+    site.app.state.tasks.look()
 
 
 def test_naming_a_face_names_it_everywhere_and_can_be_undone(site):
@@ -93,7 +101,7 @@ def test_naming_a_face_names_it_everywhere_and_can_be_undone(site):
     assert site.owner.get(f"/api/faces/{face['id']}/image").headers["content-type"] == "image/webp"
 
     done = name(site, face, "mary").json()
-    assert len(done["changes"]) == 3 and done["left"] == 0
+    assert len(done["changes"]) == 1 and site.owner.get("/api/library").json()["tasks"][0]["said"] == "Named mary in 3 photos."
     write_waiting(site)
     for shade in (1, 2, 3):
         assert detail(site.owner, site.ids[shade])["people"] == ["Mary"]
@@ -102,7 +110,7 @@ def test_naming_a_face_names_it_everywhere_and_can_be_undone(site):
     assert person["count"] == 3 and person["face"]
     assert [f["name"] for f in faces(site.owner, site.ids[2])] == ["Mary", None]
 
-    assert site.owner.post("/api/undo", json={"ids": done["changes"]}).status_code == 200
+    undo_task(site, done["task"])
     assert [detail(site.owner, site.ids[s])["people"] for s in (1, 2, 3)] == [[], ["Mary"], []]
     assert faces(site.owner, site.ids[1])[0]["photos"] == 3
     assert "XMP-iptcExt:PersonInImage" not in tags(site.library / "Undated/1.jpg")
@@ -179,7 +187,7 @@ def test_a_name_suggested_in_one_photo_is_for_that_photo(site):
     site.carol.post(f"/api/photos/{site.ids[1]}/suggestions/person", json={"value": "Mary", "face": face["id"]})
     suggestion = detail(site.owner, site.ids[1])["suggestions"][0]
     assert not suggestion["everywhere"]
-    assert decide(site.owner, suggestion).json()["faces"] == []
+    assert decide(site.owner, suggestion).json()["task"] is None
     site.finder._join_groups()
     site.finder.look()
     assert [detail(site.owner, site.ids[s])["people"] for s in (1, 2, 3)] == [["Mary"], [], []]
@@ -224,8 +232,8 @@ def test_saying_no_for_every_photo_of_a_face(site):
     site.finder._catch_up()
     assert [detail(site.owner, site.ids[s])["people"] for s in (3, 6)] == [[], []]
     done = name(site, first, "Mary").json()  # typing the name anyway still works
-    assert len(done["changes"]) == 2
-    site.owner.post("/api/undo", json={"ids": done["changes"]})
+    assert len(done["changes"]) == 1 and detail(site.owner, site.ids[6])["people"] == ["Mary"]
+    undo_task(site, done["task"])
     assert not faces(site.owner, site.ids[3])[0]["guess"]
 
 
@@ -526,8 +534,9 @@ def test_nobody_is_named_twice_in_a_photo(site):
     site.finder.look()
     mary, other = faces(site.owner, site.ids[2])
     site.owner.post(f"/api/faces/{other['id']}/name", json={"name": "Mary", "only": True})
-    done = name(site, faces(site.owner, site.ids[1])[0], "Mary").json()["changes"]
-    assert len(done) == 2 and [f["name"] for f in faces(site.owner, site.ids[2])] == [None, "Mary"]
+    done = name(site, faces(site.owner, site.ids[1])[0], "Mary")
+    assert done.status_code == 200 and [detail(site.owner, site.ids[s])["people"] for s in (1, 3)] == [["Mary"]] * 2
+    assert [f["name"] for f in faces(site.owner, site.ids[2])] == [None, "Mary"]
     site.finder._catch_up()  # the group is hers now, and this face is still in it
     assert [f["name"] for f in faces(site.owner, site.ids[2])] == [None, "Mary"]
 
@@ -538,6 +547,7 @@ def test_joining_two_people_keeps_their_faces(site):
     name(site, faces(site.owner, site.ids[2])[1], "Jun")
     people = {p["name"]: p["id"] for p in site.owner.get("/api/library").json()["people"]}
     site.owner.patch(f"/api/people/{people['Mary']}", json={"name": "Maria"})
+    site.app.state.tasks.look()
     assert [f["name"] for f in faces(site.owner, site.ids[2])] == ["Maria", "Jun"]
     site.owner.patch(f"/api/people/{people['Jun']}", json={"name": "June"})
     assert [f["name"] for f in faces(site.owner, site.ids[2])] == ["Maria", "June"]
@@ -561,11 +571,11 @@ def test_a_relative_suggests_and_the_owner_approves(site):
     assert site.carol.post(f"/api/photos/{site.ids[1]}/suggestions/person", json=sent).status_code == 200
 
     done = decide(site.owner, detail(site.owner, site.ids[1])["suggestions"][0]).json()
-    assert done["faces"] == [{"id": face["id"], "name": "Mary"}]
     assert faces(site.owner, site.ids[1])[0]["name"] == "Mary"
-    rest = name(site, face, "Mary").json()
-    assert len(rest["changes"]) == 2
-    site.owner.post("/api/undo", json={"ids": [done["change"], *rest["changes"]]})
+    site.app.state.tasks.look()
+    assert [detail(site.owner, site.ids[s])["people"] for s in (1, 2, 3)] == [["Mary"]] * 3
+    undo_task(site, done["task"])
+    assert [detail(site.owner, site.ids[s])["people"] for s in (1, 2, 3)] == [[]] * 3
     assert not faces(site.owner, site.ids[1])[0]["name"]
     assert detail(site.owner, site.ids[1])["suggestions"][0]["status"] == "pending"
 

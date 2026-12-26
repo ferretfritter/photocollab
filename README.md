@@ -62,6 +62,13 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
 - **Changes to review** holds every photo with a suggestion. Each change can be undone
   from the message that follows it.
 
+### Changes to many photos
+
+Setting the place, date or person of many photos, editing a place, renaming a person, naming a face everywhere and
+deleting for good are done by the server. You can go on or close the page, and it also goes on after a restart. The lower
+left shows how far it is, with **Stop**, and then what was done, with **Undo** where that is possible. If something goes
+wrong with a photo, the others are still done, and **Why?** says which photo it was and lets you try again.
+
 ### Deleting photos
 
 The owner can delete a photo with **Delete photo** below its details, or many with **Select** and **Delete**. They go to

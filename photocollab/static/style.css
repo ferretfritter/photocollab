@@ -64,8 +64,11 @@ header .search { flex: 1 1 200px; max-width: 420px; }
 .pane { overflow-y: auto; }
 .left { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
 .lists { flex: 1; min-height: 0; padding: 14px 10px 24px; }
-#tasks { margin: 0; padding: 8px 10px 10px; border-top: 1px solid var(--line); font-size: 14px; }
+#tasks { flex: 0 1 auto; max-height: 60%; overflow: auto; margin: 0; padding: 8px 10px 10px; border-top: 1px solid var(--line); font-size: 14px; }
 #tasks > .link { padding: 6px 10px; }
+.given { padding: 8px 10px; }
+.given .row { gap: 0 14px; }
+#tasks .given .link { padding: 4px 0; }
 .summary { display: grid; gap: 8px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: none; text-align: left; }
 .summary:hover { background: var(--well); }
 .task { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; }

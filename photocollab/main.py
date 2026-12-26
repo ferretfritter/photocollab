@@ -21,6 +21,7 @@ from .contents import ContentFinder
 from .db import Database
 from .faces import ENOUGH, FaceFinder, guesses
 from .library import SIZES, DetailsWriter, Library, Refused, clean_name, clean_source, clean_text
+from .tasks import Item, Tasks
 
 COOKIE = "photocollab"
 STATIC = Path(__file__).parent / "static"
@@ -69,8 +70,7 @@ class Decision(BaseModel):
     value: dict | str | None = None
 
 
-class PhotoChange(BaseModel):
-    ids: list[int] = Field(min_length=1, max_length=500)
+class NewValues(BaseModel):
     date: dict | None = None
     clear_date: bool = False
     source: str | None = None
@@ -82,11 +82,21 @@ class PhotoChange(BaseModel):
     place_name: str | None = Field(None, max_length=1000)  # another name for the place, with the same pin
 
 
+class PhotoChange(NewValues):
+    ids: list[int] = Field(min_length=1, max_length=500)
+
+
+class ChangeTask(NewValues):
+    """A change of many photos, or of all photos of a place on the Places page."""
+    ids: list[int] = Field([], max_length=100_000)
+    place: str | None = None
+
+
 class AlbumChange(BaseModel):
     name: str | None = None
     users: list[int] | None = None
-    add: list[int] = Field([], max_length=500)
-    remove: list[int] = Field([], max_length=500)
+    add: list[int] = Field([], max_length=100_000)
+    remove: list[int] = Field([], max_length=100_000)
 
 
 class Name(BaseModel):
@@ -135,6 +145,10 @@ class Faces(BaseModel):
 
 class Ids(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=500)
+
+
+class ManyIds(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=100_000)
 
 
 def new_password(password: str) -> str:
@@ -195,6 +209,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         threading.Thread(target=keep_scanning, daemon=True).start()
         threading.Thread(target=background.run, args=(jobs, stopping), daemon=True).start()
         threading.Thread(target=background.run, args=([writer], stopping), daemon=True).start()
+        threading.Thread(target=background.run, args=([tasks], stopping), daemon=True).start()
         yield
         stopping.set()
 
@@ -447,6 +462,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 result["scan"] = library.status
                 result["failed"], result["version"] = library.failed(con), __version__
                 result["gpu_image"] = processor.made_for_gpu()
+                result["tasks"], result["tasks_error"] = tasks.shown(con), tasks.status["error"]
                 result["writer"] = {**writer.status, "left": writer.left(con)}
                 for name, job in (("finder", finder), ("contents", contents)):
                     result[name] = {**job.status, "left": job.left(con)} if job in jobs else None
@@ -802,36 +818,45 @@ def create_app(config: Config | None = None) -> FastAPI:
         return FileResponse(library.face_picture(face, path), media_type="image/webp",
                             headers={"Cache-Control": "private, max-age=86400"})
 
+    def others_like(con, face, name: str) -> list[Item]:
+        """The unnamed faces in other photos that get this name when a face is named everywhere."""
+        rows = con.execute(f"SELECT id, photo_id FROM faces WHERE group_id = ? AND id != ? AND {MAY_BE_NAMED} ORDER BY photo_id",
+                           (face["group_id"], face["id"], name, name))
+        return [Item(row["photo_id"], row["id"], name) for row in rows]
+
+    # Not the faces that were said in their own photo to be someone else, nor those in a photo where another face is
+    # this person.
+    MAY_BE_NAMED = (f"{UNNAMED} AND photo_id NOT IN (SELECT photo_id FROM deleted)"
+                    " AND id NOT IN (SELECT face_id FROM face_rejects WHERE name = ? AND NOT everyone)"
+                    " AND photo_id NOT IN (SELECT photo_id FROM faces JOIN people ON people.id = person_id WHERE name = ?)")
+
+    def name_step(con, _, item: Item) -> tuple[bool, int | None]:
+        """Name one more face of a group, unless something else was said about it meanwhile."""
+        face = con.execute(f"SELECT * FROM faces WHERE id = ? AND NOT fixed AND {MAY_BE_NAMED}",
+                           (item.ref, item.value, item.value)).fetchone()
+        return (True, library.name_face(con, face, item.value)) if face else (False, None)
+
     @app.post("/api/faces/{face_id}/name")
     def name_face(face_id: int, body: FaceName, user=Depends(owner)):
-        """Name a face in every photo that has it, or with `only` name or correct it in its own photo.
-        Each photo's file is written, so this does twenty at a time and says how many are left; ask again
-        until none are."""
-        name = clean_name(body.name)
-        if body.only:
-            with library.change() as con:
-                face = find_face(con, user, face_id)
-                same = (face["name"] or "").lower() == name.lower()
-                return {"changes": [] if same else [library.name_one_face(con, face, name)], "left": 0}
-        with db.read() as con:
+        """Name a face in every photo that has it, or with `only` name or correct it in its own photo. The face itself
+        is named at once, and the other photos follow as a task."""
+        name, task = clean_name(body.name), None
+        with library.change() as con:
             face = find_face(con, user, face_id)
-            if face["name"] and face["name"].lower() != name.lower():
+            same = (face["name"] or "").lower() == name.lower()
+            if body.only:
+                return {"changes": [] if same else [library.name_one_face(con, face, name)], "task": None}
+            if face["name"] and not same:
                 raise Refused(f"This is {face['name']}. Take that name off the photo first.")
-            rows = con.execute(f"SELECT id FROM faces WHERE group_id = ? AND ({UNNAMED} OR id = ?) AND person_id IS NULL"
-                               f" AND {visible(user, 'photo_id')[0]}"
-                               # not the ones that were said in their own photo to be someone else
-                               " AND (id = ? OR id NOT IN (SELECT face_id FROM face_rejects WHERE name = ? AND NOT everyone)"
-                               # nor those in a photo where another face is this person
-                               " AND photo_id NOT IN (SELECT photo_id FROM faces JOIN people ON people.id = person_id WHERE name = ?))"
-                               " ORDER BY id != ?, photo_id", (face["group_id"], face_id, face_id, name, name, face_id)).fetchall()
-        changes = []
-        for row in rows[:20]:
-            with library.change() as con:
-                one = find_face(con, user, row["id"])
-                if not one["name"] and one["group_id"] == face["group_id"]:
-                    changes.append(library.name_face(con, one, name))
-                    con.execute("UPDATE faces SET fixed = 0 WHERE id = ?", (one["id"],))  # it may be recognized elsewhere
-        return {"changes": changes, "left": max(0, len(rows) - 20)}
+            changes, others = [], others_like(con, face, name)
+            if not same:
+                changes.append(library.name_face(con, face, name))
+                con.execute("UPDATE faces SET fixed = 0 WHERE id = ?", (face_id,))  # it may be recognized elsewhere
+            if others:
+                task = tasks.add(con, "name", {"names": [name]}, others,
+                                 (Item(face["photo_id"], face_id, name), changes[0]) if changes else None)
+        tasks.hurry.set()
+        return {"changes": changes, "task": task}
 
     @app.post("/api/faces/{face_id}/reject")
     def reject_name(face_id: int, body: NotThem, user=Depends(owner)):
@@ -985,7 +1010,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         row = con.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
         change, new = library.snapshot(con, photo_id), {}
         people, description = library.people_of(con, photo_id), row["description"]
-        named = []
+        others, names = [], []  # the faces in other photos that get a name too
         for suggestion, value in chosen:
             answer = next((answer for answer, kinds in ONE_ANSWER.items() if suggestion["kind"] in kinds), None)
             if answer:
@@ -998,7 +1023,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                                                          (suggestion["face_id"],)).fetchone():
                     library.set_face(con, suggestion["face_id"], value)
                     if suggestion["everywhere"]:
-                        named.append({"id": suggestion["face_id"], "name": value})
+                        names.append(value)
+                        others += others_like(con, con.execute("SELECT * FROM faces WHERE id = ?", (suggestion["face_id"],)).fetchone(), value)
                     else:
                         library.keep_apart(con, suggestion["face_id"])
             else:
@@ -1006,8 +1032,10 @@ def create_app(config: Config | None = None) -> FastAPI:
                 new["description"] = description
             kept = suggestion["value"] if suggestion["kind"] in ("comment", "age") else json.dumps(value, ensure_ascii=False)
             con.execute("UPDATE suggestions SET status = 'approved', value = ? WHERE id = ?", (kept, suggestion["id"]))
-        # The caller names the faces in their other photos with /api/faces/{id}/name.
-        return {"change": change, "path": library.update(con, photo_id, **new), "faces": named}
+        path = library.update(con, photo_id, **new)
+        task = tasks.add(con, "name", {"names": names}, others, (Item(photo_id), change)) if others else None
+        tasks.hurry.set()
+        return {"change": change, "path": path, "task": task}
 
     @app.post("/api/suggestions/{suggestion_id}/decide")
     def decide(suggestion_id: int, body: Decision, _=Depends(owner)):
@@ -1039,45 +1067,155 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     # ---- the owner's own changes -----------------------------------------
 
-    @app.post("/api/photos/change")
-    def change_photos(body: PhotoChange, user=Depends(owner)):
+    def new_values(body: NewValues) -> dict:
+        """What to change, checked. It is also kept for tasks, so it only has what JSON can hold."""
         new = {}
         if body.clear_date or body.date is not None:
             new["date"] = None if body.clear_date else dates.clean(body.date)
         if body.clear_location or body.location is not None:
             new["location"] = None if body.clear_location else places.clean(body.location)
+        elif body.place_name is not None:
+            new["place_name"] = places.clean({"lat": 0, "lon": 0, "name": body.place_name})["name"]
         if body.source is not None:
             new["source"] = clean_source(body.source)
         if body.description is not None:
             new["description"] = clean_text(body.description, 5000, "description")
-        added = clean_name(body.add_person) if body.add_person is not None else None
-        changes, path = [], None
+        if body.add_person is not None:
+            new["add"] = clean_name(body.add_person)
+        if body.remove_person:
+            new["remove"] = body.remove_person
+        return new
+
+    def change_photo(con, photo, new: dict) -> tuple[int, str] | None:
+        """Make a change from `new_values` to one photo. Returns the change and the path, or None if there is nothing to do."""
+        photo_id, people = photo["id"], library.people_of(con, photo["id"])
+        each = {key: new[key] for key in ("date", "location", "source", "description") if key in new}
+        if "place_name" in new:
+            if not photo["location"]:
+                return None
+            each["location"] = places.clean({**json.loads(photo["location"]), "name": new["place_name"]})
+        if "add" in new or "remove" in new:
+            gone = new.get("remove", "").lower()
+            each["people"] = [n for n in people if n.lower() != gone] + ([new["add"]] if "add" in new else [])
+        if each == {"location": None} and photo["location_checked"] and not photo["location"]:
+            return None  # there is no place to remove
+        change = library.snapshot(con, photo_id)
+        for answer in ONE_ANSWER:
+            if new.get(answer):
+                set_aside(con, photo_id, answer)
+        if "location" in new and not new["location"]:  # nobody has to ask for that any more
+            con.execute("UPDATE suggestions SET status = 'declined' WHERE photo_id = ? AND kind = 'location'"
+                        " AND value = 'null' AND status = 'pending'", (photo_id,))
+        return change, library.update(con, photo_id, **each)
+
+    @app.post("/api/photos/change")
+    def change_photos(body: PhotoChange, user=Depends(owner)):
+        """Change a few photos while the caller waits. For more there is /api/tasks/change."""
+        new, changes, path = new_values(body), [], None
         for photo_id in dict.fromkeys(body.ids):
             with library.change() as con:  # one photo at a time, as each may move its file
-                photo = find(con, user, photo_id)
-                people = library.people_of(con, photo_id)
-                each = dict(new)
-                if body.place_name is not None and "location" not in new:
-                    if not photo["location"]:
-                        continue
-                    each["location"] = places.clean({**json.loads(photo["location"]), "name": body.place_name})
-                if added or body.remove_person:
-                    gone = (body.remove_person or "").lower()
-                    each["people"] = [n for n in people if n.lower() != gone] + ([added] if added else [])
-                if each == {"location": None} and photo["location_checked"] and not photo["location"]:
-                    continue  # there is no place to remove
-                changes.append(library.snapshot(con, photo_id))
-                for answer in ONE_ANSWER:
-                    if new.get(answer):
-                        set_aside(con, photo_id, answer)
-                if "location" in new and not new["location"]:  # nobody has to ask for that any more
-                    con.execute("UPDATE suggestions SET status = 'declined' WHERE photo_id = ? AND kind = 'location'"
-                                " AND value = 'null' AND status = 'pending'", (photo_id,))
-                path = library.update(con, photo_id, **each)
+                done = change_photo(con, find(con, user, photo_id), new)
+            if done:
+                changes.append(done[0])
+                path = done[1]
         return {"changes": changes, "path": path}
 
+    # ---- tasks: work on many photos, which goes on without the page ------
+
+    KEPT_PHOTO = "SELECT * FROM photos WHERE id = ? AND id NOT IN (SELECT photo_id FROM deleted)"
+
+    def change_step(con, what: dict, item: Item) -> tuple[bool, int | None]:
+        photo = con.execute(KEPT_PHOTO, (item.photo_id,)).fetchone()
+        done = change_photo(con, photo, what) if photo else None  # it may have been deleted meanwhile
+        return (True, done[0]) if done else (False, None)
+
+    def erase_step(con, _, item: Item) -> tuple[bool, None]:
+        there = con.execute("SELECT 1 FROM deleted WHERE photo_id = ?", (item.photo_id,)).fetchone()  # or it was restored
+        if there:
+            library.erase(con, item.photo_id)
+        return bool(there), None
+
+    def undo_step(con, _, item: Item) -> tuple[bool, None]:
+        there = con.execute("SELECT 1 FROM changes WHERE id = ?", (item.ref,)).fetchone()
+        if there:
+            library.undo(con, item.ref)
+        return bool(there), None
+
+    def rename_step(con, what: dict, item: Item) -> tuple[bool, None]:
+        """Give a person their new name in one photo."""
+        old, name, people = what["old"], what["name"], library.people_of(con, item.photo_id)
+        if old.lower() not in (n.lower() for n in people):  # it was deleted for good, or they were taken off meanwhile
+            return False, None
+        con.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", (name,))
+        con.execute("UPDATE faces SET person_id = (SELECT id FROM people WHERE name = ?) WHERE photo_id = ?"
+                    " AND person_id = ?", (name, item.photo_id, what["person"]))
+        library.update(con, item.photo_id, renamed=(old, name), people=[name if n.lower() == old.lower() else n for n in people])
+        return True, None
+
+    def rename_last(con, what: dict, task_id: int | None) -> list[Item]:
+        """What is left after a person has a new name in all photos, or the photos they were found in meanwhile."""
+        old, name, person_id = what["old"], what["name"], what["person"]
+        if old.lower() != name.lower():
+            more = [Item(row[0]) for row in con.execute(
+                "SELECT photo_id FROM photo_people WHERE person_id = ? AND photo_id NOT IN (SELECT photo_id FROM task_items"
+                " WHERE task_id = ?)", (person_id, task_id))]
+            if more:
+                return more
+            con.execute("DELETE FROM people WHERE id = ? AND id NOT IN (SELECT person_id FROM photo_people)", (person_id,))
+        con.execute("UPDATE OR REPLACE face_rejects SET name = ? WHERE name = ?", (name, old))
+        con.execute("UPDATE suggestions SET value = json_set(value, '$.person', ?) WHERE kind = 'age'"
+                    " AND json_extract(value, '$.person') = ? COLLATE NOCASE", (name, old))
+        return []
+
+    tasks = Tasks(db, library, {"change": change_step, "name": name_step, "erase": erase_step, "undo": undo_step,
+                                "rename": rename_step}, {"rename": rename_last})
+    app.state.tasks = tasks
+
+    @app.post("/api/tasks/change")
+    def change_many(body: ChangeTask, user=Depends(owner)):
+        new = new_values(body)
+        if not new:
+            raise Refused("There is nothing to change.")
+        with db.write() as con:
+            ids = dict.fromkeys(body.ids)
+            if body.place is not None:
+                where, args = at_place(con, user, body.place)
+                ids = [row[0] for row in con.execute(f"SELECT p.id FROM photos p WHERE {visible(user)[0]} AND {where} ORDER BY p.id", args)]
+                if con.execute("SELECT 1 FROM tasks JOIN task_items ON task_id = tasks.id WHERE finished_at IS NULL"
+                               " AND kind = 'change' AND (json_type(what, '$.location') IS NOT NULL OR json_type(what, '$.place_name') IS NOT NULL)"
+                               " AND photo_id IN (SELECT value FROM json_each(?))", (json.dumps(ids),)).fetchone():
+                    raise Refused("Photos of this place are still being saved. Try again when that is done.")
+                new["place"] = True
+            items = [Item(i) for i in ids if con.execute(KEPT_PHOTO, (i,)).fetchone()]
+            if not items:
+                raise HTTPException(404, "Those photos were not found.")
+            task = tasks.add(con, "change", new, items)
+        tasks.hurry.set()
+        return {"task": task}
+
+    @app.post("/api/tasks/erase")
+    def erase_photos(body: ManyIds, _=Depends(owner)):
+        """Delete photos for good, only those that were deleted before. The originals stay, but are not copied in again."""
+        with db.write() as con:
+            items = [Item(i) for i in dict.fromkeys(body.ids) if con.execute("SELECT 1 FROM deleted WHERE photo_id = ?", (i,)).fetchone()]
+            if not items:
+                raise HTTPException(404, "Those photos were not found in Recently deleted.")
+            task = tasks.add(con, "erase", {}, items)
+        tasks.hurry.set()
+        return {"task": task}
+
+    @app.post("/api/tasks/{task_id}/{action}")
+    def tend_task(task_id: int, action: str, _=Depends(owner)):
+        act = {"undo": tasks.undo, "stop": tasks.stop, "retry": tasks.retry, "close": tasks.close}.get(action)
+        if not act:
+            raise HTTPException(404)
+        with db.write() as con:
+            task = act(con, task_id) or task_id
+        tasks.hurry.set()
+        return {"task": task}
+
     @app.post("/api/photos/delete")
-    def delete_photos(body: Ids, _=Depends(owner)):
+    def delete_photos(body: ManyIds, _=Depends(owner)):
         """Put photos aside, with everything known about them, until they are restored or deleted for good."""
         with db.write() as con:
             ids = [i for i in dict.fromkeys(body.ids) if con.execute(
@@ -1085,21 +1223,10 @@ def create_app(config: Config | None = None) -> FastAPI:
         return {"ids": ids}
 
     @app.post("/api/photos/restore")
-    def restore_photos(body: Ids, _=Depends(owner)):
+    def restore_photos(body: ManyIds, _=Depends(owner)):
         with db.write() as con:
             con.executemany("DELETE FROM deleted WHERE photo_id = ?", [(i,) for i in body.ids])
         finder.caught_up = False  # someone in them may have been named meanwhile
-
-    @app.post("/api/photos/erase")
-    def erase_photos(body: Ids, _=Depends(owner)):
-        """Delete photos for good, only those that were deleted before. The originals stay, but are not copied in again."""
-        erased = 0
-        for photo_id in dict.fromkeys(body.ids):
-            with library.change() as con:  # one photo at a time, as each removes its file
-                if con.execute("SELECT 1 FROM deleted WHERE photo_id = ?", (photo_id,)).fetchone():
-                    library.erase(con, photo_id)
-                    erased += 1
-        return {"erased": erased}
 
     @app.post("/api/undo")
     def undo(body: Ids, _=Depends(owner)):
@@ -1110,38 +1237,33 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.patch("/api/people/{person_id}")
     def rename_person(person_id: int, body: Name, _=Depends(owner)):
         """Rename a person everywhere. Using another person's name joins the two."""
-        name = clean_name(body.name)
-        with db.read() as con:
-            person = con.execute("SELECT name FROM people WHERE id = ?", (person_id,)).fetchone()
-            ids = [row[0] for row in con.execute("SELECT photo_id FROM photo_people WHERE person_id = ?", (person_id,))]
-        if not person:
-            raise HTTPException(404, "That person was not found.")
-        same = name.lower() == person["name"].lower()
-        if same:
-            with db.write() as con:
+        name, task = clean_name(body.name), None
+        with library.change() as con:
+            old = con.execute("SELECT * FROM people WHERE id = ?", (person_id,)).fetchone()
+            if not old:
+                raise HTTPException(404, "That person was not found.")
+            if con.execute("SELECT 1 FROM tasks WHERE finished_at IS NULL AND (kind IN ('name', 'rename')"
+                           " OR json_extract(what, '$.add') = ? COLLATE NOCASE)", (old["name"],)).fetchone():
+                raise Refused("Names are still being saved in photos. Try again when that is done.")
+            if name.lower() == old["name"].lower():
                 con.execute("UPDATE people SET name = ? WHERE id = ?", (name, person_id))
-        else:  # the birth date and description move along, unless the other person has their own, and links are put together
-            with db.write() as con:
-                old = con.execute("SELECT * FROM people WHERE id = ?", (person_id,)).fetchone()
+            else:  # the birth date and description move along, unless the other person has their own, and links are put together
                 con.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", (name,))
                 other = con.execute("SELECT * FROM people WHERE name = ?", (name,)).fetchone()
                 con.execute("UPDATE people SET born = coalesce(born, ?) WHERE id = ?", (old["born"], other["id"]))
                 links = dict.fromkeys(json.loads(other["links"]) + json.loads(old["links"]))
                 library.set_details(con, other["id"], other["description"] or old["description"], list(links))
-        for photo_id in ids:
-            with library.change() as con:
-                people = library.people_of(con, photo_id)
-                con.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", (name,))
-                con.execute("UPDATE faces SET person_id = (SELECT id FROM people WHERE name = ?) WHERE photo_id = ?"
-                            " AND person_id = ?", (name, photo_id, person_id))
-                library.update(con, photo_id, renamed=(person["name"], name), people=[name if n.lower() == person["name"].lower() else n for n in people])
-        with db.write() as con:
-            con.execute("UPDATE OR REPLACE face_rejects SET name = ? WHERE name = ?", (name, person["name"]))
-            if not same:
-                con.execute("DELETE FROM people WHERE id = ? AND id NOT IN (SELECT person_id FROM photo_people)", (person_id,))
-            con.execute("UPDATE suggestions SET value = json_set(value, '$.person', ?) WHERE kind = 'age'"
-                        " AND json_extract(value, '$.person') = ? COLLATE NOCASE", (name, person["name"]))
-            return {"id": con.execute("SELECT id FROM people WHERE name = ?", (name,)).fetchone()["id"]}
+            what = {"old": old["name"], "name": name, "person": person_id}
+            items = [Item(row[0]) for row in con.execute("SELECT photo_id FROM photo_people WHERE person_id = ? ORDER BY photo_id", (person_id,))]
+            if items:  # the first photo at once, so that the person with the new name is there, and the others as a task
+                rename_step(con, what, items[0])
+            if items[1:]:
+                task = tasks.add(con, "rename", what, items[1:], (items[0], None))
+            else:
+                rename_last(con, what, None)
+            new_id = con.execute("SELECT id FROM people WHERE name = ?", (name,)).fetchone()["id"]
+        tasks.hurry.set()
+        return {"id": new_id, "task": task}
 
     @app.put("/api/people/{person_id}/born")
     def set_birth_date(person_id: int, body: Birth, _=Depends(owner)):

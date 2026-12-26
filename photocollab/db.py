@@ -59,6 +59,15 @@ CREATE TABLE IF NOT EXISTS changes (
   id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
   before TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS changes_photo ON changes (photo_id);
+-- Work on many photos that the owner asked for, and each photo of it; see tasks.py.
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, what TEXT NOT NULL, created_at REAL NOT NULL, finished_at REAL,
+  stopped INTEGER NOT NULL DEFAULT 0, closed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS task_items (
+  task_id INTEGER NOT NULL REFERENCES tasks ON DELETE CASCADE, position INTEGER NOT NULL, photo_id INTEGER NOT NULL,
+  ref INTEGER, value TEXT, state INTEGER NOT NULL DEFAULT 0, change_id INTEGER, problem TEXT,
+  PRIMARY KEY (task_id, position)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS task_items_state ON task_items (task_id, state, position);
 CREATE TABLE IF NOT EXISTS face_scans (
   photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE, problem TEXT);
 CREATE TABLE IF NOT EXISTS contents (

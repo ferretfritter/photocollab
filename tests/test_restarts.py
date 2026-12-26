@@ -72,6 +72,7 @@ def write_details(state):
 
 
 def work(state):
+    state.tasks.look()
     import_photos(state)
     look_at_photos(state)
     write_details(state)
@@ -221,6 +222,7 @@ def name_mary(folder):
     with app.state.db.read() as con:
         face = con.execute("SELECT faces.id FROM faces JOIN photos ON photos.id = photo_id WHERE original = 'beach.jpg'").fetchone()[0]
     assert owner.post(f"/api/faces/{face}/name", json={"name": "Mary"}).status_code == 200
+    app.state.tasks.look()
 
 
 def test_stopped_while_writing_details(folder, tmp_path):
@@ -288,6 +290,53 @@ def test_stopped_while_saving_a_change(folder, tmp_path, new):
             assert (photo["description"] != "") == (con.execute("SELECT count(*) FROM changes WHERE photo_id = ?", (photo["id"],)).fetchone()[0] == 1)
 
     stopped_everywhere(folder, tmp_path, save, same)
+
+
+def test_stopped_while_doing_tasks(folder, tmp_path):
+    """Every photo of a task is done once, whenever PhotoCollab was stopped, and can then be undone."""
+    def give():
+        name_mary(folder)
+        _, owner = client(folder)
+        owner.post("/api/login", json={"username": "Owner", "password": "long enough"})
+        assert owner.post("/api/photos/delete", json={"ids": [3]}).status_code == 200
+        for path, body in (("change", {"ids": [2, 1], "location": {"name": "Lake", "lat": 1, "lon": 2}}), ("erase", {"ids": [3]})):
+            assert owner.post(f"/api/tasks/{path}", json=body).status_code == 200
+
+    def done(f):
+        con, library = database(f), f / "data/library"
+        photos = con.execute("SELECT * FROM photos").fetchall()
+        assert {p["id"]: p["location_label"] for p in photos} == {1: "Lake", 2: "Lake"}
+        assert {str(p.relative_to(library)) for p in library.rglob("*") if p.is_file()} == {p["path"] for p in photos}
+        assert not con.execute("SELECT 1 FROM tasks WHERE finished_at IS NULL").fetchone()
+        changes = [row[0] for row in con.execute("SELECT change_id FROM task_items WHERE change_id IS NOT NULL AND task_id ="
+                                                 " (SELECT id FROM tasks WHERE kind = 'change') ORDER BY position")]
+        placed = [row[0] for row in con.execute("SELECT id FROM changes WHERE json_extract(before, '$.location') IS NULL"
+                                                " AND id > (SELECT max(change_id) FROM task_items JOIN tasks ON tasks.id = task_id WHERE kind = 'name')")]
+        assert changes == placed and len(changes) == 2
+        for photo in photos:
+            assert metadata.location(metadata.read([library / photo["path"]])[str(library / photo["path"])])["lat"] == 1
+        described(con, library)
+
+    in_child(give)
+    stopped_everywhere(folder, tmp_path, lambda f: start(f).tasks.look(), done)
+
+
+def test_stopped_while_renaming(folder, tmp_path):
+    def rename():
+        name_mary(folder)
+        _, owner = client(folder)
+        owner.post("/api/login", json={"username": "Owner", "password": "long enough"})
+        mary = owner.get("/api/library").json()["people"][0]
+        assert owner.patch(f"/api/people/{mary['id']}", json={"name": "Ann"}).json()["task"]
+
+    def renamed(f):
+        con, library = database(f), f / "data/library"
+        assert [row[0] for row in con.execute("SELECT name FROM people")] == ["Ann"]
+        assert not con.execute("SELECT 1 FROM tasks WHERE finished_at IS NULL").fetchone()
+        described(con, library)
+
+    in_child(rename)
+    stopped_everywhere(folder, tmp_path, lambda f: start(f).tasks.look(), renamed)
 
 
 def test_stopped_while_refiling(folder, tmp_path):
