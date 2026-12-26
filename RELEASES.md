@@ -13,6 +13,12 @@ The newest release is first. The version that is running is shown at the bottom 
   digiKam and Immich can read. Files of faces you named before are brought up to date by themselves, once. The box follows
   when you rename, correct or remove someone. Boxes that were in a file already are kept.
 
+- **Draw a frame**, below an enlarged photo, adds a face that was not found: drag a frame around it and type the name.
+  If the face is clear enough, it is recognized in other photos like any other.
+- **Look again** searches that one photo harder for faces, also small, blurred and sideways ones, so it may also find
+  things that are not faces. Faces that already have a name, that you drew or that you removed stay as they are. Both
+  can be undone.
+
 ### Changed
 - After a second **✕** on a suggested name, no more names are suggested for that face. It says **Who is this?** again,
   and you can still type a name.

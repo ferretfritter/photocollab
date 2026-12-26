@@ -474,7 +474,7 @@ const typeNameOf = (id) => document.querySelector(`.big .tag[data-face="${id}"] 
 
 // Below an enlarged photo, for faces that were not found: draw a frame, or look again.
 function missingFaces(photo) {
-  if (!isOwner() || !state.library.finder) return '';
+  if (!isOwner() || !state.library.finder || photo.deleted) return '';
   const row = h('.row.missing');
   const rest = () => row.replaceChildren(h('span.muted', {}, 'Is a face missing?'), button('Draw a frame', draw), button('Look again', (event) => again(event.target)));
   const draw = () => {
