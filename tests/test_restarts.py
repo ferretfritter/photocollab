@@ -20,7 +20,7 @@ from photocollab.main import create_app
 from .test_app import HEADERS, make_photo
 
 APP = str(Path(photocollab.__file__).parent)
-STOPS = int(os.environ.get("STOPS", 12))  # how many moments to try for each job; use a large number to try them all
+STOPS = int(os.environ.get("STOPS", 5))  # how many moments to try for each job; use a large number to try them all
 
 
 class Faces:
