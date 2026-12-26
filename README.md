@@ -162,7 +162,8 @@ record the day of the scan there, so dates from 2000 on are ignored unless
 
 ### Places
 
-A place is a pin on the map, a name such as "Grandma's house", or both. Places used before are
+A place is a pin on the map, a name such as "Grandma's house", or both. The pin can come from an address, which is kept
+beside the name. The coordinates are written into the photo, with the name, or the address if there is no name. Places used before are
 offered first, with their name and pin, from the photos that person may see. A new pin comes from an
 address, from a town in a list inside the app, or from coordinates pasted from any map. **Open map** opens OpenStreetMap at the pin, so that site then sees the coordinates.
 
@@ -185,8 +186,19 @@ GPS coordinates and place names already in a photo are read when it is copied in
 copied in by an earlier version are read once, at the next scan. A pin set by choosing a town is in the
 middle of that town.
 
+The town, state and country in the file are those of the address that was looked up. For any other pin they are those of
+the closest town in the same state or country, and the town is left out if it is more than 10 kilometres away.
+
 The **Places** page shows each place on a small map, drawn from outlines inside the app. They are from
 [Natural Earth](https://www.naturalearthdata.com) and the U.S. Census Bureau, and rebuilt with `tools/build_maps.sh`.
+
+Pins less than 100 metres apart are shown as one place, with the name that most of their photos have and the other names
+below it. The photos keep their own names and pins. A pin in the middle of a town does not count for this, because
+different addresses can have it.
+
+The owner can use **Edit place** on a place to change its name or location in all its photos. A new location, such as an
+address, moves the pin in every one of them. A new name alone leaves the pins as they are. With the name or location of
+another place, the two become one.
 
 Moving the mouse from left to right across a map shows the photos taken there, the oldest first.
 
@@ -206,8 +218,9 @@ Nothing is written until a change is approved or saved. Then the file gets:
 | Date | `EXIF:DateTimeOriginal`, `XMP-exif:DateTimeOriginal`, and `XMP-photoshop:DateCreated` with only the parts that are known |
 | Approximate date | The keyword `Approximate date: Summer 1978` in `XMP-dc:Subject` |
 | Coordinates | `EXIF:GPSLatitude`, `EXIF:GPSLongitude` and the same in `XMP-exif` |
-| Place name | `XMP-iptcCore:Location` |
-| Town, if one was chosen | `XMP-photoshop:City`, `State` and `Country` |
+| Place name, or its address if it has no name | `XMP-iptcCore:Location` |
+| Place name, address and town, each by itself | `XMP-iptcExt:LocationCreated`, in `LocationName`, `Sublocation`, `City`, `ProvinceState` and `CountryName` |
+| Town, state and country, from the address or else from the pin | `XMP-photoshop:City`, `State` and `Country` |
 | People | `XMP-iptcExt:PersonInImage`, and one entry each in `XMP-iptcExt:PersonInImageWDetails` with `PersonName`, `PersonDescription` and `PersonId` (the links) |
 | Where each named face is | `XMP-mwg-rs:RegionInfo`, the face regions of the Metadata Working Group, with a name and a box for each face |
 | Description | `XMP-dc:Description`, `EXIF:ImageDescription` |

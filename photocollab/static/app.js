@@ -298,6 +298,7 @@ function renderMain() {
       album && isOwner() && button('Album settings', () => albumDialog(album)),
       !state.q && state.view === 'person' && isOwner() && [button('Birth date', () => birthDialog(state.library.people.find((p) => p.id === +state.value))), button('Details', () => detailsDialog(state.library.people.find((p) => p.id === +state.value))), button('Rename', renamePerson)],
       !state.q && state.view === 'unplaced' && isOwner() && state.total > 0 && !state.selecting && button(state.total === 1 ? 'Set place' : `Set the place of all ${state.total.toLocaleString()}`, placeGroup, 'button.primary'),
+      !state.q && state.view === 'place' && isOwner() && state.total > 0 && !state.selecting && button('Edit place', editPlace),
       isOwner() && state.total > 0 && !onUnnamed() && button(state.selecting ? 'Cancel selection' : 'Select', () => { state.selecting = !state.selecting; state.selected.clear(); state.anchor = null; renderMain(); }),
       onUnnamed() ? unnamedTools() : h('label.row', {}, 'Sort by', sort),
       !onUnnamed() && sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
@@ -324,7 +325,7 @@ function sift() {
 }
 
 const sifted = (...parts) => { const page = h('div', {}, ...parts, h('p.muted', { id: 'nothing', role: 'status', hidden: true }, 'Nothing matches.')); queueMicrotask(() => $('#nothing') && sift()); return page; };
-const card = (name, count, picture, onclick) => h('button', { type: 'button', 'data-name': name, onclick }, picture, h('strong', {}, name), h('span.small.muted', {}, plural(count, 'photo')));
+const card = (name, count, picture, onclick, more) => h('button', { type: 'button', 'data-name': [name, more].filter(Boolean).join(' '), onclick }, picture, h('strong', {}, name), more && h('span.small', {}, more), h('span.small.muted', {}, plural(count, 'photo')));
 
 function peopleView() {
   const { people, finder } = state.library, faces = maySuggest() ? state.library.faces : 0, more = state.faces.length < Math.min(500, state.facesTotal);
@@ -419,10 +420,39 @@ const placeGroup = () => attempt(async () => {
   bulkPlace(state.photos.map((p) => p.id), async (text, undo) => { state.library = await api('GET', '/library'); await go('places'); toast(text, undo); });
 });
 
+// Changes the name and the location of a place in all its photos. With the name or the location of another place it
+// becomes part of that one.
+function editPlace() {
+  const place = state.library.places.find((p) => p.name === state.value || p.also.includes(state.value));
+  if (!place) return;
+  const editor = placeEditor({ ...place, name: place.title }), error = h('p.error', { role: 'alert' });
+  const save = async (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    error.textContent = '';
+    try {
+      const now = await editor.value(), named = now.name.trim().toLowerCase(), moved = ['address', 'lat', 'lon'].some((key) => now[key] !== place[key]);
+      const other = !moved && named && state.library.places.find((p) => p !== place && p.title.toLowerCase() === named);
+      const location = other ? { name: other.title, address: other.address, area: other.area, lat: other.lat, lon: other.lon } : now;
+      // Pins that are not exactly the same, such as all those near a town, only change when the location does.
+      const change = moved || other?.lat || other?.address ? { location } : { place_name: location.name };
+      const ids = await api('GET', '/places/photos?' + new URLSearchParams({ name: place.name }));
+      const changes = (await inBatches(ids, async (batch) => { const done = await api('POST', '/photos/change', { ids: batch, ...change }); if (ids.length > 25) submit.textContent = `Saved ${Math.min(ids.length, ids.indexOf(batch[0]) + 25).toLocaleString()} of ${ids.length.toLocaleString()}`; return done; })).flatMap((r) => r.changes);
+      box.close();
+      state.library = await api('GET', '/library');
+      const name = location.name.trim() || location.address;
+      await (name ? go('place', name) : go('places'));
+      toast(`Saved the place of ${plural(changes.length, 'photo')}. ${editor.said()}`.trim(), async () => { await undoAll(changes); state.library = await api('GET', '/library'); if (name) state.value = place.name; });
+    } catch (x) { error.textContent = x.message; submit.disabled = false; submit.textContent = 'Save'; }
+  };
+  const submit = h('button.button.primary', { type: 'submit', style: 'align-self: flex-start' }, 'Save');
+  const box = dialog('Edit place', h('form.stack', { onsubmit: save }, editor.node, h('p.small.muted', {}, `This is saved in ${place.count === 1 ? 'the photo' : `all ${plural(place.count, 'photo')}`} of this place. A new location moves the pin in ${place.count === 1 ? 'it' : 'each of them'}.`), error, submit));
+}
+
 function placesView() {
   const { places } = state.library, { unplaced } = state, left = unplaced.reduce((sum, g) => sum + g.count, 0);
   return sifted(finderBar('Places', plural(places.length, 'place'), left > 0 && button(`Photos without a place (${left.toLocaleString()})`, () => $('#to-place').scrollIntoView())),
-    places.length ? h('.places', {}, places.map((p) => card(p.name, p.count, placePicture(p), () => go('place', p.name)))) : h('p.muted', {}, maySuggest() ? 'No places yet. Open a photo and set its place.' : 'No places yet.'),
+    places.length ? h('.places', {}, places.map((p) => card(p.name, p.count, placePicture(p), () => go('place', p.name), [p.address !== p.name && p.address, p.name !== p.pin && pinText(p), p.also.length && `Also ${p.also.join(', ')}`].filter(Boolean).join('. ')))) : h('p.muted', {}, maySuggest() ? 'No places yet. Open a photo and set its place.' : 'No places yet.'),
     left > 0 ? h('section', { id: 'to-place' }, h('h3', {}, 'Photos without a place'), h('p.muted', {}, isOwner() ? 'Grouped by the folder they came from. Open one to set the place of all its photos, or of some.' : 'Do you know where these were taken? Open a photo and suggest a place. The owner approves each one.'),
       h('.places', {}, unplaced.map((g) => card(groupName(g.key), g.count, h('img.map', { src: `/api/photos/${g.photo}/image`, alt: '', loading: 'lazy' }), () => go('unplaced', g.key))))) : '');
 }
@@ -953,17 +983,23 @@ function coordinates(text) {
 const isAddress = (text) => /\p{L}/u.test(text) && (/\d/.test(text) || /\b(street|ave|avenue|rd|road|ln|lane|dr|drive|blvd|boulevard|hwy|highway|court|ct|circle)\b|\bst\b\.?\s*(,|$)/i.test(text));
 
 // A place editor: a pin, from an address, a town or coordinates, and a name, or both from a place used before. `value()`
-// returns the place, after looking up an address that nobody chose yet, and `said()` what was found for it.
+// returns the place, after looking up an address that nobody chose yet, and `said()` what was found for it. The address
+// is kept beside the name, which is only what people call the place.
 function placeEditor(start) {
   let pin = start && start.lat !== null ? { lat: start.lat, lon: start.lon } : null, timer, turn = 0;
-  let shown = {}, addressed = null, filled = null, said = ''; // the list, the address that was looked up, the name made from it, and what was found
+  let area = start?.area, shown = {}, address = start?.address || '', addressed = address || null, said = ''; // the list, the address of the pin, what was looked up, and what was found
   const results = h('.results'), note = h('p.small.muted.wrap', { 'aria-live': 'polite' });
-  const where = h('input.field', { id: 'place-where', value: start?.pin || '', maxLength: 200, autocomplete: 'off', placeholder: '412 Maple St, Dayton, Ohio' });
+  const where = h('input.field', { id: 'place-where', value: address || start?.pin || '', maxLength: 200, autocomplete: 'off', placeholder: '412 Maple St, Dayton, Ohio' });
   const name = h('input.field', { id: 'place-name', value: start?.name || '', maxLength: 200, autocomplete: 'off', placeholder: "Grandma's house" });
+  // A name that is an address, as places had before the address was kept apart, is wrong when the pin moves.
+  const clearOld = () => { if (name.value === start?.name && /^\d+\w?\s/.test(name.value)) name.value = ''; };
   const pick = (place) => {
     pin = place.lat === null ? null : { lat: place.lat, lon: place.lon };
-    where.value = place.pin;
-    if (place.used || place.name || name.value === filled) name.value = place.name;
+    address = place.address || '';
+    area = place.area;
+    where.value = addressed = address || place.pin;
+    if (place.used) name.value = place.name;
+    else clearOld();
     said = '';
     results.replaceChildren();
     note.textContent = '';
@@ -976,7 +1012,7 @@ function placeEditor(start) {
     const used = found.filter((p) => p.used && (q || p.name !== start?.name || p.pin !== start?.pin)), towns = found.filter((p) => !p.used);
     if (q) shown = { q, used, towns };
     const group = (heading, list) => (list.length ? [h('p.small.muted', {}, heading), ...list.map((p) => h('button', { type: 'button', onclick: () => pick(p) }, p.label,
-      p.used && h('span.small.muted', {}, [p.name && p.pin, plural(p.used, 'photo')].filter(Boolean).join(', '))))] : []);
+      p.used && h('span.small.muted', {}, [p.name && p.address, p.label !== p.pin && p.pin, plural(p.used, 'photo')].filter(Boolean).join(', '))))] : []);
     results.replaceChildren(...group('Used before', used), ...group('Towns', towns),
       ...(q.length > 3 && /\p{L}/u.test(q) ? [h('p.small.muted', {}, 'Address'), h('button', { type: 'button', onclick: () => attempt(() => lookUp(q)) }, `Look up “${q}”`, state.library.lookup && h('span.small.muted', {}, 'Asks OpenStreetMap and the U.S. Census Bureau'))] : []));
     note.textContent = '';
@@ -985,10 +1021,12 @@ function placeEditor(start) {
   const HOW = { house: 'The pin is on this address', estimated: 'The pin is about where this number is on the street', street: 'The pin is on the street, because the house was not found', place: 'The pin is on', town: 'The pin is in the middle of' };
   const take = (choice, problem) => {
     pin = choice.lat === null ? null : { lat: choice.lat, lon: choice.lon };
-    const named = name.value.trim(), exact = !['town', 'none'].includes(choice.how), old = named === filled || (named === start?.name && /\d/.test(named));
-    // A name of their own stays. Without an exact pin the address is kept with it, or it would be lost.
-    if (!named || old) name.value = filled = choice.name;
-    else if (!exact && !named.includes(choice.name)) name.value = `${named}, ${choice.name}`;
+    clearOld();
+    // Without a pin, words that are not an address are just what the place is called.
+    const called = choice.how === 'none' && !name.value.trim() && !isAddress(choice.name);
+    address = called ? '' : choice.name;
+    area = choice.area;
+    if (called) name.value = choice.name;
     results.replaceChildren();
     said = [problem, choice.how === 'none' ? 'It has no pin.' : `${HOW[choice.how]}${['town', 'place'].includes(choice.how) ? '' : ':'} ${choice.where}.`].filter(Boolean).join(' ');
     note.replaceChildren(said,
@@ -1012,6 +1050,9 @@ function placeEditor(start) {
     const mine = ++turn;
     clearTimeout(timer);
     pin = coordinates(where.value);
+    address = '';
+    area = null;
+    addressed = null;
     results.replaceChildren();
     note.textContent = pin ? 'Using these coordinates.' : '';
     const q = where.value.trim();
@@ -1038,16 +1079,17 @@ function placeEditor(start) {
   const value = async () => {
     const q = where.value.trim();
     if (q && !pin && addressed !== where.value) await settle(q);
-    if (!pin && !name.value.trim()) throw new Error('Enter an address, a town or a name.');
-    return { name: name.value, lat: pin?.lat ?? null, lon: pin?.lon ?? null };
+    if (!pin && !address && !name.value.trim()) throw new Error('Enter an address, a town or a name.');
+    return { name: name.value, address, area, lat: pin?.lat ?? null, lon: pin?.lon ?? null };
   };
   look(turn, '');
-  const node = h('.stack', {}, labelled('Address, town or place used before, or coordinates', where), results, note, labelled('Name of the place, if it has one', name));
+  const node = h('.stack', {}, labelled('Address, town or place used before, or coordinates', where), results, note, labelled('Name, if you want one', name));
   return { node, value, said: () => said };
 }
 
 const mapLink = (place) => place.lat !== null && h('a.link', { href: `https://www.openstreetmap.org/?mlat=${place.lat}&mlon=${place.lon}#map=13/${place.lat}/${place.lon}`, target: '_blank', rel: 'noreferrer' }, 'Open map');
-const placeDetail = (place) => place.name && place.pin && h('p.small.muted.wrap', {}, place.central ? `Pin in the middle of ${place.pin}` : place.pin);
+const pinText = (place) => (place.central ? `Pin in the middle of ${place.pin}` : place.pin);
+const placeDetail = (place) => place.label !== place.pin && [place.name && place.address, place.pin && pinText(place)].filter(Boolean).map((text) => h('p.small.muted.wrap', {}, text));
 
 function placeSection(photo, pending) {
   const editing = state.edit?.place, place = photo.location, editor = editing && placeEditor(place);

@@ -1,8 +1,9 @@
-"""Where photos were taken: a name, a pin on the map, or both.
+"""Where photos were taken: a pin on the map, which can come from an address, and a name for the people who look at them.
 
 Towns are looked up in a list that comes with the app, so nothing about the photos is sent anywhere.
 """
 import gzip
+import json
 import math
 import re
 import unicodedata
@@ -13,6 +14,7 @@ from pathlib import Path
 
 TOWNS = Path(__file__).parent / "places.tsv.gz"  # made by tools/build_places.py, largest towns first
 NEAR_KM = 50
+SAME_KM = .1  # pins closer than this are the same place
 # What addresses say, and the words that the list has for it.
 SHORT = {"usa": "us", "uk": "gb", "ab": "alberta", "bc": "columbia", "mb": "manitoba", "nb": "brunswick", "nl": "newfoundland",
          "ns": "scotia", "on": "ontario", "pe": "prince", "qc": "quebec", "sk": "saskatchewan"}
@@ -23,24 +25,32 @@ class BadPlace(ValueError):
 
 
 def clean(value) -> dict:
-    """A place as it is stored: {"name", "lat", "lon"}, where a place without a pin has None for both numbers."""
+    """A place as it is stored: {"name", "lat", "lon"} and "address" if it has one.
+    An address that was looked up also has its "area", as {"town", "region", "country"}.
+
+    The address says where the pin is, and the name is what people call it. Without a pin both numbers are None.
+    """
     if not isinstance(value, dict):
         raise BadPlace("That place is not valid.")
-    name = re.sub(r"[\x00-\x20\x7f]+", " ", str(value.get("name") or "")).strip()
-    if len(name) > 200:
-        raise BadPlace("That place name is too long.")
+    name, address = (re.sub(r"[\x00-\x20\x7f]+", " ", str(value.get(key) or "")).strip() for key in ("name", "address"))
+    if max(len(name), len(address)) > 200:
+        raise BadPlace("That place name or address is too long.")
+    more = {"address": address} if address else {}
+    area = value.get("area")
+    if address and isinstance(area, dict):
+        more["area"] = {key: re.sub(r"[\x00-\x20\x7f]+", " ", str(area.get(key) or "")).strip()[:100] for key in ("town", "region", "country")}
     lat, lon = value.get("lat"), value.get("lon")
     if lat is None and lon is None:
-        if not name:
+        if not name and not address:
             raise BadPlace("Choose a town or enter a name.")
-        return {"name": name, "lat": None, "lon": None}
+        return {"name": name, "lat": None, "lon": None, **more}
     try:
         lat, lon = float(lat), float(lon)
     except (TypeError, ValueError):
         raise BadPlace("Those coordinates are not valid.") from None
     if not (abs(lat) <= 90 and abs(lon) <= 180):  # also refuses "nan"
         raise BadPlace("Those coordinates are not on the map.")
-    return {"name": name, "lat": round(lat, 6), "lon": round(lon, 6)}
+    return {"name": name, "lat": round(lat, 6), "lon": round(lon, 6), **more}
 
 
 def join(*parts) -> str:
@@ -48,8 +58,13 @@ def join(*parts) -> str:
     return ", ".join(dict.fromkeys(str(part).strip() for part in parts if str(part or "").strip()))
 
 
+def title(place: dict) -> str:
+    """What the place is called: its name, or else its address, or nothing if it is only a pin."""
+    return place["name"] or place.get("address", "")
+
+
 def label(place: dict | None) -> str:
-    return "" if not place else place["name"] or pin_label(place)
+    return "" if not place else title(place) or pin_label(place)
 
 
 def pin_label(place: dict) -> str:
@@ -60,6 +75,53 @@ def pin_label(place: dict) -> str:
     if not town:
         return f"{place['lat']}, {place['lon']}"
     return ("" if km < .05 else "Near ") + join(town["town"], town["region"], town["country"])
+
+
+def together(used: list[tuple[str, str, int]]) -> list[dict]:
+    """The places in (place as it is stored, its label, number of photos), where pins at the same spot are one place.
+
+    That place has the name of most of its photos, and the other names in `also`. A name goes before an address. Pins without a name go with a named
+    place there, or else with the other pins near the same town. A pin on the middle of a town says little, as every
+    address that was not found in that town has it, so those are only one place if they have the same name.
+    """
+    named, loose = {}, []
+    for stored, label_, count in sorted(used, key=lambda one: -one[2]):
+        place = json.loads(stored)
+        exact = (place["lat"], place["lon"]) if place["lat"] is not None and not town_at(place) else None
+        one = {"stored": stored, "count": count, "place": place, "exact": exact}
+        if title(place) or not exact:
+            named.setdefault(label_, []).append(one)
+        else:
+            loose.append((label_, one))
+    groups = []
+    for label_, members in sorted(named.items(), key=lambda one: (not any(member["place"]["name"] for member in one[1]),
+                                                                  -sum(member["count"] for member in one[1]))):
+        spots = [member["exact"] for member in members if member["exact"]]
+        home = spots and next((group for group in groups if group["spots"] and distance(*spots[0], *group["spots"][0]) <= SAME_KM), None)
+        if home:  # only the spot that most photos have counts, so that places do not join in a chain
+            home["also"].append(label_)
+            home["members"] += members
+        else:
+            groups.append({"name": label_, "also": [], "members": members, "spots": spots})
+    towns = {}
+    for label_, one in loose:
+        near = [(distance(*one["exact"], *spot), number) for number, group in enumerate(groups) for spot in group["spots"]
+                if abs(spot[0] - one["exact"][0]) < .01]
+        if near and min(near)[0] <= SAME_KM:
+            groups[min(near)[1]]["members"].append(one)
+        else:
+            towns.setdefault(label_, {"name": label_, "also": [], "members": []})["members"].append(one)
+    found = []
+    for group in groups + list(towns.values()):
+        members = group["members"]
+        # The place that its photos get when they are given this one: its own pin and address go together.
+        own = [one for one in members if label(one["place"]) == group["name"]]
+        pinned = max((one for one in own or members if one["place"]["lat"] is not None),
+                     key=lambda one: (one["exact"] is not None, one["count"]), default=members[0])["place"]
+        found.append({"name": group["name"], "also": group["also"], "count": sum(one["count"] for one in members),
+                      "title": next((one["place"]["name"] for one in own), ""), "address": pinned.get("address", ""), "area": pinned.get("area"),
+                      "lat": pinned["lat"], "lon": pinned["lon"], "stored": [one["stored"] for one in members]})
+    return sorted(found, key=lambda one: one["name"].lower())
 
 
 def town_at(place: dict | None) -> dict | None:
@@ -107,6 +169,17 @@ def nearest(lat: float, lon: float) -> tuple[dict | None, float]:
                 if away < best:
                     best, closest = away, at
     return (_town(closest) if closest else None), best * 111.2
+
+
+def around(lat: float, lon: float) -> list[tuple[float, dict]]:
+    """The 50 closest towns within NEAR_KM and how many kilometres away each is, the closest first."""
+    found = []
+    for row in range(math.floor(lat) - 1, math.floor(lat) + 2):
+        for column in range(math.floor(lon) - 1, math.floor(lon) + 2):
+            for there, east, at in _towns()[2].get((row, (column + 180) % 360 - 180), ()):
+                if (km := distance(lat, lon, there, east)) <= NEAR_KM:
+                    found.append((km, at))
+    return [(km, _town(at)) for km, at in sorted(found)[:50]]
 
 
 def distance(lat: float, lon: float, to_lat: float, to_lon: float) -> float:
