@@ -63,6 +63,7 @@ const state = {
   photos: [], total: 0, photo: null, big: false, selecting: false, selected: new Set(), anchor: null, edit: null,
   before: null, faces: [], face: null, // the faces to name on the People page, and the one whose photos are shown
   queue: null, // the photos to go through in Faces to confirm, in a fixed order, so that answers do not move them
+  again: [], // photos where faces are being looked for again, or were a moment ago
   unplaced: [], // groups of photos without a place, on the Places page
   find: '', // what is typed in the search box of the People or Places page
 };
@@ -478,7 +479,7 @@ const typeNameOf = (id) => document.querySelector(`.big .tag[data-face="${id}"] 
 function missingFaces(photo) {
   if (!isOwner() || !state.library.finder || photo.deleted) return '';
   const row = h('.row.missing');
-  const rest = () => row.replaceChildren(h('span.muted', {}, 'Is a face missing?'), button('Draw a frame', draw), button('Look again', (event) => again(event.target)));
+  const rest = () => row.replaceChildren(h('span.muted', {}, 'Is a face missing?'), button('Draw a frame', draw), button('Look again', () => lookAgain(photo), 'button', { disabled: state.again.some((one) => one.id === photo.id && !one.result) }));
   const draw = () => {
     const framed = $('.big .framed'), sheet = h('.sheet'), box = h('span.drawn', { hidden: true });
     const stop = () => { sheet.remove(); framed.classList.remove('drawing'); document.removeEventListener('keydown', escape); if (row.isConnected) rest(); };
@@ -508,17 +509,35 @@ function missingFaces(photo) {
     document.addEventListener('keydown', escape);
     row.replaceChildren(h('span', {}, 'Drag a frame around the face.'), button('Cancel', stop));
   };
-  const again = (pressed) => {
-    pressed.disabled = true;
-    pressed.textContent = 'Looking...';
-    return attempt(async () => {
-      const { ids } = await api('POST', `/photos/${photo.id}/faces/search`);
-      await refresh();
-      toast(ids.length ? `${plural(ids.length, 'more face was', 'more faces were')} found.` : 'No more faces were found. You can draw a frame around one.', ids.length ? async () => { for (const id of ids) await api('POST', `/faces/${id}/remove`); } : undefined);
-    }).finally(() => { if (row.isConnected) rest(); });
-  };
   rest();
   return row;
+}
+
+// Looks for more faces in one photo. The photo itself and the tasks at the bottom left show that, and what came of it.
+async function lookAgain(photo) {
+  const one = { id: photo.id, name: photo.name, result: '' }, here = () => state.big && state.photo?.id === photo.id;
+  const drop = () => { state.again = state.again.filter((other) => other !== one); renderTasks(); };
+  state.again = [...state.again.filter((other) => other.id !== photo.id), one];
+  renderMain();
+  renderTasks();
+  try {
+    const { ids } = await api('POST', `/photos/${photo.id}/faces/search`);
+    one.result = ids.length ? plural(ids.length, 'new face') + ' found' : 'No new faces found';
+    setTimeout(drop, 20000);
+    if (state.photo?.id === photo.id) await refresh(); else { state.library = await api('GET', '/library'); renderNav(); } // elsewhere, a name may be half typed
+    if (ids.length) toast(`${one.result}${here() ? '' : ` in ${photo.name}`}.`, async () => { for (const id of ids) await api('POST', `/faces/${id}/remove`); });
+    else if (!here()) toast(`${one.result} in ${photo.name}.`);
+  } catch (error) {
+    drop();
+    if (here()) renderMain();
+    toast(error.message);
+  }
+}
+
+// Lies over a photo while faces are looked for in it, and says for a moment what was found.
+function lookingAgain(photo) {
+  const one = state.again.find((other) => other.id === photo.id);
+  return one && h('.looking' + (one.result ? '.done' : ''), {}, h('span', { role: 'status' }, one.result ? `${one.result}.` : 'Looking for faces...', !one.result && h('progress', { 'aria-hidden': 'true' })));
 }
 
 // The green check and red x beside a name the app is not sure of.
@@ -583,7 +602,7 @@ function withFaces(photo, image, all) {
     place();
     input.focus();
   };
-  const framed = h('.framed', {}, image, frames, labels.map((l) => l.drop), labels.map((l) => l.node));
+  const framed = h('.framed', {}, image, frames, labels.map((l) => l.drop), labels.map((l) => l.node), all && lookingAgain(photo));
   if (labels.length) new ResizeObserver(() => placeLabels(framed, image, labels)).observe(image);
   return framed;
 }
@@ -1326,7 +1345,8 @@ const runsOn = (processor) => processor && (processor.gpu ? `Runs on the GPU, ${
 
 // The work PhotoCollab does by itself. `part` is how much is done, from 0 to 1.
 function tasks() {
-  const { scan, contents, finder, writer, all } = state.library, list = [];
+  const { scan, contents, finder, writer, all } = state.library;
+  const list = state.again.map((one) => ({ name: 'Looking again for faces', now: 'Looking again for faces', job: { running: !one.result, file: one.name }, part: one.result ? 1 : null, result: one.result, photo: one.name, detail: [one.result && `${one.name}: ${one.result}`] }));
   list.push({ name: 'Copying photos', now: scan.step, job: scan, part: !scan.running ? 1 : scan.total ? scan.done / scan.total : null,
     detail: [scan.running && scan.total > 0 && `${scan.done.toLocaleString()} of ${plural(scan.total, 'new photo')} looked at`, (scan.running || scan.added > 0) && `${scan.added.toLocaleString()} copied`,
       scan.done > scan.added + scan.problems && `${(scan.done - scan.added - scan.problems).toLocaleString()} skipped as exact copies of others`,
@@ -1349,9 +1369,9 @@ const bar = (task) => h('progress', { max: 1, value: task.part ?? undefined, 'ar
 function renderTasks() {
   const box = $('#tasks');
   if (!box || !state.library.scan) return;
-  const list = tasks(), open = list.filter((task) => task.state !== 'Done'), typing = box.contains(document.activeElement) ? document.activeElement.id : '';
+  const list = tasks(), open = list.filter((task) => task.state !== 'Done' || task.result), typing = box.contains(document.activeElement) ? document.activeElement.id : '';
   box.replaceChildren(h('button.summary', { type: 'button', id: 'tasks-open', 'aria-haspopup': 'dialog', onclick: tasksDialog },
-    open.length ? open.map((task) => h('span.task', {}, h('span.name', {}, task.job.running ? task.now : task.name), h('span' + (task.state === 'Stopped' ? '.error' : '.muted'), {}, task.state === 'Working' ? percent(task) : task.state), task.state === 'Working' && bar(task)))
+    open.length ? open.map((task) => h('span.task', {}, h('span.name', {}, task.job.running ? task.now : task.name), h('span' + (task.state === 'Stopped' ? '.error' : '.muted'), {}, task.state === 'Working' ? percent(task) : task.state), task.photo && h('span.small.muted.file', {}, task.photo), task.result && h('span.file', {}, task.result), task.state === 'Working' && bar(task)))
       : h('span.task', {}, h('span.name', {}, 'Up to date'), h('span.muted', {}, 'Details')),
     state.library.failed.count > 0 && h('span.task', {}, h('span.name.error', {}, `${plural(state.library.failed.count, 'problem')} with files`))),
   state.library.scan.running ? '' : button('Check for new photos', checkForPhotos, 'link', { id: 'tasks-check' }));

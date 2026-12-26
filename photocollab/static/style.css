@@ -70,6 +70,7 @@ header .search { flex: 1 1 200px; max-width: 420px; }
 .summary:hover { background: var(--well); }
 .task { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; }
 .task .name { flex: 1; }
+.task .file { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 progress { width: 100%; height: 6px; accent-color: var(--link); }
 .left section { margin-bottom: 16px; }
 .left .heading { display: flex; align-items: center; justify-content: space-between; padding: 0 10px; font-size: 14px; font-weight: 600; color: var(--muted); }
@@ -146,6 +147,10 @@ form .avatar { width: 64px; height: 64px; }
 .tag form { display: flex; gap: 4px; }
 .tag form .field { width: 170px; min-width: 0; min-height: 34px; padding: 4px 9px; }
 .tag form .button { min-height: 34px; padding: 0 11px; }
+.looking { position: absolute; inset: 0; z-index: 3; display: grid; place-items: center; border-radius: inherit; background: rgb(0 0 0 / .35); cursor: progress; }
+.looking > span { display: grid; gap: 8px; min-width: 190px; padding: 12px 18px; border-radius: 10px; background: var(--bubble); color: #fff; text-align: center; }
+.looking.done { background: none; pointer-events: none; animation: leave 6s forwards; }
+@keyframes leave { 80% { opacity: 1; } 100% { opacity: 0; visibility: hidden; } }
 .missing { justify-content: center; margin-top: 14px; }
 .drawing .tag, .drawing .drop { visibility: hidden; }
 .sheet { position: absolute; inset: 0; z-index: 3; cursor: crosshair; touch-action: none; }

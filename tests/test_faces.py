@@ -1,6 +1,9 @@
 import json
 import sqlite3
 import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -346,6 +349,36 @@ def test_drawing_a_face(site):
     assert unsure["name"] is None and faces(site.owner, site.ids[6])[0]["guess"] == "Mary"
     site.finder._catch_up()
     assert [f["id"] for f in faces(site.owner, site.ids[6])] == [unsure["id"]]
+
+
+def test_looking_again_goes_before_other_jobs(site):
+    """The jobs stop between two photos while someone waits for one photo, and go on after it."""
+    engine, done, during, asked, answer = site.finder.engine, [], [], threading.Event(), threading.Event()
+    find, more = engine.find, engine.find_more
+
+    def slow(path):
+        asked.wait(10)
+        done.append(path)
+        return find(path)
+
+    def again(path):
+        asked.set()
+        time.sleep(.3)  # the photos that the job was at are finished
+        during.append(len(done))
+        time.sleep(.3)
+        during.append(len(done))
+        return more(path)
+
+    job = threading.Thread(target=site.finder.look)
+    engine.find, engine.find_more = slow, again
+    job.start()
+    time.sleep(.2)
+    with ThreadPoolExecutor(1) as pool:
+        search = pool.submit(lambda: site.owner.post(f"/api/photos/{site.ids[1]}/faces/search"))
+        assert search.result(20).status_code == 200
+    job.join(20)
+    assert not job.is_alive() and len(done) >= 6
+    assert during[0] == during[1] <= 4  # nothing new was started meanwhile
 
 
 def test_only_the_user_changes_a_confirmed_face(site, monkeypatch):

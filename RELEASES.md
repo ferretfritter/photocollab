@@ -4,7 +4,13 @@ The newest release is first. The version that is running is shown at the bottom 
 
 ## 0.9.7 (2026-12-26)
 
+### New
+- **Look again** now shows on the photo that it is looking for faces, and then what it found, also when that is nothing.
+  The panel at the bottom left shows it too.
+
 ### Changed
+- **Look again** and **Draw a frame** go first. Finding faces in other photos and learning what photos show wait until
+  they are done.
 - An enlarged photo stays open when you click a frame, so the names on the frames stay there to click and type in.
 - After the ✕ on a frame, you type the right name on the frame too, instead of in the pane on the right.
 
