@@ -2,6 +2,15 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.2 (2026-12-26)
+
+### New
+- In an enlarged photo, the frame around a face shows who it may be, such as **Mary?**, with the green check and the
+  red x next to it. After a no, the next likely person is shown, if there is one. The answer is for that photo only.
+
+### Fixed
+- Names under the faces in an enlarged photo no longer cover each other or run off the side of the photo.
+
 ## 0.9.1 (2026-12-26)
 
 ### New
