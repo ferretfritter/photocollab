@@ -2,6 +2,16 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.10 (2026-12-26)
+
+### New
+- The place of a photo can be a street address. The app looks it up online, at OpenStreetMap and the U.S. Census Bureau,
+  and puts the pin there. Only the address is sent. If it is not found, the address is kept and the pin goes in the
+  middle of the town. `ADDRESS_LOOKUP` turns the online lookup off.
+
+### Fixed
+- Saving a place that was typed but not chosen from the list no longer stops with an error when it is clear what it is.
+
 ## 0.9.9 (2026-12-26)
 
 ### New

@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from photocollab import dates, maps, metadata, places
+from photocollab import addresses, dates, maps, metadata, places
 from photocollab.config import Config
 from photocollab.main import create_app
 
@@ -573,6 +573,101 @@ def test_places_used_before_are_offered_again(site):
     site.owner.post("/api/photos/change", json={"ids": [site.first], "location": near})
     site.owner.post("/api/photos/change", json={"ids": [site.second], "location": {**near, "lat": 39.701}})
     assert [used for label, used in found(site.carol) if label.startswith("Near ")] == [2]
+
+
+OSM = [{"lat": "39.7601", "lon": "-84.1911", "category": "building", "display_name": "412, Maple Street, Dayton, Ohio",
+        "address": {"house_number": "412", "road": "Maple Street", "city": "Dayton", "state": "Ohio", "country": "United States"}}]
+CENSUS = {"result": {"addressMatches": [{"matchedAddress": "412 MAPLE ST, DAYTON, OH, 45402",
+                                         "coordinates": {"x": -84.19123, "y": 39.76012}}]}}
+
+
+@pytest.fixture
+def online(monkeypatch):
+    """Stands in for the two services. Set what they answer; `asked` has what they were sent."""
+    services = SimpleNamespace(osm=[], census={"result": {"addressMatches": []}}, asked=[])
+
+    def fetch(service, /, **values):
+        census = "census.gov" in service
+        services.asked.append(("census" if census else "osm", values.get("address") or values.get("q")))
+        answer = services.census if census else services.osm
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(addresses, "fetch", fetch)
+    monkeypatch.setattr(addresses, "PAUSE", 0)
+    return services
+
+
+def test_asking_a_service(monkeypatch):
+    def answer(request, timeout):
+        assert request.full_url == "https://example.org/find?address=1+Elm+St%2C+Dayton&format=json"
+        assert request.get_header("User-agent").startswith("PhotoCollab/") and timeout < 30
+        return io.BytesIO(b'{"found": 1}')
+    monkeypatch.setattr("urllib.request.urlopen", answer)
+    assert addresses.fetch("https://example.org/find", address="1 Elm St, Dayton", format="json") == {"found": 1}
+
+
+def find_address(client, text="412 Maple St, Dayton, OH 45402", **more):
+    answer = client.post("/api/places/address", json={"text": text, **more}).json()
+    return [(c["how"], c["lat"], c["lon"]) for c in answer["choices"]], answer["problem"]
+
+
+def test_an_address_gets_an_exact_pin(site, online):
+    online.osm, online.census = OSM, CENSUS
+    assert find_address(site.owner) == ([("house", 39.7601, -84.1911)], None)
+    assert online.asked == [("osm", "412 Maple St, Dayton, OH 45402")]  # nothing else is asked or sent
+    assert find_address(site.carol)[0][0][0] == "house" and len(online.asked) == 1  # remembered
+    site.owner.patch(f"/api/users/{site.users['Ray']}", json={"can_suggest": False})
+    assert site.ray.post("/api/places/address", json={"text": "1 Elm St"}).status_code == 403
+    assert site.client(None).post("/api/places/address", json={"text": "1 Elm St"}).status_code == 401
+    assert site.owner.post("/api/places/address", json={"text": " "}).status_code == 400
+
+
+def test_the_other_ways_to_find_an_address(site, online):
+    street = {**OSM[0], "category": "highway", "address": {k: v for k, v in OSM[0]["address"].items() if k != "house_number"}}
+    town = ([("town", 39.75895, -84.19161)], "The address could not be found.")
+    online.osm, online.census = [street, street], CENSUS
+    assert find_address(site.owner) == ([("estimated", 39.76012, -84.19123)], None)
+    online.census = {"result": {"addressMatches": []}}
+    assert find_address(site.owner, "413 Maple St, Dayton, OH") == ([("street", 39.7601, -84.1911)], None)  # once
+    online.osm = [{**OSM[0], "lat": "30.05", "lon": "-94.88"}]  # in Dayton, Texas
+    assert find_address(site.owner, "412 Maple Street, Dayton, OH") == town
+    online.osm = [{"lat": "39.7", "lon": "-84.1", "category": "place", "display_name": "Dayton", "address": {"city": "Dayton"}}]
+    assert find_address(site.owner, "9 Gone St, Dayton, OH") == town  # only the town is no answer for a house number
+    online.osm, online.asked[:] = [], []
+    assert find_address(site.owner, "Hauptstr. 5, 10115 Berlin, Germany")[0][0][0] == "town"
+    assert [service for service, _ in online.asked] == ["osm"]  # the Census Bureau only knows the United States
+    many, problem = find_address(site.owner, "9 Gone St, Dayton")
+    assert len(many) == 8 and many[0] == ("town", 39.75895, -84.19161)
+    assert find_address(site.owner, "9 Gone St, Nowhereville")[0] == [("none", None, None)]
+
+
+def test_addresses_without_the_online_services(site, online):
+    online.osm = online.census = OSError("no network")
+    town = [("town", 39.75895, -84.19161)]
+    assert find_address(site.owner) == (town, "The address lookup could not be reached.")
+    online.osm = {"error": "something else"}  # an answer that makes no sense
+    assert find_address(site.owner)[0] == town
+    online.census = CENSUS  # it is asked again, as failures are not remembered
+    assert find_address(site.owner)[0][0][0] == "estimated"
+    online.asked.clear()
+    assert find_address(site.owner, "Miller farm, Dayton, Ohio", online=False) == (town, None)
+    off = TestClient(create_app(Config(source=site.source, data=site.data, scan_minutes=0, address_lookup="off")), headers=HEADERS)
+    off.post("/api/login", json={"username": "owner", "password": "long enough"})
+    assert find_address(off) == (town, "Looking up addresses is turned off.") and not online.asked
+    assert not off.get("/api/library").json()["lookup"] and site.owner.get("/api/library").json()["lookup"]
+
+
+@pytest.mark.parametrize("address, town", [
+    ("412 maple st dayton oh 45402", "Dayton, Ohio"), ("5 Dayton Street, Springfield, Ohio", "Springfield, Ohio"),
+    ("12 Main St Apt 4, St. Louis, MO, USA", "St. Louis, Missouri"), ("9 Elm, New York, NY", "New York City, New York"),
+    ("1600 Pennsylvania Ave NW, Washington, DC 20500", "Washington, District of Columbia"),
+    ("300 King St W, Toronto, ON M5V 1J5, Canada", "Toronto, Ontario"), ("10 Downing Street, London SW1A 2AA, UK", "London, England"),
+    ("15 Rue de Rivoli, 75001 Paris, France", "Paris, Ile-de-France"), ("412 Maple St", None), ("2 A St, Nowheretown, Canada", None),
+    ("8 Oak St, Nowhereville, Ohio", None), ("Grandma's house", None)])
+def test_the_town_of_an_address(address, town):
+    found = places.towns_in(address)
+    assert (f"{found[0]['town']}, {found[0]['region']}" if found else None) == town
 
 
 def test_removing_places(site):

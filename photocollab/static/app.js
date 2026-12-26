@@ -949,16 +949,22 @@ function coordinates(text) {
   return Math.abs(pin.lat) <= 90 && Math.abs(pin.lon) <= 180 ? pin : null;
 }
 
-// A place editor: a pin, from a town or coordinates, and a name, or both from a place used before. `value()` returns the place.
+// Whether text is an address, with a number or a street, and not just a name.
+const isAddress = (text) => /\p{L}/u.test(text) && (/\d/.test(text) || /\b(street|ave|avenue|rd|road|ln|lane|dr|drive|blvd|boulevard|hwy|highway|court|ct|circle)\b|\bst\b\.?\s*(,|$)/i.test(text));
+
+// A place editor: a pin, from an address, a town or coordinates, and a name, or both from a place used before. `value()`
+// returns the place, after looking up an address that nobody chose yet, and `said()` what was found for it.
 function placeEditor(start) {
   let pin = start && start.lat !== null ? { lat: start.lat, lon: start.lon } : null, timer, turn = 0;
+  let shown = {}, addressed = null, filled = null, said = ''; // the list, the address that was looked up, the name made from it, and what was found
   const results = h('.results'), note = h('p.small.muted.wrap', { 'aria-live': 'polite' });
-  const where = h('input.field', { id: 'place-where', value: start?.pin || '', maxLength: 100, autocomplete: 'off', placeholder: "Grandma's house or Dayton, Ohio" });
+  const where = h('input.field', { id: 'place-where', value: start?.pin || '', maxLength: 200, autocomplete: 'off', placeholder: '412 Maple St, Dayton, Ohio' });
   const name = h('input.field', { id: 'place-name', value: start?.name || '', maxLength: 200, autocomplete: 'off', placeholder: "Grandma's house" });
   const pick = (place) => {
     pin = place.lat === null ? null : { lat: place.lat, lon: place.lon };
     where.value = place.pin;
-    if (place.used || place.name) name.value = place.name;
+    if (place.used || place.name || name.value === filled) name.value = place.name;
+    said = '';
     results.replaceChildren();
     note.textContent = '';
     // A place used before is complete, so saving is next.
@@ -968,10 +974,39 @@ function placeEditor(start) {
     const found = await api('GET', '/places?' + new URLSearchParams({ q })).catch((e) => { note.textContent = e.message; });
     if (mine !== turn || !found) return;
     const used = found.filter((p) => p.used && (q || p.name !== start?.name || p.pin !== start?.pin)), towns = found.filter((p) => !p.used);
+    if (q) shown = { q, used, towns };
     const group = (heading, list) => (list.length ? [h('p.small.muted', {}, heading), ...list.map((p) => h('button', { type: 'button', onclick: () => pick(p) }, p.label,
       p.used && h('span.small.muted', {}, [p.name && p.pin, plural(p.used, 'photo')].filter(Boolean).join(', '))))] : []);
-    results.replaceChildren(...group('Used before', used), ...group('Towns', towns));
-    note.textContent = found.length || !q ? '' : 'No place found. Try the nearest larger town, or only fill in the name below.';
+    results.replaceChildren(...group('Used before', used), ...group('Towns', towns),
+      ...(q.length > 3 && /\p{L}/u.test(q) ? [h('p.small.muted', {}, 'Address'), h('button', { type: 'button', onclick: () => attempt(() => lookUp(q)) }, `Look up “${q}”`, state.library.lookup && h('span.small.muted', {}, 'Asks OpenStreetMap and the U.S. Census Bureau'))] : []));
+    note.textContent = '';
+  };
+  // Takes an address with the pin that was found for it.
+  const HOW = { house: 'The pin is on this address', estimated: 'The pin is about where this number is on the street', street: 'The pin is on the street, because the house was not found', place: 'The pin is on', town: 'The pin is in the middle of' };
+  const take = (choice, problem) => {
+    pin = choice.lat === null ? null : { lat: choice.lat, lon: choice.lon };
+    const named = name.value.trim(), exact = !['town', 'none'].includes(choice.how), old = named === filled || (named === start?.name && /\d/.test(named));
+    // A name of their own stays. Without an exact pin the address is kept with it, or it would be lost.
+    if (!named || old) name.value = filled = choice.name;
+    else if (!exact && !named.includes(choice.name)) name.value = `${named}, ${choice.name}`;
+    results.replaceChildren();
+    said = [problem, choice.how === 'none' ? 'It has no pin.' : `${HOW[choice.how]}${['town', 'place'].includes(choice.how) ? '' : ':'} ${choice.where}.`].filter(Boolean).join(' ');
+    note.replaceChildren(said,
+      ['house', 'street', 'place'].includes(choice.how) ? h('span', {}, ' Found with ', h('a', { href: 'https://www.openstreetmap.org/copyright', target: '_blank', rel: 'noreferrer' }, '© OpenStreetMap'), ' data.') : '');
+    addressed = where.value;
+  };
+  // Finds the pin of what is typed. True if there was one answer, which is then taken.
+  const lookUp = async (q, online = true) => {
+    const mine = ++turn;
+    clearTimeout(timer);
+    results.replaceChildren();
+    note.textContent = online ? 'Looking up the address…' : '';
+    const { choices, problem } = await api('POST', '/places/address', { text: q, online }).catch((e) => { if (mine === turn) note.textContent = e.message; throw e; });
+    if (mine !== turn) throw new Error('The place was changed meanwhile. Save again.');
+    if (choices.length === 1) { take(choices[0], problem); return true; }
+    note.textContent = [problem, 'Choose which one you mean.'].filter(Boolean).join(' ');
+    results.replaceChildren(...choices.map((c) => h('button', { type: 'button', onclick: () => take(c, problem) }, c.where, h('span.small.muted', {}, { house: 'This address', estimated: 'About where this number is', street: 'The street', town: 'The middle of the town' }[c.how]))));
+    return false;
   };
   where.addEventListener('input', () => {
     const mine = ++turn;
@@ -982,23 +1017,42 @@ function placeEditor(start) {
     const q = where.value.trim();
     if (!pin && q.length !== 1) timer = setTimeout(() => look(mine, q), 200);
   });
-  const value = () => {
-    if (where.value.trim() && !pin) throw new Error('Choose a place from the list, or clear that field.');
-    if (!pin && !name.value.trim()) throw new Error('Choose a town or enter a name.');
+  where.addEventListener('paste', (event) => { // an address on several lines
+    const text = event.clipboardData.getData('text').trim();
+    if (!/[\r\n]/.test(text)) return;
+    event.preventDefault();
+    where.setRangeText(text.split(/[\s,]*[\r\n]+\s*/).join(', '), where.selectionStart, where.selectionEnd, 'end');
+    where.dispatchEvent(new Event('input'));
+  });
+  where.addEventListener('keydown', (event) => { if (event.key === 'Enter' && isAddress(where.value) && !pin) { event.preventDefault(); attempt(() => lookUp(where.value.trim())); } });
+  // Uses what was typed but not chosen: a place in the list with just that name, an address, or else a name.
+  const settle = async (q) => {
+    if (shown.q !== q) { clearTimeout(timer); await look(++turn, q); }
+    const { used = [], towns = [] } = shown.q === q ? shown : {}, same = used.filter((p) => p.label.toLowerCase() === q.toLowerCase());
+    if (same.length === 1) return pick(same[0]);
+    if (isAddress(q)) { if (!await lookUp(q)) throw new Error('Choose which address you mean.'); return; }
+    if (towns.length === 1 && (!used.length || q.includes(',')) && `${q} `.replace(',', ' ').toLowerCase().startsWith(towns[0].label.split(',')[0].toLowerCase() + ' ')) return pick(towns[0]);
+    if (used.length || towns.length) throw new Error('Choose a place from the list, or put the name in the field below it.');
+    if (!await lookUp(q, false)) take({ name: q, lat: null, lon: null, how: 'none' });
+  };
+  const value = async () => {
+    const q = where.value.trim();
+    if (q && !pin && addressed !== where.value) await settle(q);
+    if (!pin && !name.value.trim()) throw new Error('Enter an address, a town or a name.');
     return { name: name.value, lat: pin?.lat ?? null, lon: pin?.lon ?? null };
   };
   look(turn, '');
-  const node = h('.stack', {}, labelled('Find a place used before or a town, or paste coordinates', where), results, note, labelled('Name of the place, if it has one', name));
-  return { node, value };
+  const node = h('.stack', {}, labelled('Address, town or place used before, or coordinates', where), results, note, labelled('Name of the place, if it has one', name));
+  return { node, value, said: () => said };
 }
 
 const mapLink = (place) => place.lat !== null && h('a.link', { href: `https://www.openstreetmap.org/?mlat=${place.lat}&mlon=${place.lon}#map=13/${place.lat}/${place.lon}`, target: '_blank', rel: 'noreferrer' }, 'Open map');
-const placeDetail = (place) => place.name && place.pin && h('p.small.muted.wrap', {}, place.pin);
+const placeDetail = (place) => place.name && place.pin && h('p.small.muted.wrap', {}, place.central ? `Pin in the middle of ${place.pin}` : place.pin);
 
 function placeSection(photo, pending) {
   const editing = state.edit?.place, place = photo.location, editor = editing && placeEditor(place);
-  const save = () => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], location: editor.value() }), 'Place saved to the photo.')
-    : act(() => api('POST', `/photos/${photo.id}/suggestions/location`, { value: editor.value() }), 'Sent to the owner for approval.'));
+  const save = () => (isOwner() ? act(async () => api('POST', '/photos/change', { ids: [photo.id], location: await editor.value() }), () => `Place saved to the photo. ${editor.said()}`.trim())
+    : act(async () => api('POST', `/photos/${photo.id}/suggestions/location`, { value: await editor.value() }), 'Sent to the owner for approval.'));
   const remove = () => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], clear_location: true }), 'The place was removed.')
     : act(() => api('POST', `/photos/${photo.id}/suggestions/location`, { value: null }), 'Sent to the owner for approval.'));
   return h('section', {}, h('.spread', {}, h('h3', {}, 'Place'), !editing && maySuggest() && h('span.row', { style: 'gap: 14px' }, button(isOwner() ? (place ? 'Change' : 'Set place') : 'Suggest a place', () => edit({ place: true }), 'link'),
@@ -1048,7 +1102,7 @@ function reviewSection(photo, pending) {
       const editor = ['date', 'age'].includes(s.kind) ? dateEditor(s.kind === 'age' ? s.date : s.value, wouldFile(photo)) : s.kind === 'location' ? placeEditor(s.value) : null;
       const input = editor ? null : s.kind === 'person' ? h('input.field', { id: 'edit-text', value: s.value, list: 'people' }) : h('textarea.field', { id: 'edit-text', rows: 3, value: s.value });
       return h('.card', {}, head, editor ? editor.node : labelled(s.kind === 'person' ? 'Name' : 'Description text', input),
-        h('.row', {}, button('Save and approve', () => attempt(async () => decide(s, true, editor ? editor.value() : input.value)), 'button.primary'), button('Cancel', () => edit(null))));
+        h('.row', {}, button('Save and approve', () => attempt(async () => decide(s, true, editor ? await editor.value() : input.value)), 'button.primary'), button('Cancel', () => edit(null))));
     }
     return h('.card', {}, head, h('p.value.wrap', {}, s.kind === 'location' && !s.value ? 'No place' : s.label), s.kind === 'location' && s.value && [placeDetail(s.value), mapLink(s.value)], h('p.small.muted.wrap', {}, s.kind === 'date' ? `Files as ${s.path}` : s.kind === 'age' ? s.problem || ageResult(s) : s.kind === 'location' ? (s.value ? "Approving replaces the photo's place" : photo.location ? `Approving removes ${photo.location.label}` : 'This photo has no place now') : s.kind === 'person' ? s.everywhere && others(s) > 0 ? `Names the same face in ${others(s) + 1} photos` : 'Approving tags this person in the photo' : "Approving adds this to the photo's description"),
       h('.row', {}, button('Approve', () => decide(s, true), 'button.primary', { disabled: !!s.problem }), button(s.kind === 'age' ? 'Edit date' : 'Edit', () => edit({ id: s.id })), button('Disapprove', () => decide(s, false))));
@@ -1217,7 +1271,7 @@ function bulkPlace(ids, done) {
   const editor = placeEditor(null), error = h('p.error', { role: 'alert' });
   const box = dialog(`Set the place of ${plural(ids.length, 'photo')}`, editor.node, h('p.small.muted', {}, 'This replaces any place these photos already have.'), error, button('Save to photos', async (e) => {
     e.target.disabled = true;
-    try { const location = editor.value(), results = await inBatches(ids, (batch) => api('POST', '/photos/change', { ids: batch, location })); box.close(); await done(`Set the place of ${plural(ids.length, 'photo')}.`, results.flatMap((r) => r.changes)); } catch (x) { error.textContent = x.message; e.target.disabled = false; }
+    try { const location = await editor.value(), results = await inBatches(ids, (batch) => api('POST', '/photos/change', { ids: batch, location })); box.close(); await done(`Set the place of ${plural(ids.length, 'photo')}.`, results.flatMap((r) => r.changes)); } catch (x) { error.textContent = x.message; e.target.disabled = false; }
   }, 'button.primary', { style: 'align-self: flex-start' }));
 }
 

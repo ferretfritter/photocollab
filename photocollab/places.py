@@ -13,6 +13,9 @@ from pathlib import Path
 
 TOWNS = Path(__file__).parent / "places.tsv.gz"  # made by tools/build_places.py, largest towns first
 NEAR_KM = 50
+# What addresses say, and the words that the list has for it.
+SHORT = {"usa": "us", "uk": "gb", "ab": "alberta", "bc": "columbia", "mb": "manitoba", "nb": "brunswick", "nl": "newfoundland",
+         "ns": "scotia", "on": "ontario", "pe": "prince", "qc": "quebec", "sk": "saskatchewan"}
 
 
 class BadPlace(ValueError):
@@ -104,6 +107,51 @@ def nearest(lat: float, lon: float) -> tuple[dict | None, float]:
                 if away < best:
                     best, closest = away, at
     return (_town(closest) if closest else None), best * 111.2
+
+
+def distance(lat: float, lon: float, to_lat: float, to_lon: float) -> float:
+    """Kilometres between two places that are not far apart."""
+    return 111.2 * math.hypot(lat - to_lat, ((lon - to_lon + 180) % 360 - 180) * math.cos(math.radians(lat)))
+
+
+def towns_in(address: str) -> list[dict]:
+    """The towns that an address can be in, such as Dayton for "412 Maple St, Dayton, OH 45402".
+
+    There are several when the address does not say which of the towns with that name it is, and none if none is known.
+    """
+    text, _, _ = _towns()
+    words = []  # each with the part between commas that it is in
+    for number, part in enumerate(plain(address[:200]).split(",")):
+        if not part.strip().endswith(" county"):
+            words += [(word, number) for word in part.split()]
+    numbered = bool(words) and any(c.isdigit() for c in words[0][0])
+    words = [(word, part) for word, part in words if not any(c.isdigit() for c in word)]  # house numbers and postcodes
+    names = {}  # possible names, with the words after them
+    for start in range(len(words)):
+        for end in range(start + 1, min(start + 5, len(words)) + 1):
+            after = [word for word, _ in words[end:]]
+            if numbered and not after and words[start][1] == 0:
+                continue  # "412 Maple" is not in the town of Maple
+            if words[start][1] == words[end - 1][1]:
+                name = " ".join(word for word, _ in words[start:end])
+                names["new york city" if name == "new york" else name] = after
+    if not names:
+        return []
+    found = []
+    for match in re.finditer(rb"\n(" + b"|".join(re.escape(name.encode()) for name in names) + rb")\t([^\t\n]*)", text):
+        name, where = match[1].decode(), match[2].decode()
+        if name in _countries() and name not in where:
+            continue  # there are towns with the name of another country, such as Canada
+        if all(word in where.split() or SHORT.get(word) in where.split() for word in names[name]):
+            found.append((len(names[name]), len(name), match.start() + 1))
+    best = max((one[:2] for one in found), default=None)
+    return [_town(at) for *fit, at in found if tuple(fit) == best]
+
+
+@cache
+def _countries() -> set[str]:
+    names = set(re.findall(rb"\t([^\t\n]*)\t[^\t\n]*\t[^\t\n]*(?=\n)", _towns()[0]))
+    return {plain(name.decode()) for name in names}
 
 
 def largest(south: float, west: float, north: float, east: float, limit: int) -> list[dict]:

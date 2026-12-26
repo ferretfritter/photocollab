@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from . import __version__, auth, background, dates, maps, places, processor, profiles
+from . import __version__, addresses, auth, background, dates, maps, places, processor, profiles
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
@@ -57,6 +57,11 @@ class Value(BaseModel):
     value: dict | str | None  # None as a place means that the photo should have none
     face: int | None = None
     everywhere: bool = False
+
+
+class Address(BaseModel):
+    text: str = Field(max_length=200)
+    online: bool = True
 
 
 class Decision(BaseModel):
@@ -173,6 +178,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     contents = ContentFinder(config, db, library)
     jobs = [job for job, wanted in ((contents, config.find_contents), (finder, config.find_faces)) if wanted]
     writer = DetailsWriter(db, library)
+    lookup = addresses.Lookup("" if config.address_lookup.lower() in ("off", "false", "no", "0") else config.address_lookup)
     by_address, by_name = auth.Throttle(10), auth.Throttle(50)
     stopping = threading.Event()
 
@@ -436,6 +442,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 if spot["lat"] is None:
                     spot.update(lat=pin["lat"], lon=pin["lon"])
             result = {"albums": albums, "people": people, "years": years, "places": list(spots.values()), "all": count(),
+                      "lookup": bool(lookup.service),
                       "undated": count("p.date IS NULL"),
                       "unnamed": count(f"p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"), "review": count(PENDING),
                       "faces": con.execute(f"SELECT count(DISTINCT group_id) FROM faces WHERE {UNNAMED} AND "
@@ -543,7 +550,8 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     def describe(place: dict) -> dict:
         """A place with the words that the screens show for it and for its pin."""
-        return {**place, "label": places.label(place), "pin": places.pin_label(place)}
+        return {**place, "label": places.label(place), "pin": places.pin_label(place),
+                "central": bool(place["name"] and places.town_at(place))}
 
     @app.get("/api/places")
     def find_places(q: str = "", user=Depends(signed_in)):
@@ -564,6 +572,16 @@ def create_app(config: Config | None = None) -> FastAPI:
         pins = {(place["lat"], place["lon"]) for place in found if not place["name"]}
         return found + [describe({"name": "", "lat": town["lat"], "lon": town["lon"]}) for town in places.search(q)
                         if (town["lat"], town["lon"]) not in pins]
+
+    @app.post("/api/places/address")
+    def find_address(body: Address, user=Depends(signed_in)):
+        """The pins that a typed address can have. Only the address is sent to the services that look it up."""
+        if user["role"] != "owner" and not user["can_suggest"]:
+            raise HTTPException(403, "The owner has turned off suggestions for you.")
+        text = places.clean({"name": body.text})["name"]
+        if not body.online:
+            return {"choices": addresses.in_town(text, places.towns_in(text)), "problem": None}
+        return lookup.find(text)
 
     @app.get("/api/places/photos")
     def photos_of_a_place(name: str, user=Depends(signed_in)) -> list[int]:
