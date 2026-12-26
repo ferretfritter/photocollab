@@ -81,7 +81,7 @@ class ContentFinder(Job):
             self.engine = self.engine or Engine(self.config.models)
         self.status["processor"] = self.engine.processor
 
-    WAITING = "FROM photos WHERE id NOT IN (SELECT photo_id FROM contents WHERE model = ?)"
+    WAITING = "FROM photos WHERE id NOT IN (SELECT photo_id FROM contents WHERE model = ?) AND id NOT IN (SELECT photo_id FROM deleted)"
 
     def left(self, con) -> int:
         return con.execute(f"SELECT count(*) {self.WAITING}", (models.PICTURES,)).fetchone()[0]

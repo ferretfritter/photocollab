@@ -26,6 +26,11 @@ CREATE TABLE IF NOT EXISTS photos (
   people_found TEXT, unwritten INTEGER NOT NULL DEFAULT 0, replacing INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS photos_taken ON photos (taken);
 CREATE INDEX IF NOT EXISTS photos_year ON photos (year);
+-- Photos the owner deleted, which can still be restored.
+CREATE TABLE IF NOT EXISTS deleted (photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE, at REAL NOT NULL);
+-- Photos deleted for good, so that their originals are not copied in again. Their numbers are not used again either,
+-- because browsers keep pictures by number.
+CREATE TABLE IF NOT EXISTS erased (sha256 TEXT PRIMARY KEY, photo_id INTEGER NOT NULL, face_id INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS seen_files (
   original TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime REAL NOT NULL, problem TEXT);
 CREATE TABLE IF NOT EXISTS people (

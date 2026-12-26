@@ -272,6 +272,31 @@ def test_removing_a_face_from_a_photo(site):
     assert site.ids[5] not in site.owner.get("/api/faces/photos").json()["ids"]
 
 
+@pytest.mark.parametrize("everyone", [False, True])
+def test_after_two_wrong_names_no_more_are_suggested(site, everyone):
+    names = ["Mary", "June", "Bob"]
+    unsure = sum(w * np.eye(8)[i] for w, i in zip((.45, .43, .41, .665), range(4)))
+    site.looks.clear()
+    site.looks.update({1: [np.eye(8)[0]], 2: [np.eye(8)[1]], 4: [np.eye(8)[2]], 5: [unsure]})
+    site.finder.look()
+    for shade, person in zip((1, 2, 4), names):
+        name(site, faces(site.owner, site.ids[shade])[0], person)
+    face = lambda: faces(site.owner, site.ids[5])[0]
+    listed = lambda: [f["guess"] for f in site.owner.get("/api/faces").json()["faces"]]
+    reject = lambda: site.owner.post(f"/api/faces/{face()['id']}/reject", json={"name": face()["guess"], "everyone": everyone}).json()
+    waiting = lambda guesses: site.owner.get("/api/faces/photos", params={"guesses": guesses}).json()["ids"]
+
+    assert face()["guess"] == "Mary" and not reject()["enough"]
+    assert face()["guess"] == "June" and listed() == ["June"] and waiting(True) == [site.ids[5]]
+    second = reject()
+    assert second["enough"] and face()["guess"] is None and listed() == [None]
+    assert waiting(True) == [] and waiting(False) == [site.ids[5]]  # it can still be named by hand
+    site.owner.post("/api/faces/unreject", json={"ids": second["ids"], "name": "June"})
+    assert face()["guess"] == "June"
+    reject()
+    assert len(name(site, face(), "Bob").json()["changes"]) == 1
+
+
 def test_joining_two_people_keeps_their_faces(site):
     site.finder.look()
     name(site, faces(site.owner, site.ids[1])[0], "Mary")

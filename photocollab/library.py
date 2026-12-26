@@ -120,12 +120,13 @@ class Library:
     @staticmethod
     def failed(con, limit: int = 100) -> dict:
         """The files that something went wrong with, for the owner."""
+        kept = " AND id NOT IN (SELECT photo_id FROM deleted)"
         rows = con.execute(
             "SELECT original AS file, 'Not copied' AS what, problem FROM seen_files WHERE problem IS NOT NULL"
-            " UNION ALL SELECT name, 'Not searched for faces', problem FROM face_scans JOIN photos ON id = photo_id WHERE problem IS NOT NULL"
+            " UNION ALL SELECT name, 'Not searched for faces', problem FROM face_scans JOIN photos ON id = photo_id WHERE problem IS NOT NULL" + kept +
             " UNION ALL SELECT name, 'Not included in search by what photos show', problem FROM contents JOIN photos ON id = photo_id"
-            " WHERE problem IS NOT NULL"
-            " UNION ALL SELECT name, 'People''s details not written into the file', '' FROM photos WHERE unwritten = 2").fetchall()
+            " WHERE problem IS NOT NULL" + kept +
+            " UNION ALL SELECT name, 'People''s details not written into the file', '' FROM photos WHERE unwritten = 2" + kept).fetchall()
         return {"count": len(rows), "files": [{"file": row["file"], "what": row["what"], "why": _why(row["problem"])} for row in rows[:limit]]}
 
     # ---- filenames -------------------------------------------------------
@@ -307,7 +308,8 @@ class Library:
             with incoming.open("rb") as file:
                 digest = hashlib.file_digest(file, "sha256").hexdigest()
             with self.db.read() as con:
-                known = con.execute("SELECT 1 FROM photos WHERE sha256 = ?", (digest,)).fetchone()
+                known = con.execute("SELECT 1 FROM photos WHERE sha256 = ? UNION SELECT 1 FROM erased WHERE sha256 = ?",
+                                    (digest, digest)).fetchone()
             if not known:
                 self._add(name, incoming, digest, tags)
                 self.status["added"] += 1
@@ -358,18 +360,25 @@ class Library:
         now = time.time()
         with self.change() as con:
             path = self.choose_path(con, date, source, name)
-            photo_id = con.execute(
-                "INSERT INTO photos (sha256, original, path, name, width, height, date, date_label, taken, year, source,"
+            photo_id = self.new_id(con, "photo")
+            con.execute(
+                "INSERT INTO photos (id, sha256, original, path, name, width, height, date, date_label, taken, year, source,"
                 " description, added_at, modified_at, location, location_label, location_checked, people_found)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
-                (digest, name, path, Path(path).name, width, height, *self._date_columns(date), source,
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
+                (photo_id, digest, name, path, Path(path).name, width, height, *self._date_columns(date), source,
                  description, now, now, *self._location_columns(metadata.location(tags)),
-                 json.dumps(details, ensure_ascii=False))).lastrowid
+                 json.dumps(details, ensure_ascii=False)))
             self._set_people(con, photo_id, [str(p) for p in people])
             placed = self.config.library / path
             self._moving(placed)
             os.replace(incoming, placed)
             preview.save(self._cache_path(photo_id, "thumb"), quality=82)
+
+    @staticmethod
+    def new_id(con, kind: str) -> int:
+        """The number for a new photo or face, never one that was used before."""
+        return con.execute(f"SELECT max((SELECT coalesce(max(id), 0) FROM {kind}s),"
+                           f" (SELECT coalesce(max({kind}_id), 0) FROM erased)) + 1").fetchone()[0]
 
     def _cache_path(self, photo_id: int, size: str) -> Path:
         folder = self.config.cache / f"{photo_id % 256:02x}"
@@ -429,9 +438,10 @@ class Library:
             self._remove(self._old)
             self.note.unlink(missing_ok=True)
 
-    def _moving(self, new: Path, old: Path | None = None) -> None:
+    def _moving(self, new: Path | None, old: Path | None = None) -> None:
         """Say which file is about to be made, and which one is to go. Call it inside `change()`, before making it."""
-        new.parent.mkdir(parents=True, exist_ok=True)
+        if new:
+            new.parent.mkdir(parents=True, exist_ok=True)
         self.note.write_text(json.dumps([str(path.relative_to(self.config.library)) for path in (new, old) if path]))
         self._new, self._old = new, old
 
@@ -479,7 +489,11 @@ class Library:
             con.execute("UPDATE faces SET person_id = NULL, fixed = 1, group_id = (SELECT max(group_id) + 1 FROM faces)"
                         " WHERE id = ?", (face["id"],))
             con.execute("INSERT OR IGNORE INTO face_rejects (face_id, name) VALUES (?, ?)", (face["id"], face["name"]))
-        # Someone with a birth date or details is kept, so that those are still there if they are tagged again.
+        Library._drop_unused_people(con)
+
+    @staticmethod
+    def _drop_unused_people(con) -> None:
+        """Forget people without photos. Someone with a birth date or details is kept, for when they are tagged again."""
         con.execute("DELETE FROM people WHERE born IS NULL AND description = '' AND links = '[]' AND id NOT IN (SELECT person_id FROM photo_people)")
 
     @staticmethod
@@ -665,6 +679,17 @@ class Library:
                 continue
             kept.append(entry)
         return kept
+
+    def erase(self, con, photo_id: int) -> None:
+        """Delete a photo for good, with everything that is known about it. Call it inside `change()`, once."""
+        photo = con.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
+        last = con.execute("SELECT coalesce(max(id), 0) FROM faces WHERE photo_id = ?", (photo_id,)).fetchone()[0]
+        con.execute("INSERT OR REPLACE INTO erased VALUES (?, ?, ?)", (photo["sha256"], photo_id, last))
+        con.execute("DELETE FROM photos WHERE id = ?", (photo_id,))
+        self._drop_unused_people(con)
+        for path in self._cache_path(photo_id, "thumb").parent.glob(f"{photo_id}-*"):
+            path.unlink(missing_ok=True)
+        self._moving(None, self.config.library / photo["path"])
 
     def undo(self, con, change_id: int) -> int:
         change = con.execute("SELECT * FROM changes WHERE id = ?", (change_id,)).fetchone()

@@ -62,6 +62,15 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
 - **Changes to review** holds every photo with a suggestion. Each change can be undone
   from the message that follows it.
 
+### Deleting photos
+
+The owner can delete a photo with **Delete photo** below its details, or many with **Select** and **Delete**. They go to
+**Recently deleted** in the left pane, and stay there until they are restored or deleted for good. Nothing is removed by
+itself after some time. Restoring brings back everything that was known about a photo, also its albums.
+
+**Delete for good** removes PhotoCollab's copy and everything known about it. The original stays in the photo folder, as
+always. PhotoCollab remembers it, so it is not copied in again, also not under another name.
+
 ### Accounts
 
 Your round picture at the top right opens a menu with dark or light mode, your settings and **Sign out**.
@@ -82,6 +91,7 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed, but 
   that person in every photo where they are recognized, and in new photos later. Undo takes it all back.
 - If it is less sure, it asks, for example **Mary?**, and nothing is written until you agree. The green
   check says yes. The red x says no, and that name is not suggested for that face again.
+  After a second no, no more names are suggested for that face, and you can still type one.
 - In an enlarged photo, click a name on a frame to type another one. The small **✕** on the corner of a frame removes a
   face that is not one, or that does not matter. The picture itself is not changed.
 - **Faces to confirm** goes through the photos with unnamed faces one by one, those with a suggested name first.

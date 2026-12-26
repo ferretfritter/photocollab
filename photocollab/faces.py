@@ -29,6 +29,7 @@ log = logging.getLogger("photocollab")
 
 SAME = 0.5  # how alike a face and a group must be to count as one person; strangers rarely pass 0.35
 MAYBE = 0.38  # alike enough to ask "is this Mary?"
+ENOUGH = 2  # after this many names that were wrong, no more names are suggested for a face
 SURE = 0.75  # how certain the finder must be that something is a face
 SMALLEST = 30  # pixels across, in a photo made LARGE
 SMALL, LARGE, FULL = 640, 1600, 4000
@@ -193,7 +194,7 @@ def guesses(con, groups: list[int]) -> dict[int, list[str]]:
         return {}
     result, wrong = {}, not_these(con)
     for group, alike in zip(unnamed, looks @ known.T):
-        order = [i for i in np.argsort(-alike) if alike[i] >= MAYBE]
+        order = [i for i in np.argsort(-alike) if alike[i] >= MAYBE] if len(wrong.get(group, ())) < ENOUGH else []
         result[group] = [name for name in dict.fromkeys(named[i][0] for i in order)
                          if name.lower() not in wrong.get(group, ())]
     return result
@@ -213,7 +214,7 @@ class FaceFinder(Job):
         self.engine = self.engine or Engine(self.config.models)
         self.status["processor"] = self.engine.processor
 
-    WAITING = "FROM photos WHERE id NOT IN (SELECT photo_id FROM face_scans)"
+    WAITING = "FROM photos WHERE id NOT IN (SELECT photo_id FROM face_scans) AND id NOT IN (SELECT photo_id FROM deleted)"
 
     def left(self, con) -> int:
         return con.execute(f"SELECT count(*) {self.WAITING}").fetchone()[0]
@@ -265,13 +266,18 @@ class FaceFinder(Job):
             except FileNotFoundError as error:  # it was renamed while we were looking
                 problem = str(error)
                 with self.db.read() as con:
-                    path = con.execute("SELECT path FROM photos WHERE id = ?", (photo_id,)).fetchone()["path"]
+                    photo = con.execute("SELECT path FROM photos WHERE id = ?", (photo_id,)).fetchone()
+                if not photo:  # it was deleted
+                    return
+                path = photo["path"]
             except Exception as error:
                 problem = str(error)[:500] or type(error).__name__
                 break
         if problem:
             log.warning("Could not look for faces in %s: %s", path, problem)
         with self.db.write() as con:
+            if not con.execute("SELECT 1 FROM photos WHERE id = ?", (photo_id,)).fetchone():
+                return
             con.execute("INSERT OR REPLACE INTO face_scans VALUES (?, ?)", (photo_id, problem))
             joined = self._add(con, photo_id, found)
         for face_id, name in joined:
@@ -295,10 +301,11 @@ class FaceFinder(Job):
             group = choice.get(i) or new_group(con)
             state = con.execute("SELECT min(hidden) AS hidden, max(person_id) AS person FROM faces WHERE group_id = ?",
                                 (group,)).fetchone()
-            face_id = con.execute(
-                "INSERT INTO faces (photo_id, group_id, x, y, w, h, score, look, turn, hidden) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (photo_id, group, face.x, face.y, face.w, face.h, face.score, face.look.astype(np.float32).tobytes(),
-                 face.turn, state["hidden"] or 0)).lastrowid
+            face_id = self.library.new_id(con, "face")
+            con.execute(
+                "INSERT INTO faces (id, photo_id, group_id, x, y, w, h, score, look, turn, hidden) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (face_id, photo_id, group, face.x, face.y, face.w, face.h, face.score, face.look.astype(np.float32).tobytes(),
+                 face.turn, state["hidden"] or 0))
             if state["person"]:
                 joined.append((face_id, con.execute("SELECT name FROM people WHERE id = ?", (state["person"],)).fetchone()["name"]))
         return joined
@@ -343,6 +350,8 @@ class FaceFinder(Job):
         try:
             with self.library.change() as con:
                 face = con.execute("SELECT * FROM faces WHERE id = ?", (face_id,)).fetchone()
+                if not face:  # its photo was deleted
+                    return
                 still = con.execute("SELECT 1 FROM faces JOIN people ON people.id = person_id WHERE group_id = ? AND name = ?",
                                     (face["group_id"], name)).fetchone()
                 wrong = con.execute("SELECT 1 FROM face_rejects WHERE face_id = ? AND name = ?", (face_id, name)).fetchone()

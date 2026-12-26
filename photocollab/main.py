@@ -5,6 +5,7 @@ import re
 import secrets
 import threading
 import time
+from collections import Counter
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from . import __version__, auth, background, dates, maps, places, processor, pro
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
-from .faces import FaceFinder, guesses
+from .faces import ENOUGH, FaceFinder, guesses
 from .library import SIZES, DetailsWriter, Library, Refused, clean_name, clean_source, clean_text
 
 COOKIE = "photocollab"
@@ -222,14 +223,16 @@ def create_app(config: Config | None = None) -> FastAPI:
         return user
 
     def visible(user: dict, photo: str = "p.id") -> tuple[str, list]:
-        """SQL that limits photos to those the user may see."""
+        """SQL that limits photos to those the user may see. Nobody sees deleted ones, except on the page for them."""
+        kept = f"{photo} NOT IN (SELECT photo_id FROM deleted)"
         if user["role"] == "owner":
-            return "1", []
-        return (f"{photo} IN (SELECT photo_id FROM album_photos JOIN album_users USING (album_id) WHERE user_id = ?)",
+            return kept, []
+        return (f"{kept} AND {photo} IN (SELECT photo_id FROM album_photos JOIN album_users USING (album_id) WHERE user_id = ?)",
                 [user["id"]])
 
-    def find(con, user: dict, photo_id: int):
-        where, args = visible(user)
+    def find(con, user: dict, photo_id: int, deleted: bool = False):
+        """A photo the user may see. With `deleted` the owner also finds deleted ones."""
+        where, args = ("1", []) if deleted and user["role"] == "owner" else visible(user)
         photo = con.execute(f"SELECT p.* FROM photos p WHERE p.id = ? AND {where}", (photo_id, *args)).fetchone()
         if not photo:
             raise HTTPException(404, "That photo was not found.")
@@ -393,7 +396,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                 return con.execute(f"SELECT count(*) FROM photos p WHERE {where} AND {extra}", args).fetchone()[0]
 
             albums = [dict(row) for row in con.execute(
-                "SELECT a.id, a.name, (SELECT count(*) FROM album_photos WHERE album_id = a.id) AS count FROM albums a"
+                "SELECT a.id, a.name, (SELECT count(*) FROM album_photos WHERE album_id = a.id"
+                " AND photo_id NOT IN (SELECT photo_id FROM deleted)) AS count FROM albums a"
                 + ("" if is_owner else " JOIN album_users ON album_id = a.id AND user_id = ?") + " ORDER BY a.name", args)]
             if is_owner:
                 for album in albums:
@@ -430,6 +434,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                                            + visible(user, "photo_id")[0], args).fetchone()[0]}
             if is_owner:
                 result["loose"] = count("p.id NOT IN (SELECT photo_id FROM album_photos)")
+                result["deleted"] = con.execute("SELECT count(*) FROM deleted").fetchone()[0]
                 result["scan"] = library.status
                 result["failed"], result["version"] = library.failed(con), __version__
                 result["gpu_image"] = processor.made_for_gpu()
@@ -472,6 +477,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             where, args = f"{where} AND p.location IS NOT NULL AND p.location_label = ?", args + [value]
         elif view == "unplaced":
             where, args = f"{where} AND p.location IS NULL AND CAST({unplaced(user)} AS TEXT) = ?", args + [value]
+        elif view == "deleted" and user["role"] == "owner":
+            where = "p.id IN (SELECT photo_id FROM deleted)"
         elif view == "unnamed":  # photos with faces to name, or with `guesses` only those with a suggested name
             where = f"{where} AND p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"
         else:
@@ -585,7 +592,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     def photo(photo_id: int, user=Depends(signed_in)):
         is_owner = user["role"] == "owner"
         with db.read() as con:
-            row = find(con, user, photo_id)
+            row = find(con, user, photo_id, deleted=True)
             result = {key: row[key] for key in ("id", "name", "width", "height", "date_label", "source", "description",
                                                 "added_at", "modified_at")}
             result["date"] = json.loads(row["date"]) if row["date"] else None
@@ -594,7 +601,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             result["location"] = describe(json.loads(row["location"])) if row["location"] else None
             result["people"] = library.people_of(con, photo_id)
             result["folder"] = row["path"].rsplit("/", 1)[0]
-            result["faces"] = faces_in(con, user, photo_id, result["people"])
+            result["deleted"] = bool(con.execute("SELECT 1 FROM deleted WHERE photo_id = ?", (photo_id,)).fetchone())
+            result["faces"] = [] if result["deleted"] else faces_in(con, user, photo_id, result["people"])
             result["suggestions"] = []
             for s in con.execute(f"SELECT s.*, {profiles.SHOWN_NAME} AS name FROM suggestions s JOIN users ON users.id = user_id"
                                  " WHERE photo_id = ? ORDER BY s.id", (photo_id,)):
@@ -650,7 +658,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         if size not in SIZES:
             raise HTTPException(404)
         with db.read() as con:
-            row = find(con, user, photo_id)
+            row = find(con, user, photo_id, deleted=True)
         return FileResponse(library.picture(photo_id, row["path"], size), media_type="image/webp",
                             headers={"Cache-Control": "private, max-age=86400"})
 
@@ -679,9 +687,13 @@ def create_app(config: Config | None = None) -> FastAPI:
         unnamed = [face for face in faces if not face["name"]]
         taken = {face["name"] for face in faces}
         loose = [name for name in people if name not in taken]  # tagged by typing, without choosing a face
+        tries = Counter(face_id for face_id, _ in wrong)
         for face in faces:
-            names = maybe.get(face["group_id"], []) if not face["name"] else []
-            if len(unnamed) == len(loose) == 1 and not face["name"]:
+            if face["name"] or tries[face["id"]] >= ENOUGH:
+                face["guess"] = None
+                continue
+            names = maybe.get(face["group_id"], [])
+            if len(unnamed) == len(loose) == 1:
                 names = [*names, loose[0]]
             face["guess"] = next((n for n in names if n not in taken and (face["id"], n.lower()) not in wrong), None)
 
@@ -769,6 +781,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             if face["name"] and face["name"].lower() != name.lower():
                 raise Refused(f"This is {face['name']}. Take that name off the photo first.")
             rows = con.execute(f"SELECT id FROM faces WHERE group_id = ? AND ({UNNAMED} OR id = ?) AND person_id IS NULL"
+                               f" AND {visible(user, 'photo_id')[0]}"
                                # not the ones that were said in their own photo to be someone else
                                " AND (id = ? OR id NOT IN (SELECT face_id FROM face_rejects WHERE name = ? AND NOT everyone))"
                                " ORDER BY id != ?, photo_id", (face["group_id"], face_id, face_id, name, face_id)).fetchall()
@@ -794,7 +807,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                 + " AND id NOT IN (SELECT face_id FROM face_rejects WHERE name = ?)",
                 (face["group_id"] if body.everyone else face_id, name))]
             con.executemany("INSERT INTO face_rejects VALUES (?, ?, ?)", [(i, name, body.everyone) for i in ids])
-            return {"ids": ids}
+            tries = con.execute("SELECT count(*) FROM face_rejects WHERE face_id = ?", (face_id,)).fetchone()[0]
+            return {"ids": ids, "enough": tries >= ENOUGH}
 
     @app.post("/api/faces/unreject")
     def unreject_name(body: NotThemAfterAll, _=Depends(owner)):
@@ -973,6 +987,31 @@ def create_app(config: Config | None = None) -> FastAPI:
                                 " AND value = 'null' AND status = 'pending'", (photo_id,))
                 path = library.update(con, photo_id, **each)
         return {"changes": changes, "path": path}
+
+    @app.post("/api/photos/delete")
+    def delete_photos(body: Ids, _=Depends(owner)):
+        """Put photos aside, with everything known about them, until they are restored or deleted for good."""
+        with db.write() as con:
+            ids = [i for i in dict.fromkeys(body.ids) if con.execute(
+                "INSERT OR IGNORE INTO deleted SELECT id, ? FROM photos WHERE id = ?", (time.time(), i)).rowcount]
+        return {"ids": ids}
+
+    @app.post("/api/photos/restore")
+    def restore_photos(body: Ids, _=Depends(owner)):
+        with db.write() as con:
+            con.executemany("DELETE FROM deleted WHERE photo_id = ?", [(i,) for i in body.ids])
+        finder.caught_up = False  # someone in them may have been named meanwhile
+
+    @app.post("/api/photos/erase")
+    def erase_photos(body: Ids, _=Depends(owner)):
+        """Delete photos for good, only those that were deleted before. The originals stay, but are not copied in again."""
+        erased = 0
+        for photo_id in dict.fromkeys(body.ids):
+            with library.change() as con:  # one photo at a time, as each removes its file
+                if con.execute("SELECT 1 FROM deleted WHERE photo_id = ?", (photo_id,)).fetchone():
+                    library.erase(con, photo_id)
+                    erased += 1
+        return {"erased": erased}
 
     @app.post("/api/undo")
     def undo(body: Ids, _=Depends(owner)):

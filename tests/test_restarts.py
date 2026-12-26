@@ -266,6 +266,29 @@ def test_stopped_while_refiling(folder, tmp_path):
     stopped_everywhere(folder, tmp_path, lambda f: import_photos(start(f)), filed)
 
 
+def test_stopped_while_deleting_for_good(folder, tmp_path):
+    """A photo is either there with its file, or gone with it, and it does not come back."""
+    in_child(lambda: name_mary(folder))
+
+    def erase(f):
+        state = start(f)
+        for photo_id in (1, 2):
+            with state.db.write() as con:
+                con.execute("INSERT INTO deleted VALUES (?, 0)", (photo_id,))
+            with state.library.change() as con:
+                state.library.erase(con, photo_id)
+
+    def gone(f):
+        con, library = database(f), f / "data/library"
+        photos = con.execute("SELECT * FROM photos").fetchall()
+        assert {str(p.relative_to(library)) for p in library.rglob("*") if p.is_file()} == {p["path"] for p in photos}
+        kept, erased = {p["id"] for p in photos}, {row[0] for row in con.execute("SELECT photo_id FROM erased")}
+        assert kept | erased == {1, 2, 3} and not kept & erased
+        assert not con.execute("SELECT count(*) FROM people WHERE id NOT IN (SELECT person_id FROM photo_people)").fetchone()[0]
+
+    stopped_everywhere(folder, tmp_path, erase, gone)
+
+
 def test_tidying_leaves_other_files(folder):
     in_child(lambda: work(start(folder)))
     library = folder / "data/library"

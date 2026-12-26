@@ -2,6 +2,18 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.5 (2026-12-26)
+
+### New
+- Photos can be deleted, one at a time with **Delete photo** below its details, or many with **Select** and then
+  **Delete**. They move to **Recently deleted** in the left pane, where only the owner sees them. **Restore** brings them
+  back with their names, dates, comments and albums. **Delete for good** removes them from PhotoCollab. The originals are
+  never deleted, and deleted photos are not copied in again.
+
+### Changed
+- After a second **✕** on a suggested name, no more names are suggested for that face. It says **Who is this?** again,
+  and you can still type a name.
+
 ## 0.9.4 (2026-12-26)
 
 ### New
