@@ -1,4 +1,4 @@
-// PhotoCollab's screens. h() builds elements, and text always goes in as text.
+// PhotoCollab's screens. h() builds elements, and text always goes in as text. theme.js handles dark and light.
 
 const $ = (selector) => document.querySelector(selector);
 
@@ -220,8 +220,9 @@ function buildShell() {
   } });
   $('#root').replaceChildren(h('.app', {},
     h('header', {}, button('Browse', () => $('.left').classList.add('open'), 'button.phone'), h('h1', {}, 'PhotoCollab'), h('.search', {}, search),
-      h('.account.row', {}, h('span.muted.small', {}, state.user.username), isOwner() && button('Relatives', relativesDialog), button('Account', accountDialog))),
+      h('.account.row', {}, h('span.muted.small', {}, state.user.username), isOwner() && button('Relatives', relativesDialog), button('', switchTheme, 'button.theme'), button('Account', accountDialog))),
     h('.left', {}, h('nav.pane.lists', { 'aria-label': 'Library' }), isOwner() && h('section', { id: 'tasks', 'aria-label': 'What PhotoCollab is doing' })), h('main.pane', { onscroll: maybeMore }), h('aside.pane.right', { 'aria-label': 'Photo details' })));
+  applyTheme();
 }
 
 // Which lists in the left pane are open is remembered in this browser.
