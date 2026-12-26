@@ -30,9 +30,20 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
 - New photos are copied in at startup, every hour, and with **Check for new photos**.
   Exact duplicates are skipped.
 - Relatives see only albums shared with them. Use **Select** to put photos into an album,
-  then **Album settings** to choose who sees it. Add people with **Relatives**.
+  then **Album settings** to choose who sees it.
 - **Changes to review** holds every photo with a suggestion. Each change can be undone
   from the message that follows it.
+
+### Accounts
+
+Your round picture at the top right opens a menu with dark or light mode, your settings and **Sign out**.
+In the settings everyone can set their names, email address, picture and password. Pictures are cut to a small
+square, and nothing else in the uploaded file is kept.
+
+The owner also gets **Relatives** there, to add people and choose for each one which albums they see, whether
+they can suggest dates, places and names, and whether they can comment. Others see someone's first and last
+name, or the username while those are empty. Only that person and the owner see the rest. PhotoCollab does not
+send any email.
 
 ## Faces
 

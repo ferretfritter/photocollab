@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import sqlite3
@@ -852,3 +853,92 @@ def test_a_library_from_before_details_reads_its_files_first(tmp_path):
     app.state.library.scan()
     with app.state.db.read() as con:
         assert "Bob" not in con.execute("SELECT people_found FROM photos").fetchone()[0]
+
+
+def test_profiles(site):
+    me = site.carol.get("/api/me").json()["user"]
+    assert me["username"] == "Carol" and me["first_name"] == me["email"] == "" and me["picture"] is None and me["can_suggest"]
+    suggest(site.carol, site.first, "comment", "Hello")
+    assert detail(site.ray, site.first)["suggestions"][0]["by"] == "Carol"
+    new = {"first_name": " Carol  Ann ", "middle_name": "Marie", "last_name": "Lee", "email": "carol@example.com"}
+    assert site.carol.patch("/api/me", json={**new, "role": "owner", "can_comment": False}).status_code == 200
+    me = site.carol.get("/api/me").json()["user"]
+    assert me["first_name"] == "Carol Ann" and me["email"] == "carol@example.com"
+    assert me["role"] == "relative" and me["can_comment"]  # these are the owner's to change
+    seen = detail(site.ray, site.first)
+    assert seen["suggestions"][0]["by"] == "Carol Ann Lee"
+    assert "example.com" not in json.dumps(seen) and "Marie" not in json.dumps(seen)
+    assert next(u for u in site.owner.get("/api/users").json() if u["username"] == "Carol")["email"] == "carol@example.com"
+    for bad in ({"email": "carol"}, {"email": "a@b.c\nx@y.z"}, {"first_name": "x" * 101}):
+        assert site.carol.patch("/api/me", json=bad).status_code == 400
+    site.carol.patch("/api/me", json={"email": "", "first_name": "", "last_name": ""})
+    assert site.carol.get("/api/me").json()["user"]["email"] == ""
+    assert detail(site.ray, site.first)["suggestions"][0]["by"] == "Carol"
+
+
+def test_profile_pictures(site, monkeypatch):
+    out = io.BytesIO()
+    exif = Image.Exif()
+    exif[0x010E], exif[0x0112] = "a secret note", 6  # its description, and that it is on its side
+    picture = Image.new("RGB", (900, 600), "red")
+    picture.paste("blue", (450, 0, 900, 600))
+    picture.save(out, "JPEG", exif=exif)
+    address = f"/api/users/{site.users['Carol']}/picture"
+    assert site.carol.get(address).status_code == 404
+    assert site.carol.put("/api/me/picture", content=out.getvalue()).status_code == 200
+    kept = site.carol.get(address)
+    assert kept.headers["content-type"] == "image/webp" and b"secret" not in kept.content
+    with Image.open(io.BytesIO(kept.content)) as image:
+        assert image.size == (256, 256) and not image.getexif()
+        top, bottom = image.convert("RGB").getpixel((128, 20)), image.convert("RGB").getpixel((128, 236))
+        assert top[0] > 200 > 60 > top[2] and bottom[2] > 200 > 60 > bottom[0]  # turned upright
+    assert site.owner.get(address).content == kept.content
+    assert site.ray.get(address).status_code == 404 and site.client(None).get(address).status_code == 401
+    first = site.carol.get("/api/me").json()["user"]["picture"]
+    for bad in (b"", b"<svg onload=alert(1)>", b"%PDF-1.4", out.getvalue()[:300]):
+        assert site.carol.put("/api/me/picture", content=bad).status_code == 400
+    monkeypatch.setattr("photocollab.profiles.PICTURE_PIXELS", 1000)
+    assert "too many pixels" in site.carol.put("/api/me/picture", content=out.getvalue()).json()["detail"]
+    monkeypatch.setattr("photocollab.profiles.PICTURE_BYTES", 1000)
+    assert "too large" in site.carol.put("/api/me/picture", content=out.getvalue()).json()["detail"]
+    assert site.carol.get("/api/me").json()["user"]["picture"] == first
+    assert site.carol.delete("/api/me/picture").status_code == 200
+    assert site.carol.get(address).status_code == 404 and site.carol.get("/api/me").json()["user"]["picture"] is None
+
+
+def test_permissions(site):
+    carol = f"/api/users/{site.users['Carol']}"
+    assert site.owner.patch(carol, json={"can_suggest": False, "first_name": "Carol", "email": "c@example.com"}).status_code == 200
+    me = site.carol.get("/api/me").json()["user"]  # still signed in
+    assert not me["can_suggest"] and me["can_comment"] and me["first_name"] == "Carol" and me["email"] == "c@example.com"
+    for kind, value in (("date", SUMMER), ("person", "Frank"), ("location", {"name": "The lake", "lat": None, "lon": None})):
+        assert suggest(site.carol, site.first, kind, value).status_code == 403
+        assert suggest(site.ray, site.first, kind, value).status_code == 200
+    assert suggest(site.carol, site.first, "comment", "Hi").status_code == 200
+    site.owner.patch(carol, json={"can_suggest": True, "can_comment": False})
+    assert suggest(site.carol, site.first, "date", SUMMER).status_code == 200
+    assert suggest(site.carol, site.first, "comment", "Hi").status_code == 403
+
+    other = site.owner.post("/api/albums", json={"name": "Other"}).json()["id"]
+    site.owner.patch(f"/api/albums/{other}", json={"add": [i for i in site.ids.values() if i not in (site.first, site.second)][:1]})
+    site.owner.patch(carol, json={"albums": [other, 999]})
+    assert [a["id"] for a in site.carol.get("/api/library").json()["albums"]] == [other]
+    assert [a["id"] for a in site.ray.get("/api/library").json()["albums"]] == [site.album]
+    assert site.carol.get(f"/api/photos/{site.first}").status_code == 404
+    site.owner.patch(carol, json={"albums": []})
+    assert site.carol.get("/api/library").json()["all"] == 0
+    assert site.carol.patch(f"/api/users/{site.users['Ray']}", json={"can_comment": False}).status_code == 403
+
+
+def test_accounts_from_before_profiles_keep_working(site):
+    with sqlite3.connect(site.app.state.db.path) as con:
+        for column in ("first_name", "middle_name", "last_name", "email", "picture", "can_suggest", "can_comment"):
+            con.execute(f"ALTER TABLE users DROP COLUMN {column}")
+        con.execute("DROP TABLE user_pictures")
+    con.close()
+    app = create_app(Config(source=site.source, data=site.data, scan_minutes=0))
+    carol = TestClient(app, headers=HEADERS)
+    assert carol.post("/api/login", json={"username": "carol", "password": "long enough"}).status_code == 200
+    me = carol.get("/api/me").json()["user"]
+    assert me["can_suggest"] and me["can_comment"] and me["last_name"] == ""
+    assert suggest(carol, site.first, "date", SUMMER).status_code == 200
