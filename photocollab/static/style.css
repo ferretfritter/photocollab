@@ -39,7 +39,7 @@ button { cursor: pointer; }
 .primary { background: var(--blue); border-color: var(--blue); color: #fff; }
 .primary:hover:not(:disabled) { background: var(--press); }
 .primary:disabled:hover { background: var(--blue); }
-.danger { color: var(--red); }
+.danger, .link.danger { color: var(--red); }
 .link { padding: 6px 0; border: 0; background: none; color: var(--link); font-weight: 600; }
 .spread > .link { flex: none; }
 .link:hover { text-decoration: underline; }
