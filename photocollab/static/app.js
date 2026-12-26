@@ -364,7 +364,8 @@ function faceForm(face, cancel) {
 function withFaces(photo, image, all) {
   const name = (f) => () => { state.big = false; $('.right').classList.add('open'); edit({ face: f.id }); renderMain(); };
   const see = (f) => () => { const p = state.library.people.find((x) => x.name === f.name); if (p) go('person', p.id); };
-  return h('.framed', {}, image, photo.faces.filter((f) => all || !f.name).map((f) => h('button.face' + (f.name ? '' : '.unknown'), { type: 'button', style: `left: ${f.x * 100}%; top: ${f.y * 100}%; width: ${f.w * 100}%; height: ${f.h * 100}%`,
+  const target = state.view === 'face' && !state.q ? state.photos.find((p) => p.id === photo.id)?.face?.id : null; // the face being named
+  return h('.framed', {}, image, photo.faces.filter((f) => all || !f.name).map((f) => h('button.face' + (f.name ? '' : '.unknown') + (f.id === target ? '.target' : ''), { type: 'button', style: place(f),
     title: f.name || 'Name this person', 'aria-label': f.name || 'Name this person', onclick: f.name ? see(f) : name(f) }, all && h('span', {}, f.name || 'Who is this?'))));
 }
 
@@ -391,12 +392,19 @@ function photoMenu(event, id) {
   item.focus();
 }
 
+const place = (face) => `left: ${face.x * 100}%; top: ${face.y * 100}%; width: ${face.w * 100}%; height: ${face.h * 100}%`;
+
+// Points out the face being named: the rest of the photo is darker, and a small face also gets a close-up in a free corner.
+const pointOut = (face) => [h('span.spot', { style: place(face) }),
+  face.w < .3 && face.h < .4 && h('img.closeup' + (face.x + face.w / 2 > .5 ? '.left-side' : ''), { src: `/api/faces/${face.id}/image`, alt: '', loading: 'lazy' })];
+
 function tile(photo) {
+  const whole = photo.face && photo.width / photo.height; // the whole photo is shown, so that the face is never cut off
   const ratio = Math.min(2.4, Math.max(.6, photo.width / photo.height)), on = state.selecting ? state.selected.has(photo.id) : photo.id === state.photo?.id;
   const alt = `${photo.date_label || 'No date yet'}, ${photo.name}`;
-  return h('.tile', { style: `flex: ${ratio} 1 ${Math.round(172 * ratio)}px; max-width: ${Math.round(215 * ratio)}px`, 'data-id': photo.id },
-    h('button', { type: 'button', 'aria-pressed': String(on), 'aria-label': alt, onclick: (e) => choose(photo.id, e), ondblclick: () => !state.selecting && showBig(photo.id), oncontextmenu: (e) => photoMenu(e, photo.id) },
-      h('img', { src: `/api/photos/${photo.id}/image`, alt: '', loading: 'lazy', decoding: 'async' }),
+  return h('.tile', { style: whole ? `flex: none; width: min(100%, ${Math.round(230 * whole)}px)` : `flex: ${ratio} 1 ${Math.round(172 * ratio)}px; max-width: ${Math.round(215 * ratio)}px`, 'data-id': photo.id },
+    h('button', { type: 'button', style: whole ? `height: auto; aspect-ratio: ${whole}` : null, 'aria-pressed': String(on), 'aria-label': alt, onclick: (e) => choose(photo.id, e), ondblclick: () => !state.selecting && showBig(photo.id), oncontextmenu: (e) => photoMenu(e, photo.id) },
+      h('img', { src: `/api/photos/${photo.id}/image`, alt: '', loading: 'lazy', decoding: 'async' }), photo.face && pointOut(photo.face),
       photo.pending > 0 && h('span.badge', {}, plural(photo.pending, 'change')), state.selecting && h('span.tick', { 'aria-hidden': 'true' }, on ? '✓' : '')),
     h('p', {}, photo.date_label || 'No date yet'));
 }
