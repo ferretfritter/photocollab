@@ -16,6 +16,9 @@ The newest release is first. The version that is running is shown at the bottom 
 ### Changed
 - Opening any photo view starts with nothing selected, and the right panel is only there while a photo is.
   Click a blank area beside the photos to close it.
+- Naming or changing a face inside a photo changes only that photo. **Name in all photos instead** and the
+  **People** page still name a face everywhere it is recognized.
+- Clicking a named face in an enlarged photo shows that person beside it, where a wrong name can be changed.
 - Updates download only what changed, instead of the whole app with its models.
 
 ### Fixed

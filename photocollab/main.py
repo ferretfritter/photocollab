@@ -55,6 +55,7 @@ class UserChange(Profile):
 class Value(BaseModel):
     value: dict | str
     face: int | None = None
+    everywhere: bool = False
 
 
 class Decision(BaseModel):
@@ -92,6 +93,11 @@ class Birth(BaseModel):
 class Details(BaseModel):
     description: str
     links: list[str] = Field(max_length=20)
+
+
+class FaceName(BaseModel):
+    name: str
+    only: bool = False
 
 
 class Hide(BaseModel):
@@ -570,7 +576,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 value = json.loads(s["value"])
                 shown = {"date": dates.label, "location": places.label, "age": age_text}.get(s["kind"], str)
                 item = {"id": s["id"], "by": s["name"], "mine": s["user_id"] == user["id"], "kind": s["kind"],
-                        "value": value, "status": s["status"], "at": s["created_at"], "face": s["face_id"],
+                        "value": value, "status": s["status"], "at": s["created_at"], "face": s["face_id"], "everywhere": bool(s["everywhere"]),
                         "label": shown(value)}
                 if s["kind"] == "location":
                     item["value"] = describe(value)
@@ -680,10 +686,16 @@ def create_app(config: Config | None = None) -> FastAPI:
                             headers={"Cache-Control": "private, max-age=86400"})
 
     @app.post("/api/faces/{face_id}/name")
-    def name_face(face_id: int, body: Name, user=Depends(owner)):
-        """Name a face in every photo that has it. Each photo's file is written, so this does twenty at
-        a time and says how many are left; ask again until none are."""
+    def name_face(face_id: int, body: FaceName, user=Depends(owner)):
+        """Name a face in every photo that has it, or with `only` name or correct it in its own photo.
+        Each photo's file is written, so this does twenty at a time and says how many are left; ask again
+        until none are."""
         name = clean_name(body.name)
+        if body.only:
+            with library.change() as con:
+                face = find_face(con, user, face_id)
+                same = (face["name"] or "").lower() == name.lower()
+                return {"changes": [] if same else [library.name_one_face(con, face, name)], "left": 0}
         with db.read() as con:
             face = find_face(con, user, face_id)
             if face["name"] and face["name"].lower() != name.lower():
@@ -696,6 +708,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 one = find_face(con, user, row["id"])
                 if not one["name"] and one["group_id"] == face["group_id"]:
                     changes.append(library.name_face(con, one, name))
+                    con.execute("UPDATE faces SET fixed = 0 WHERE id = ?", (one["id"],))  # it may be recognized elsewhere
         return {"changes": changes, "left": max(0, len(rows) - 20)}
 
     @app.post("/api/faces/{face_id}/hide")
@@ -745,10 +758,11 @@ def create_app(config: Config | None = None) -> FastAPI:
                 if con.execute("SELECT 1 FROM suggestions WHERE photo_id = ? AND kind = 'person' AND status = 'pending'"
                                " AND value = ? COLLATE NOCASE", (photo_id, json.dumps(value, ensure_ascii=False))).fetchone():
                     raise Refused(f"{value} was already suggested.")
-            con.execute("INSERT INTO suggestions (photo_id, user_id, kind, value, status, created_at, face_id)"
-                        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            con.execute("INSERT INTO suggestions (photo_id, user_id, kind, value, status, created_at, face_id, everywhere)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                         (photo_id, user["id"], kind, json.dumps(value, ensure_ascii=False),
-                         "note" if is_owner else "pending", time.time(), face["id"] if face else None))
+                         "note" if is_owner else "pending", time.time(), face["id"] if face else None,
+                         bool(face and body.everywhere)))
 
     @app.delete("/api/suggestions/{suggestion_id}")
     def withdraw(suggestion_id: int, user=Depends(signed_in)):
@@ -786,7 +800,10 @@ def create_app(config: Config | None = None) -> FastAPI:
                 if suggestion["face_id"] and con.execute(f"SELECT 1 FROM faces WHERE id = ? AND {UNNAMED}",
                                                          (suggestion["face_id"],)).fetchone():
                     library.set_face(con, suggestion["face_id"], value)
-                    named.append({"id": suggestion["face_id"], "name": value})
+                    if suggestion["everywhere"]:
+                        named.append({"id": suggestion["face_id"], "name": value})
+                    else:
+                        library.keep_apart(con, suggestion["face_id"])
             else:
                 description = f"{description}\n{value}".strip()
                 new["description"] = description

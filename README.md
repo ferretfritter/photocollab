@@ -54,9 +54,12 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed.
 - **Faces to name** lists people without a name, those in the most photos first. Naming a face names
   that person in every photo where they are recognized, and in new photos later. Undo takes it all back.
 - If it is less sure, it asks, for example **Mary?**, and nothing is written until you agree.
-- If it is wrong, remove the person from that photo with **✕**. That face is not given the name again.
+- Naming or changing a face inside a photo changes only that photo, and the app never uses that face to
+  tag others. **Name in all photos instead** names it everywhere. Removing a person with **✕** is also for
+  that photo only, and that face is not given the name again.
 - The same person as a child and as an adult is often listed twice. Give both the same name.
-- A relative can suggest a name for a face in the albums they see. Approving it names every photo.
+- A relative can suggest a name for a face in the albums they see. Approving a name suggested on the
+  **People** page names every photo, and one suggested inside a photo names only that photo.
 
 Set `FIND_FACES` to `false` to turn this off.
 
