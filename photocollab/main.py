@@ -1,6 +1,7 @@
 """The web server: sign-in, the photo library, suggestions and review."""
 import json
 import logging
+import secrets
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -9,9 +10,10 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from . import auth, background, dates, maps, places
+from . import auth, background, dates, maps, places, profiles
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
@@ -34,9 +36,19 @@ class PasswordChange(BaseModel):
     new: str = Field(max_length=200)
 
 
-class UserChange(BaseModel):
+class Profile(BaseModel):
+    first_name: str | None = None
+    middle_name: str | None = None
+    last_name: str | None = None
+    email: str | None = None
+
+
+class UserChange(Profile):
     password: str | None = Field(None, max_length=200)
     active: bool | None = None
+    can_suggest: bool | None = None
+    can_comment: bool | None = None
+    albums: list[int] | None = Field(None, max_length=10_000)
 
 
 class Value(BaseModel):
@@ -212,7 +224,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         with db.read() as con:
             user = auth.session_user(con, request.cookies.get(COOKIE))
             setup = not con.execute("SELECT 1 FROM users").fetchone()
-        return {"setup": setup, "user": {k: user[k] for k in ("id", "username", "role")} if user else None}
+        return {"setup": setup, "user": profiles.details(user) if user else None}
 
     @app.post("/api/setup")
     def setup(body: Credentials, request: Request, response: Response):
@@ -256,13 +268,51 @@ def create_app(config: Config | None = None) -> FastAPI:
             con.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
             sign_in(request, response, con, user["id"])
 
+    # ---- profiles --------------------------------------------------------
+
+    @app.patch("/api/me")
+    def change_profile(body: Profile, user=Depends(signed_in)):
+        new = profiles.clean(body.model_dump())
+        with db.write() as con:
+            profiles.save(con, user["id"], new)
+
+    @app.put("/api/me/picture")
+    async def set_picture(request: Request, user=Depends(signed_in)):
+        data = bytearray()
+        async for part in request.stream():
+            data += part
+            if len(data) > profiles.PICTURE_BYTES:
+                raise Refused(f"That picture is too large. Choose one under {profiles.PICTURE_BYTES // 1_000_000} MB.")
+
+        def keep():
+            image = profiles.small_picture(bytes(data))
+            with db.write() as con:
+                con.execute("INSERT OR REPLACE INTO user_pictures VALUES (?, ?)", (user["id"], image))
+                con.execute("UPDATE users SET picture = ? WHERE id = ?", (secrets.token_hex(8), user["id"]))
+
+        await run_in_threadpool(keep)
+
+    @app.delete("/api/me/picture")
+    def remove_picture(user=Depends(signed_in)):
+        with db.write() as con:
+            con.execute("DELETE FROM user_pictures WHERE user_id = ?", (user["id"],))
+            con.execute("UPDATE users SET picture = NULL WHERE id = ?", (user["id"],))
+
+    @app.get("/api/users/{user_id}/picture")
+    def user_picture(user_id: int, user=Depends(signed_in)):
+        with db.read() as con:
+            row = con.execute("SELECT image FROM user_pictures WHERE user_id = ?", (user_id,)).fetchone()
+        if not row or (user["role"] != "owner" and user["id"] != user_id):
+            raise HTTPException(404, "That picture was not found.")
+        return Response(row["image"], media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"})
+
     # ---- relatives -------------------------------------------------------
 
     @app.get("/api/users")
     def users(_=Depends(owner)):
         with db.read() as con:
-            return [dict(row) for row in con.execute(
-                "SELECT id, username, active FROM users WHERE role = 'relative' ORDER BY username")]
+            return [{**profiles.details(row), "active": bool(row["active"]), "name": row["name"]} for row in con.execute(
+                f"SELECT *, {profiles.SHOWN_NAME} AS name FROM users WHERE role = 'relative' ORDER BY name COLLATE NOCASE")]
 
     @app.post("/api/users")
     def add_user(body: Credentials, _=Depends(owner)):
@@ -276,6 +326,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.patch("/api/users/{user_id}")
     def change_user(user_id: int, body: UserChange, _=Depends(owner)):
         password = new_password(body.password) if body.password is not None else None
+        new = profiles.clean(body.model_dump())
+        new |= {key: value for key in profiles.PERMISSIONS if (value := getattr(body, key)) is not None}
         with db.write() as con:
             if not con.execute("SELECT 1 FROM users WHERE id = ? AND role = 'relative'", (user_id,)).fetchone():
                 raise HTTPException(404, "That person was not found.")
@@ -283,7 +335,13 @@ def create_app(config: Config | None = None) -> FastAPI:
                 con.execute("UPDATE users SET password = ? WHERE id = ?", (password, user_id))
             if body.active is not None:
                 con.execute("UPDATE users SET active = ? WHERE id = ?", (body.active, user_id))
-            con.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            if password or body.active is not None:
+                con.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            profiles.save(con, user_id, new)
+            if body.albums is not None:
+                con.execute("DELETE FROM album_users WHERE user_id = ?", (user_id,))
+                con.executemany("INSERT INTO album_users SELECT id, ? FROM albums WHERE id = ?",
+                                [(user_id, album_id) for album_id in set(body.albums)])
 
     # ---- browsing --------------------------------------------------------
 
@@ -440,11 +498,11 @@ def create_app(config: Config | None = None) -> FastAPI:
             result["folder"] = row["path"].rsplit("/", 1)[0]
             result["faces"] = faces_in(con, user, photo_id, result["people"])
             result["suggestions"] = []
-            for s in con.execute("SELECT s.*, username, role FROM suggestions s JOIN users ON users.id = user_id"
+            for s in con.execute(f"SELECT s.*, {profiles.SHOWN_NAME} AS name FROM suggestions s JOIN users ON users.id = user_id"
                                  " WHERE photo_id = ? ORDER BY s.id", (photo_id,)):
                 value = json.loads(s["value"])
                 shown = {"date": dates.label, "location": places.label}.get(s["kind"], str)
-                item = {"id": s["id"], "by": s["username"], "mine": s["user_id"] == user["id"], "kind": s["kind"],
+                item = {"id": s["id"], "by": s["name"], "mine": s["user_id"] == user["id"], "kind": s["kind"],
                         "value": value, "status": s["status"], "at": s["created_at"], "face": s["face_id"],
                         "label": shown(value)}
                 if s["kind"] == "location":
@@ -572,6 +630,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         is_owner = user["role"] == "owner"
         if kind not in ("date", "location", "person", "comment") or (is_owner and kind != "comment"):
             raise HTTPException(404)
+        if not is_owner and not user["can_comment" if kind == "comment" else "can_suggest"]:
+            raise HTTPException(403, f"The owner has turned off {'comments' if kind == 'comment' else 'suggestions'} for you.")
         value = clean_value(kind, body.value)
         with db.write() as con:
             find(con, user, photo_id)

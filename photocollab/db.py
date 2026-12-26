@@ -8,7 +8,12 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
   role TEXT NOT NULL CHECK (role IN ('owner', 'relative')),
-  password TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL);
+  password TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL,
+  first_name TEXT NOT NULL DEFAULT '', middle_name TEXT NOT NULL DEFAULT '', last_name TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '', picture TEXT,
+  can_suggest INTEGER NOT NULL DEFAULT 1, can_comment INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS user_pictures (
+  user_id INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE, image BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, expires_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS photos (
@@ -60,7 +65,10 @@ CREATE INDEX IF NOT EXISTS faces_group ON faces (group_id);
 CREATE INDEX IF NOT EXISTS faces_person ON faces (person_id);
 """
 # Columns added to tables that older versions already made.
-ADDED = {"suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL"},
+ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "email"), "TEXT NOT NULL DEFAULT ''"),
+                   "picture": "TEXT",  # changes with each new picture, so that browsers fetch it
+                   **dict.fromkeys(("can_suggest", "can_comment"), "INTEGER NOT NULL DEFAULT 1")},
+         "suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL"},
          "photos": {"location": "TEXT", "location_label": "TEXT NOT NULL DEFAULT ''",
                     "location_checked": "INTEGER NOT NULL DEFAULT 0"}}
 
