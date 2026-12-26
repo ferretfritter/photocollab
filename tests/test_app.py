@@ -575,6 +575,66 @@ def test_places_used_before_are_offered_again(site):
     assert [used for label, used in found(site.carol) if label.startswith("Near ")] == [2]
 
 
+def test_removing_places(site):
+    file = site.library / "Undated/scan_0147.jpg"
+    originals = {p: p.read_bytes() for p in site.source.rglob("*") if p.is_file()}
+    third = site.ids["19811225_091500_sc.jpg"]
+    site.owner.post("/api/photos/change", json={"ids": [site.first, site.second], "location": HOUSE})
+    placed = place_tags(file)
+    untouched = detail(site.owner, third)["modified_at"]
+    done = site.owner.post("/api/photos/change", json={"ids": [site.first, site.second, third], "clear_location": True}).json()
+    assert len(done["changes"]) == 2 and detail(site.owner, third)["modified_at"] == untouched  # it had no place
+    assert place_tags(file) == (None,) * 6 and site.owner.get("/api/library").json()["places"] == []
+    assert originals == {p: p.read_bytes() for p in site.source.rglob("*") if p.is_file()}
+    site.app.state.library.scan()  # neither a scan nor a restart brings it back
+    again = create_app(Config(source=site.source, data=site.data, scan_minutes=0))
+    again.state.library.scan()
+    assert detail(site.owner, site.first)["location"] is None
+    site.owner.post("/api/undo", json={"ids": done["changes"]})
+    assert detail(site.owner, site.first)["location"]["label"] == HOUSE["name"] and place_tags(file) == placed
+
+
+def test_a_place_that_came_with_the_photo_stays_removed(tmp_path):
+    source = tmp_path / "photos"
+    make_photo(source / "a.jpg", 1, ["-EXIF:GPSLatitude=39.7", "-EXIF:GPSLatitudeRef=N", "-EXIF:GPSLongitude=84.2",
+                                     "-EXIF:GPSLongitudeRef=W", "-IPTC:City=Dayton", "-XMP-iptcCore:Location=The lake"])
+    config = Config(source=source, data=tmp_path / "data", scan_minutes=0)
+    app = create_app(config)
+    app.state.library.scan()
+    owner = TestClient(app, headers=HEADERS)
+    owner.post("/api/setup", json={"username": "Owner", "password": "long enough"})
+    photo_id = owner.get("/api/photos").json()["photos"][0]["id"]
+    assert detail(owner, photo_id)["location"]
+    owner.post("/api/photos/change", json={"ids": [photo_id], "clear_location": True})
+    create_app(config).state.library.scan()
+    assert detail(owner, photo_id)["location"] is None
+    file = tmp_path / "data/library/Undated/a.jpg"
+    assert metadata.location(metadata.read([file])[str(file)]) is None
+
+
+def test_a_relative_suggests_removing_a_place(site):
+    assert suggest(site.carol, site.first, "location", None).status_code == 400  # there is none
+    assert suggest(site.carol, site.first, "date", None).status_code == 400
+    site.owner.post("/api/photos/change", json={"ids": [site.first], "location": HOUSE})
+    assert suggest(site.carol, site.first, "location", DAYTON).status_code == 200
+    assert suggest(site.carol, site.first, "location", None).status_code == 200  # replaces the one before
+    [wish] = detail(site.owner, site.first)["suggestions"]
+    assert wish["value"] is None and detail(site.carol, site.first)["location"]
+    done = decide(site.owner, wish).json()
+    after = detail(site.owner, site.first)
+    assert after["location"] is None and after["suggestions"][0]["status"] == "approved"
+    site.owner.post("/api/undo", json={"ids": [done["change"]]})
+    assert detail(site.owner, site.first)["location"]["label"] == HOUSE["name"]
+    decide(site.owner, wish, approve=False)
+    assert detail(site.owner, site.first)["location"]
+    suggest(site.ray, site.first, "location", None)
+    suggest(site.carol, site.first, "location", DAYTON)
+    site.owner.post("/api/photos/change", json={"ids": [site.first], "clear_location": True})
+    assert [s["status"] for s in detail(site.owner, site.first)["suggestions"]] == ["declined", "declined", "pending"]
+    site.owner.patch(f"/api/users/{site.users['Ray']}", json={"can_suggest": False})
+    assert suggest(site.ray, site.second, "location", None).status_code == 403
+
+
 def test_flipping_through_the_photos_of_a_place(site):
     hidden = site.ids["19811225_091500_sc.jpg"]
     site.owner.post("/api/photos/change", json={"ids": [site.first, site.second, hidden], "location": HOUSE})

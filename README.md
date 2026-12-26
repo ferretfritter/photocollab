@@ -147,6 +147,10 @@ offered first, with their name and pin, from the photos that person may see. A n
 town in a list inside the app, or from coordinates pasted from any map. Nothing is sent to an
 online service. **Open map** opens OpenStreetMap at the pin, so that site then sees the coordinates.
 
+**Remove** next to a photo's place takes it off again, and **Select** then **Remove place** does that for many photos.
+It also takes the coordinates and place names out of the app's copy, and later checks for photos do not bring them back.
+Relatives can suggest removing a place. The original keeps what it had.
+
 GPS coordinates and place names already in a photo are read when it is copied in. Photos
 copied in by an earlier version are read once, at the next scan. A pin set by choosing a town is in the
 middle of that town.
