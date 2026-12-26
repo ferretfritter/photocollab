@@ -2,6 +2,16 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.8.0 (2026-12-25)
+
+### New
+- Finding faces and learning what photos show can use an NVIDIA graphics card, with the image tagged `gpu`. The README
+  says how to set it up. Without a card, or if it fails, the processor does the work as before.
+- The details of what PhotoCollab is doing say whether each job runs on the GPU or the CPU.
+
+### Changed
+- Finding faces is faster on any server, because the next photo is prepared while the last one is looked at.
+
 ## 0.7.0 (2026-12-25)
 
 ### New

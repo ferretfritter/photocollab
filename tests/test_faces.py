@@ -3,13 +3,15 @@ import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
+import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from photocollab import models
 from photocollab.config import Config
-from photocollab.faces import Engine, Face
+from photocollab.faces import SURE, Engine, Face
 from photocollab.main import create_app
 from tests.test_app import HEADERS, decide, detail, make_photo, suggest, tags
 
@@ -24,6 +26,8 @@ def like(look, other, alike):
 
 class PretendEngine:
     """Finds the faces that a test put in a photo, which it tells apart by their color."""
+
+    processor = {"gpu": None, "why": None}
 
     def __init__(self, looks):
         self.looks = looks
@@ -299,6 +303,24 @@ def test_real_faces(tmp_path):
         assert middle(turned) == pytest.approx(place, abs=.03)
     Image.new("RGB", (900, 600), (90, 120, 90)).save(tmp_path / "empty.jpg")
     assert engine.find(tmp_path / "empty.jpg") == []
+
+
+@pytest.mark.skipif(not MODELS.exists(), reason="run python photocollab/models.py models")
+def test_faces_are_found_where_opencv_finds_them():
+    """The faces of earlier versions were found by OpenCV itself, and have to stay comparable."""
+    engine = Engine(MODELS)
+    finder = cv2.FaceDetectorYN.create(str(MODELS / models.FINDER), "", (640, 640), SURE, 0.3, 500)
+    portraits = [cv2.imread(str(SAMPLES / name)) for name in ("collins.jpg", "obama.jpg")]
+    both = np.zeros((700, 1010, 3), np.uint8)
+    both[50:562, 20:532], both[150:650, 580:980] = portraits
+    for image in (*portraits, both, cv2.resize(both, (501, 347))):
+        finder.setInputSize((image.shape[1], image.shape[0]))
+        theirs, ours = finder.detect(image)[1], engine._find(image)
+        assert np.sort(ours, 0) == pytest.approx(np.sort(theirs, 0), abs=.1)
+        for row in theirs:
+            face = engine.straightener.alignCrop(image, row)
+            look = engine.straightener.feature(face)[0]
+            assert engine._compare(face) @ look / np.linalg.norm(look) > .9999
 
 
 def test_the_owner_sees_what_is_being_worked_on(site):

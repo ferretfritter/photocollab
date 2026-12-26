@@ -23,8 +23,12 @@ jobs:
     permissions:
       contents: read
       packages: write
+    strategy:
+      matrix:
+        processor: [cpu, gpu]
     outputs:
-      digest: ${{ steps.build.outputs.digest }}
+      cpu: ${{ steps.built.outputs.cpu }}
+      gpu: ${{ steps.built.outputs.gpu }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -41,14 +45,21 @@ jobs:
           context: .
           push: ${{ github.event_name == 'push' }}
           load: ${{ github.event_name != 'push' }}
-          tags: ${{ env.IMAGE }}:candidate
+          build-args: PROCESSOR=${{ matrix.processor }}
+          tags: ${{ env.IMAGE }}:candidate-${{ matrix.processor }}
           provenance: false
-          cache-from: type=registry,ref=${{ env.IMAGE }}:latest
+          cache-from: |
+            type=registry,ref=${{ env.IMAGE }}:latest
+            type=registry,ref=${{ env.IMAGE }}:${{ matrix.processor == 'gpu' && 'gpu' || 'latest' }}
           cache-to: type=inline
+      - id: built
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "${{ matrix.processor }}=$DIGEST" >> "$GITHUB_OUTPUT"
       - name: Open the models inside the image
         env:
-          BUILT: ${{ github.event_name == 'push' && format('{0}@{1}', env.IMAGE, steps.build.outputs.digest) || format('{0}:candidate', env.IMAGE) }}
-        run: docker run --rm "$BUILT" python -c "from photocollab import config, contents, faces; m = config.Config().models; faces.Engine(m); contents.Engine(m).text('pool')"
+          BUILT: ${{ github.event_name == 'push' && format('{0}@{1}', env.IMAGE, steps.build.outputs.digest) || format('{0}:candidate-{1}', env.IMAGE, matrix.processor) }}
+        run: docker run --rm -i -v "$PWD/tests:/app/tests:ro" "$BUILT" python - ${{ matrix.processor }} < tools/check_image.py
 
   publish:
     needs: [test, image]
@@ -66,8 +77,10 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Give the tested image its version
         env:
-          DIGEST: ${{ needs.image.outputs.digest }}
+          CPU: ${{ needs.image.outputs.cpu }}
+          GPU: ${{ needs.image.outputs.gpu }}
         run: |
           version=$(sed -n 's/^__version__ = "\(.*\)".*/\1/p' photocollab/__init__.py)
           test -n "$version"
-          docker buildx imagetools create -t "$IMAGE:latest" -t "$IMAGE:$version" -t "$IMAGE:$GITHUB_SHA" "$IMAGE@$DIGEST"
+          docker buildx imagetools create -t "$IMAGE:latest" -t "$IMAGE:$version" -t "$IMAGE:$GITHUB_SHA" "$IMAGE@$CPU"
+          docker buildx imagetools create -t "$IMAGE:gpu" -t "$IMAGE:$version-gpu" "$IMAGE@$GPU"

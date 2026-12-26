@@ -1,6 +1,11 @@
 """Slow work on photos, such as finding faces, done one job after another so that they do not compete for the processor."""
 import logging
 import threading
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
+from typing import Callable, Iterable, Iterator
+
+from .processor import THREADS
 
 log = logging.getLogger("photocollab")
 
@@ -8,13 +13,13 @@ log = logging.getLogger("photocollab")
 class Job:
     """Looks at each photo once. A job keeps its own record of the photos it has done.
 
-    `status` is sent to the owner's browser. `problem` is what it says when the job cannot go on.
+    `status` is sent to the owner's browser. Its `processor` is what the models run on, for jobs that have any. `problem` is what it says when the job cannot go on.
     """
 
     problem = "Work on the photos stopped early and will be tried again. The container log has the details."
 
     def __init__(self):
-        self.status = {"running": False, "done": 0, "total": 0, "file": None, "error": None}
+        self.status = {"running": False, "done": 0, "total": 0, "file": None, "error": None, "processor": None}
 
     def open(self) -> None:
         """Load what the job needs, such as a model. Called before every `look`, so do it only once."""
@@ -26,6 +31,27 @@ class Job:
     def look(self, stopping: threading.Event) -> None:
         """Do all photos that are waiting, returning early when `stopping` is set."""
         raise NotImplementedError
+
+
+def workers(processor: dict) -> int:
+    """How many photos to work on at once. A GPU is fast, so it needs several to be prepared for it."""
+    return min(4, THREADS) if processor["gpu"] else min(2, THREADS)
+
+
+def ahead(work: Callable, items: Iterable, workers: int) -> Iterator[tuple[object, Future]]:
+    """Do the work on the next few items at the same time, and give each item with its result in the original order."""
+    items, waiting = iter(items), deque()
+    with ThreadPoolExecutor(workers) as pool:
+        try:
+            while True:
+                while len(waiting) < 2 * workers and (item := next(items, None)) is not None:
+                    waiting.append((item, pool.submit(work, item)))
+                if not waiting:
+                    return
+                yield waiting.popleft()
+        finally:
+            for _, future in waiting:
+                future.cancel()
 
 
 def run(jobs: list[Job], stopping: threading.Event) -> None:

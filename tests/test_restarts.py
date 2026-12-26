@@ -24,6 +24,8 @@ STOPS = int(os.environ.get("STOPS", 5))  # how many moments to try for each job;
 
 
 class Faces:
+    processor = {"gpu": None, "why": None}
+
     def find(self, path):
         with Image.open(path) as image:
             shade = image.convert("RGB").getpixel((5, 5))[0]
@@ -32,10 +34,17 @@ class Faces:
 
 
 class Contents:
+    processor = {"gpu": None, "why": None}
+
     def picture(self, path):
         with Image.open(path) as image:
             image.load()
         return np.ones(4, np.float32) / 2
+
+
+class Broken(Contents):
+    def picture(self, path):
+        raise OSError("broken")
 
 
 def start(folder):
@@ -274,7 +283,7 @@ def test_failed_files_are_listed_and_tried_again(folder):
     os.utime(broken, (1e9, 1e9))
     app, owner = client(folder)
     owner.post("/api/setup", json={"username": "Owner", "password": "long enough"})
-    app.state.contents.engine = None
+    app.state.contents.engine = Broken()
     work_without = app.state
     work_without.library.scan()
     work_without.contents.look()

@@ -8,9 +8,9 @@ A face that was named or corrected in one photo only is `fixed`: it has a group 
 joins. It still counts when guessing who an unnamed face looks like.
 """
 import logging
-import os
 import threading
 import time
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,10 +19,11 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from . import models
-from .background import Job
+from .background import Job, ahead, workers
 from .config import Config
 from .db import Database
 from .library import Library, Refused
+from .processor import Model
 
 log = logging.getLogger("photocollab")
 
@@ -31,6 +32,8 @@ MAYBE = 0.38  # alike enough to ask "is this Mary?"
 SURE = 0.75  # how certain the finder must be that something is a face
 SMALLEST = 30  # pixels across, in a photo made LARGE
 SMALL, LARGE, FULL = 640, 1600, 4000
+STEPS = (8, 16, 32)  # the finder looks for small, medium and large faces on grids this far apart
+OUTPUTS = [f"{name}_{step}" for name in ("cls", "obj", "bbox", "kps") for step in STEPS]
 
 
 @dataclass
@@ -49,15 +52,35 @@ class Engine:
     """The two models. Big faces are missed in a large picture and small ones in a small picture, so it looks at both."""
 
     def __init__(self, folder: Path):
-        cv2.setNumThreads(max(1, (os.cpu_count() or 2) // 2))  # leave room for the website
-        self.finder = cv2.FaceDetectorYN.create(str(folder / models.FINDER), "", (SMALL, SMALL), SURE, 0.3, 500)
-        self.comparer = cv2.FaceRecognizerSF.create(str(folder / models.COMPARER), "")
+        cv2.setNumThreads(1)
+        self.finder = Model(Path(__file__).parent / "yunet.onnx")  # models.FINDER for pictures of any size, see tools/build_yunet.py
+        self.comparer = Model(folder / models.COMPARER)
+        self.straightener = cv2.FaceRecognizerSF.create(str(folder / models.COMPARER), "")
+
+    @property
+    def processor(self) -> dict:
+        return self.comparer.processor if self.finder.gpu else self.finder.processor
 
     def _find(self, image: np.ndarray) -> np.ndarray:
         """Rows of left, top, width, height, five points on the face, and certainty."""
-        self.finder.setInputSize((image.shape[1], image.shape[0]))
-        found = self.finder.detect(image)[1]
-        return np.empty((0, 15), np.float32) if found is None else found
+        height, width = image.shape[:2]
+        pixels = np.zeros((1, 3, -(-height // 32) * 32, -(-width // 32) * 32), np.float32)
+        pixels[0, :, :height, :width] = image.transpose(2, 0, 1)
+        out = self.finder.run(OUTPUTS, {"input": pixels})
+        rows = []
+        for step, cls, obj, box, points in zip(STEPS, *(out[i:i + 3] for i in range(0, 12, 3))):
+            sure = np.sqrt(np.clip(cls[0, :, 0], 0, 1) * np.clip(obj[0, :, 0], 0, 1))
+            at = np.flatnonzero(sure >= SURE)
+            corner = np.stack([at % (pixels.shape[3] // step), at // (pixels.shape[3] // step)], 1).astype(np.float32)
+            middle, size = (corner + box[0, at, :2]) * step, np.exp(box[0, at, 2:]) * step
+            rows.append(np.hstack([middle - size / 2, size, (points[0, at] + np.tile(corner, 5)) * step, sure[at, None]]))
+        rows = np.concatenate(rows).astype(np.float32)
+        keep = cv2.dnn.NMSBoxes(rows[:, :4].tolist(), rows[:, 14].tolist(), SURE, 0.3)
+        return rows[np.asarray(keep, int).ravel()]
+
+    def _compare(self, face: np.ndarray) -> np.ndarray:
+        look = self.comparer.run(["fc1"], {"data": face[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32)})[0][0]
+        return look / np.linalg.norm(look)
 
     @staticmethod
     def _shrink(image: Image.Image, longest: int) -> np.ndarray:
@@ -98,12 +121,12 @@ class Engine:
             size = float(row[2])
             if size * LARGE / max(width, height, LARGE) < SMALLEST:
                 continue
-            look = self.comparer.feature(self._straighten(photo, row))[0]
+            look = self._compare(self._straighten(photo, row))
             box = [row[0] / width, row[1] / height, row[2] / width, row[3] / height]
             x, y, w, h = self._turn_back([float(v) for v in box], turn)
             left, top = max(0.0, x), max(0.0, y)
             faces.append(Face(left, top, min(1.0, x + w) - left, min(1.0, y + h) - top,
-                              float(row[14]) * min(size, 200), look / np.linalg.norm(look), turn))
+                              float(row[14]) * min(size, 200), look, turn))
         return faces
 
     def _straighten(self, photo: Image.Image, row: np.ndarray) -> np.ndarray:
@@ -117,7 +140,7 @@ class Engine:
         moved[0:14:2] = (moved[0:14:2] - left) * scale
         moved[1:14:2] = (moved[1:14:2] - top) * scale
         moved[2:4] = w * scale, h * scale
-        return self.comparer.alignCrop(np.ascontiguousarray(np.asarray(cut)[:, :, ::-1]), moved)
+        return self.straightener.alignCrop(np.ascontiguousarray(np.asarray(cut)[:, :, ::-1]), moved)
 
     @staticmethod
     def _turn_back(box: list[float], turn: int) -> list[float]:
@@ -175,6 +198,7 @@ class FaceFinder(Job):
 
     def open(self) -> None:
         self.engine = self.engine or Engine(self.config.models)
+        self.status["processor"] = self.engine.processor
 
     WAITING = "FROM photos WHERE id NOT IN (SELECT photo_id FROM face_scans)"
 
@@ -193,13 +217,14 @@ class FaceFinder(Job):
                 photos = con.execute(f"SELECT id, path {self.WAITING} ORDER BY id LIMIT 200").fetchall()
             if not photos:
                 break
-            self.status.update(running=True, total=self.status["done"] + left)
-            for photo in photos:
+            self.status.update(running=True, total=self.status["done"] + left, file=photos[0]["path"])
+            for photo, finding in ahead(self._find, photos, workers(self.engine.processor)):
                 if stopping and stopping.is_set():
                     return
                 self.status["file"] = photo["path"]
-                self._look_at(photo["id"], photo["path"])
+                self._look_at(photo["id"], photo["path"], finding)
                 self.status["done"] += 1
+                self.status["processor"] = self.engine.processor
             while self._join_groups():
                 pass
 
@@ -215,11 +240,14 @@ class FaceFinder(Job):
         for row in rows:
             self._tag(row["id"], row["name"])
 
-    def _look_at(self, photo_id: int, path: str) -> None:
+    def _find(self, photo) -> list[Face]:
+        return self.engine.find(self.config.library / photo["path"])
+
+    def _look_at(self, photo_id: int, path: str, finding: Future) -> None:
         found, problem = [], None
-        for _ in range(3):
+        for attempt in range(3):
             try:
-                found, problem = self.engine.find(self.config.library / path), None
+                found, problem = self.engine.find(self.config.library / path) if attempt else finding.result(), None
                 break
             except FileNotFoundError as error:  # it was renamed while we were looking
                 problem = str(error)
