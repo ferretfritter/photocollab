@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS photos (
   source TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
   added_at REAL NOT NULL, modified_at REAL NOT NULL,
   location TEXT, location_label TEXT NOT NULL DEFAULT '', location_checked INTEGER NOT NULL DEFAULT 0,
-  people_found TEXT, unwritten INTEGER NOT NULL DEFAULT 0, replacing INTEGER NOT NULL DEFAULT 0);
+  people_found TEXT, regions_found TEXT, unwritten INTEGER NOT NULL DEFAULT 0, replacing INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS photos_taken ON photos (taken);
 CREATE INDEX IF NOT EXISTS photos_year ON photos (year);
 CREATE TABLE IF NOT EXISTS seen_files (
@@ -79,7 +79,7 @@ ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "e
                          "everywhere": "INTEGER NOT NULL DEFAULT 0"},
          "people": {"born": "TEXT", "description": "TEXT NOT NULL DEFAULT ''", "links": "TEXT NOT NULL DEFAULT '[]'"},
          "photos": {"location": "TEXT", "location_label": "TEXT NOT NULL DEFAULT ''",
-                    "location_checked": "INTEGER NOT NULL DEFAULT 0", "people_found": "TEXT",
+                    "location_checked": "INTEGER NOT NULL DEFAULT 0", "people_found": "TEXT", "regions_found": "TEXT",
                     "unwritten": "INTEGER NOT NULL DEFAULT 0",
                     "replacing": "INTEGER NOT NULL DEFAULT 0"}}
 
@@ -98,11 +98,14 @@ class Database:
         """Bring a database made by an earlier version up to date."""
         con.execute("BEGIN IMMEDIATE")
         try:
+            boxes = False
             for table, added in ADDED.items():
                 there = {row["name"] for row in con.execute(f"PRAGMA table_info({table})")}
                 for column, kind in added.items():
                     if column not in there:
                         con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+                        if column == "regions_found":  # `DetailsWriter` writes the boxes of the faces named so far
+                            boxes = True
             made = con.execute("SELECT sql FROM sqlite_master WHERE name = 'suggestions'").fetchone()["sql"]
             limit = " CHECK (kind IN ('date', 'person', 'comment'))"  # it kept out new kinds of suggestions
             if limit in made:
@@ -111,6 +114,9 @@ class Database:
                 con.execute("DROP TABLE suggestions")
                 con.execute("ALTER TABLE suggestions_new RENAME TO suggestions")
                 con.execute("CREATE INDEX suggestions_photo ON suggestions (photo_id, status)")
+            if boxes:
+                con.execute("UPDATE photos SET unwritten = 1 WHERE id IN"
+                            " (SELECT photo_id FROM faces WHERE person_id IS NOT NULL AND NOT hidden)")
             con.execute("CREATE INDEX IF NOT EXISTS photos_location ON photos (location_label)")
             con.execute("CREATE INDEX IF NOT EXISTS photos_unwritten ON photos (unwritten) WHERE unwritten")
             con.execute("COMMIT")

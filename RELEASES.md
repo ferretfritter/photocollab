@@ -2,6 +2,13 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.5 (2026-12-26)
+
+### New
+- The place of each named face is written into the photo file, with the name, as face regions that programs such as
+  digiKam and Immich can read. Files of faces you named before are brought up to date by themselves, once. The box follows
+  when you rename, correct or remove someone. Boxes that were in a file already are kept.
+
 ## 0.9.4 (2026-12-26)
 
 ### New
