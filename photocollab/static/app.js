@@ -1291,13 +1291,14 @@ function gpuState() {
   if (failed) return ['Not working', failed.error];
   if (!all.every(Boolean)) return ['Checking', 'PhotoCollab has just started and is checking what it can use.'];
   if (all.every((one) => one.gpu)) return ['GPU active', `${all[0].gpu} is working. When PhotoCollab started, it gave the same results as the CPU.`];
-  if (why) return [all.some((one) => one.gpu) ? 'GPU partly in use' : 'GPU not in use', `${why}. The CPU does the work instead.`];
+  if (why) return [all.some((one) => one.gpu) ? 'GPU partly in use' : 'GPU not in use', `${why}. The CPU does the work instead.`, all.find((one) => one?.details)?.details];
   return ['CPU active', gpuImage ? 'No GPU is in use.' : 'This is the normal image, which only uses the CPU. The one with the tag gpu can use an NVIDIA graphics card.'];
 }
 
 function systemDetails() {
-  const [short, long] = gpuState(), { contents, finder } = state.library;
+  const [short, long, details] = gpuState(), { contents, finder } = state.library;
   return [h('.spread', {}, h('h3', {}, 'Processing'), h('strong', { id: 'gpu-state' }, short)), h('p.wrap', {}, long),
+    details && h('details', { id: 'gpu-details', open: $('#gpu-details')?.open }, h('summary', {}, 'Technical details'), h('p.small.muted.wrap', {}, details)),
     [[contents, 'Learning what photos show'], [finder, 'Finding faces']].map(([job, name]) => job && h('.spread', {}, h('span', {}, name), h('span.muted', {}, !job.processor ? '' : job.processor.gpu ? 'GPU' : 'CPU')))];
 }
 

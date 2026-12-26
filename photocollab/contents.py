@@ -37,7 +37,7 @@ class Engine:
 
     def __init__(self, folder: Path):
         self.folder, self.lock = folder, threading.Lock()
-        self.pictures = Model(folder / models.PICTURES)
+        self.pictures = Model(folder / models.PICTURES, (1, 3, SIDE, SIDE))
         self.texts = self.tokenizer = None
 
     @property
@@ -54,7 +54,7 @@ class Engine:
         with self.lock:
             if not self.texts:
                 self.tokenizer = Tokenizer.from_file(str(self.folder / models.TOKENIZER)).compile()
-                self.texts = Model(self.folder / models.TEXTS, gpu=False)  # small, and made for the CPU
+                self.texts = Model(self.folder / models.TEXTS)  # small, and made for the CPU
         looks = []
         for wording in (words.lower(), f"a photo of {words.lower()}"):  # the two together do a little better than either
             tokens = self.tokenizer.encode(wording, add_special_tokens=False).ids

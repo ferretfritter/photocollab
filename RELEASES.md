@@ -2,6 +2,16 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.6 (2026-12-26)
+
+### Changed
+- If the GPU cannot be used, **Settings > System** explains it in a plain sentence, with the error below it. A GPU that
+  failed is tried again after a while, not only at the next start.
+
+### Fixed
+- With the `gpu` image, learning what photos show always fell back to the CPU, because the check of the GPU at the start
+  used a far too large test picture. It could also briefly take more than 100 GB of the server's memory at every start.
+
 ## 0.9.5 (2026-12-26)
 
 ### New
