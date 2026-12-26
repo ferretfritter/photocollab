@@ -12,7 +12,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from . import __version__, places
+from . import __version__, maps, places
 
 log = logging.getLogger("photocollab")
 CENSUS = "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress"
@@ -123,12 +123,18 @@ def _from_map(answer: dict, house: str) -> dict:
         how = "place"
     street = " ".join(part for part in (number, road) if part)
     where = answer["display_name"] if how == "place" else places.join(street, town, parts.get("state"), parts.get("country"))
-    return {**_pin(answer["lat"], answer["lon"]), "how": how, "where": where}
+    pin = _pin(answer["lat"], answer["lon"])
+    here = maps.area(**pin)
+    area = {"town": town or here.get("town", ""), "region": parts.get("state") or here.get("region", ""),
+            "country": parts.get("country") or here.get("country", "")}
+    return {**pin, "how": how, "where": where, "area": area}
 
 
 def _from_census(match: dict) -> dict:
     spot = match["coordinates"]
-    return {**_pin(spot["y"], spot["x"]), "how": "estimated", "where": match["matchedAddress"]}
+    pin = _pin(spot["y"], spot["x"])
+    here, city = maps.area(**pin), (match.get("addressComponents") or {}).get("city")
+    return {**pin, "how": "estimated", "where": match["matchedAddress"], "area": {**here, "town": city.title()} if city else here}
 
 
 def _likely(found: list[dict], towns: list[dict]) -> list[dict]:

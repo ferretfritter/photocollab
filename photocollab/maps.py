@@ -11,6 +11,7 @@ OUTLINES = Path(__file__).parent / "maps.json.gz"  # made by tools/build_maps.sh
 WIDTH, HEIGHT = 280, 150
 EDGE = 14  # how far the region stays from the sides
 NARROWEST, WIDEST = 260, 1500  # kilometres across
+TOWN_KM = 10  # a pin further from a town is not in it
 KM = 111.2  # in a degree of latitude
 
 
@@ -159,6 +160,30 @@ def _cities(view: tuple, project, pin: tuple, title: str) -> list[dict]:
 
 
 @lru_cache(maxsize=1000)
+def _title(shape: Shape | None, lat: float, lon: float) -> str:
+    if shape and not shape.name:
+        return next((s.name for s in _outlines()["countries"] if s.part_with(lat, lon)), "")
+    return shape.name if shape else ""
+
+
+def area(lat: float, lon: float) -> dict:
+    """The town, region and country that a pin is in: those of the closest town on the same side of the border."""
+    near, layers = places.around(lat, lon), _outlines()
+    shape = _region(lat, lon)[0]
+    title = _title(shape, lat, lon)
+    for km, town in near:
+        if title in (town["region"], town["country"]):
+            return {"town": town["town"] if km <= TOWN_KM else "", "region": town["region"], "country": town["country"]}
+    for layer, country in (("states", "United States"), ("canada", "Canada")):
+        if shape in layers[layer] and title:
+            return {"town": "", "region": title, "country": country}
+    if near:  # the list of towns has another name for this country
+        km, town = near[0]
+        return {"town": town["town"] if km <= TOWN_KM else "", "region": town["region"], "country": town["country"]}
+    country = next((s.name for s in layers["countries"] if s.part_with(lat, lon)), "")
+    return {"town": "", "region": title if title != country else "", "country": country}
+
+
 def draw(lat: float, lon: float) -> dict:
     """A map of the region around a pin: SVG paths, the cities to name on it, and where the pin goes."""
     shape, part = _region(lat, lon)
@@ -171,9 +196,7 @@ def draw(lat: float, lon: float) -> dict:
     half_wide, half_high = WIDTH / 2 * scale / KM / narrow, HEIGHT / 2 * scale / KM
     view = (middle_lon - half_wide, middle_lat - half_high, middle_lon + half_wide, middle_lat + half_high)
     layers, pin = _outlines(), project(lat, lon)
-    title = shape.name if shape else ""
-    if shape and not title:
-        title = next((s.name for s in layers["countries"] if s.part_with(lat, lon)), "")
+    title = _title(shape, lat, lon)
     land = [s for layer in ("countries", "canada", "south", "states") for s in layers[layer] if s is not shape]
     return {"width": WIDTH, "height": HEIGHT, "title": title, "land": [_path([s], project, view) for s in land if _seen(s, view)],
             "here": _path([shape], project, view) if shape else "",

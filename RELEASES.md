@@ -5,12 +5,18 @@ The newest release is first. The version that is running is shown at the bottom 
 ## 0.9.11 (2026-12-26)
 
 ### New
-- **Rename or join** on a place changes its name in all its photos at once, or joins it with another place. Undo takes
-  it back.
+- **Edit place** on a place changes its name, its location or both, in all its photos at once. The location can be an
+  address, a town, a place used before or coordinates, and moves the pin in each photo. With the location of another
+  place, the two become one. Undo takes it back.
+- A place keeps its address apart from its name. The address decides where the pin is, and the name is only what you call
+  it, so it can be anything or nothing. Places that you made before have their address as their name until you edit them.
 
 ### Changed
 - On the **Places** page, pins less than 100 metres (330 feet) apart are one place, also when only some of them have a
   name or the names differ. The other names are shown below. This does not change the photos.
+- The name and the address of a place are written into the photo in the fields that the IPTC photo standard has for each.
+  The town, state and country are now filled in for every pin, from its address or else from where it is. This starts with
+  places that you set or edit from now on. To do it for a place you already have, open **Edit place** and save.
 - Each place also says which town it is near, so that places on the same small map can be told apart.
 
 ## 0.9.10 (2026-12-26)

@@ -475,7 +475,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         number = int(value) if value.isdecimal() and len(value) < 10 else 0
         if q.strip():
             like = "%" + q.strip()[:100].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-            columns = ["p.name", "p.description", "p.date_label", "p.location_label"] + (["p.original"] if user["role"] == "owner" else [])
+            columns = ["p.name", "p.description", "p.date_label", "p.location_label", "ifnull(json_extract(p.location, '$.address'), '')"] + (["p.original"] if user["role"] == "owner" else [])
             tests = [f"{column} LIKE ? ESCAPE '\\'" for column in columns]
             tests.append("p.id IN (SELECT photo_id FROM photo_people JOIN people ON person_id = people.id"
                          " WHERE name LIKE ? ESCAPE '\\')")
@@ -560,7 +560,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     def describe(place: dict) -> dict:
         """A place with the words that the screens show for it and for its pin."""
         return {**place, "label": places.label(place), "pin": places.pin_label(place),
-                "central": bool(place["name"] and places.town_at(place))}
+                "central": bool(places.title(place) and places.town_at(place))}
 
     @app.get("/api/places")
     def find_places(q: str = "", user=Depends(signed_in)):
@@ -573,12 +573,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         used = {}  # pins with the same words, such as "Near Dayton, Ohio", are offered once
         for row in rows:
             place = describe(json.loads(row["location"]))
-            text = " " + places.plain(f"{place['name']} {place['pin']}")
+            text = " " + places.plain(f"{place['name']} {place.get('address', '')} {place['pin']}")
             if all(f" {word}" in text for word in words):
-                same = used.setdefault((place["name"], place["pin"]), {**place, "used": 0})
+                same = used.setdefault((place["label"], place["pin"]), {**place, "used": 0})
                 same["used"] += row["count"]
         found = list(used.values())[:8]
-        pins = {(place["lat"], place["lon"]) for place in found if not place["name"]}
+        pins = {(place["lat"], place["lon"]) for place in found if place["label"] == place["pin"]}
         return found + [describe({"name": "", "lat": town["lat"], "lon": town["lon"]}) for town in places.search(q)
                         if (town["lat"], town["lon"]) not in pins]
 

@@ -4,7 +4,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import dates, places
+from . import dates, maps, places
 
 APPROXIMATE = "Approximate date: "  # keyword that keeps the wording of an inexact date
 SIDECAR_ONLY = {".bmp"}  # ExifTool cannot write these, so their metadata goes beside them
@@ -64,9 +64,13 @@ def _location_args(place: dict | None, exif: bool, beside: bool) -> list[str]:
         args.append("-GPS:all=")
     if not place:
         return args
-    town = places.town_at(place) or {}
-    args += [f"-XMP-iptcCore:Location={place['name']}", f"-XMP-photoshop:City={town.get('town', '')}",
+    # An address knows its own town, which is not always the closest one.
+    town = place.get("area") or (maps.area(place["lat"], place["lon"]) if place["lat"] is not None else {})
+    args += [f"-XMP-iptcCore:Location={places.title(place)}", f"-XMP-photoshop:City={town.get('town', '')}",
              f"-XMP-photoshop:State={town.get('region', '')}", f"-XMP-photoshop:Country={town.get('country', '')}"]
+    created = {"LocationName": place["name"], "Sublocation": place.get("address"), "City": town.get("town"),
+               "ProvinceState": town.get("region"), "CountryName": town.get("country")}
+    args += [f"-XMP-iptcExt:LocationCreated{field}={text}" for field, text in created.items() if text]
     if place["lat"] is not None:
         args += [f"-XMP-exif:GPSLatitude={place['lat']}", f"-XMP-exif:GPSLongitude={place['lon']}"]
         if exif:
