@@ -41,6 +41,7 @@ button { cursor: pointer; }
 .primary:disabled:hover { background: var(--blue); }
 .danger { color: var(--red); }
 .link { padding: 6px 0; border: 0; background: none; color: var(--link); font-weight: 600; }
+.spread > .link { flex: none; }
 .link:hover { text-decoration: underline; }
 a.link { text-decoration: none; }
 .field { width: 100%; min-height: 42px; padding: 8px 10px; border: 1px solid var(--edge); border-radius: 8px; background: var(--paper); font-size: 16px; }

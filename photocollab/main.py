@@ -1,6 +1,7 @@
 """The web server: sign-in, the photo library, suggestions and review."""
 import json
 import logging
+import re
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -16,7 +17,7 @@ from .config import Config
 from .contents import ContentFinder
 from .db import Database
 from .faces import FaceFinder, guesses
-from .library import SIZES, Library, Refused, clean_name, clean_source, clean_text
+from .library import SIZES, DetailsWriter, Library, Refused, clean_name, clean_source, clean_text
 
 COOKIE = "photocollab"
 STATIC = Path(__file__).parent / "static"
@@ -76,6 +77,11 @@ class Birth(BaseModel):
     born: dict | None
 
 
+class Details(BaseModel):
+    description: str
+    links: list[str] = Field(max_length=20)
+
+
 class Hide(BaseModel):
     group: bool = False
 
@@ -129,6 +135,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     finder = FaceFinder(config, db, library)
     contents = ContentFinder(config, db, library)
     jobs = [job for job, wanted in ((contents, config.find_contents), (finder, config.find_faces)) if wanted]
+    writer = DetailsWriter(db, library)
     by_address, by_name = auth.Throttle(10), auth.Throttle(50)
     stopping = threading.Event()
 
@@ -143,11 +150,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         logging.basicConfig(level=logging.INFO)
         threading.Thread(target=keep_scanning, daemon=True).start()
         threading.Thread(target=background.run, args=(jobs, stopping), daemon=True).start()
+        threading.Thread(target=background.run, args=([writer], stopping), daemon=True).start()
         yield
         stopping.set()
 
     app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    app.state.db, app.state.library, app.state.finder, app.state.contents = db, library, finder, contents
+    app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.writer = db, library, finder, contents, writer
 
     @app.exception_handler(Refused)
     @app.exception_handler(dates.BadDate)
@@ -321,11 +329,13 @@ def create_app(config: Config | None = None) -> FastAPI:
                 f" AND {visible(user, 'f.photo_id')[0]} ORDER BY f.score DESC LIMIT 1) AS face FROM people JOIN photo_people ON person_id = people.id"
                 f" JOIN photos p ON p.id = photo_id WHERE {where} GROUP BY people.id ORDER BY people.name COLLATE NOCASE",
                 args + args)]
-            if is_owner:  # birth dates are private to the owner
-                births = {row["id"]: json.loads(row["born"]) for row in con.execute("SELECT id, born FROM people WHERE born IS NOT NULL")}
+            if is_owner:  # birth dates and details are private to the owner
+                about = {row["id"]: row for row in con.execute("SELECT * FROM people")}
                 for person in people:
-                    person["born"] = births.get(person["id"])
+                    own = about[person["id"]]
+                    person["born"] = json.loads(own["born"]) if own["born"] else None
                     person["born_label"] = dates.label(person["born"])
+                    person.update(description=own["description"], links=json.loads(own["links"]))
             years = [dict(row) for row in con.execute(
                 f"SELECT p.year, count(*) AS count FROM photos p WHERE {where} AND p.year IS NOT NULL"
                 " GROUP BY p.year ORDER BY p.year", args)]
@@ -345,6 +355,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             if is_owner:
                 result["loose"] = count("p.id NOT IN (SELECT photo_id FROM album_photos)")
                 result["scan"] = library.status
+                result["writer"] = {**writer.status, "left": writer.left(con)}
                 for name, job in (("finder", finder), ("contents", contents)):
                     result[name] = {**job.status, "left": job.left(con)} if job in jobs else None
         return result
@@ -772,17 +783,23 @@ def create_app(config: Config | None = None) -> FastAPI:
         if same:
             with db.write() as con:
                 con.execute("UPDATE people SET name = ? WHERE id = ?", (name, person_id))
+        else:  # the birth date and description move along, unless the other person has their own, and links are put together
+            with db.write() as con:
+                old = con.execute("SELECT * FROM people WHERE id = ?", (person_id,)).fetchone()
+                con.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", (name,))
+                other = con.execute("SELECT * FROM people WHERE name = ?", (name,)).fetchone()
+                con.execute("UPDATE people SET born = coalesce(born, ?) WHERE id = ?", (old["born"], other["id"]))
+                links = dict.fromkeys(json.loads(other["links"]) + json.loads(old["links"]))
+                library.set_details(con, other["id"], other["description"] or old["description"], list(links))
         for photo_id in ids:
             with library.change() as con:
                 people = library.people_of(con, photo_id)
                 con.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", (name,))
                 con.execute("UPDATE faces SET person_id = (SELECT id FROM people WHERE name = ?) WHERE photo_id = ?"
                             " AND person_id = ?", (name, photo_id, person_id))
-                library.update(con, photo_id, people=[name if n.lower() == person["name"].lower() else n for n in people])
+                library.update(con, photo_id, renamed=(person["name"], name), people=[name if n.lower() == person["name"].lower() else n for n in people])
         with db.write() as con:
-            if not same:  # the birth date moves along, unless the other person has one
-                con.execute("UPDATE people SET born = coalesce(born, (SELECT born FROM people WHERE id = ?)) WHERE name = ?",
-                            (person_id, name))
+            if not same:
                 con.execute("DELETE FROM people WHERE id = ? AND id NOT IN (SELECT person_id FROM photo_people)", (person_id,))
             con.execute("UPDATE suggestions SET value = json_set(value, '$.person', ?) WHERE kind = 'age'"
                         " AND json_extract(value, '$.person') = ? COLLATE NOCASE", (name, person["name"]))
@@ -795,6 +812,19 @@ def create_app(config: Config | None = None) -> FastAPI:
         with db.write() as con:
             if not con.execute("UPDATE people SET born = ? WHERE id = ?", (born, person_id)).rowcount:
                 raise HTTPException(404, "That person was not found.")
+
+    @app.put("/api/people/{person_id}/details")
+    def set_details(person_id: int, body: Details, _=Depends(owner)):
+        """Set the description and links of a person, which are then written into all their photos."""
+        description = clean_text(body.description, 2000, "description")
+        links = list(dict.fromkeys(link.strip() for link in body.links if link.strip()))
+        for link in links:
+            if len(link) > 500 or not re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*:[^\s\x00-\x1f\x7f]+", link):
+                raise Refused(f"Enter whole links, starting with https://. This one is not: {link[:80]}")
+        with db.write() as con:
+            if not con.execute("SELECT 1 FROM people WHERE id = ?", (person_id,)).fetchone():
+                raise HTTPException(404, "That person was not found.")
+            library.set_details(con, person_id, description, links)
 
     # ---- albums ----------------------------------------------------------
 

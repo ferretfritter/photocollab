@@ -17,13 +17,15 @@ CREATE TABLE IF NOT EXISTS photos (
   date TEXT, date_label TEXT NOT NULL DEFAULT '', taken TEXT, year INTEGER,
   source TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
   added_at REAL NOT NULL, modified_at REAL NOT NULL,
-  location TEXT, location_label TEXT NOT NULL DEFAULT '', location_checked INTEGER NOT NULL DEFAULT 0);
+  location TEXT, location_label TEXT NOT NULL DEFAULT '', location_checked INTEGER NOT NULL DEFAULT 0,
+  people_found TEXT, unwritten INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS photos_taken ON photos (taken);
 CREATE INDEX IF NOT EXISTS photos_year ON photos (year);
 CREATE TABLE IF NOT EXISTS seen_files (
   original TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime REAL NOT NULL, problem TEXT);
 CREATE TABLE IF NOT EXISTS people (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, born TEXT);
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, born TEXT,
+  description TEXT NOT NULL DEFAULT '', links TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS photo_people (
   photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
   person_id INTEGER NOT NULL REFERENCES people ON DELETE CASCADE, PRIMARY KEY (photo_id, person_id));
@@ -62,9 +64,10 @@ CREATE INDEX IF NOT EXISTS faces_person ON faces (person_id);
 """
 # Columns added to tables that older versions already made.
 ADDED = {"suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL"},
-         "people": {"born": "TEXT"},
+         "people": {"born": "TEXT", "description": "TEXT NOT NULL DEFAULT ''", "links": "TEXT NOT NULL DEFAULT '[]'"},
          "photos": {"location": "TEXT", "location_label": "TEXT NOT NULL DEFAULT ''",
-                    "location_checked": "INTEGER NOT NULL DEFAULT 0"}}
+                    "location_checked": "INTEGER NOT NULL DEFAULT 0", "people_found": "TEXT",
+                    "unwritten": "INTEGER NOT NULL DEFAULT 0"}}
 
 
 class Database:
@@ -95,6 +98,7 @@ class Database:
                 con.execute("ALTER TABLE suggestions_new RENAME TO suggestions")
                 con.execute("CREATE INDEX suggestions_photo ON suggestions (photo_id, status)")
             con.execute("CREATE INDEX IF NOT EXISTS photos_location ON photos (location_label)")
+            con.execute("CREATE INDEX IF NOT EXISTS photos_unwritten ON photos (unwritten) WHERE unwritten")
             con.execute("COMMIT")
         except BaseException:
             con.execute("ROLLBACK")

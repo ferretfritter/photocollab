@@ -274,7 +274,7 @@ function renderMain() {
     h('.titlebar', {}, h('div', {}, h('h2', {}, title()), h('p.muted', {}, album && isOwner() ? `${count}, ${sharedWith(album)}` : born ? `${count}, born ${born}` : count),
       state.q && state.guessed > 0 && h('p.small.muted', {}, `${state.guessed === state.total ? 'These were' : `${state.guessed.toLocaleString()} of these ${state.guessed === 1 ? 'was' : 'were'}`} picked by what the photo seems to show, so some may be wrong.`)),
       album && isOwner() && button('Album settings', () => albumDialog(album)),
-      !state.q && state.view === 'person' && isOwner() && [button('Birth date', () => birthDialog(state.library.people.find((p) => p.id === +state.value))), button('Rename', renamePerson)],
+      !state.q && state.view === 'person' && isOwner() && [button('Birth date', () => birthDialog(state.library.people.find((p) => p.id === +state.value))), button('Details', () => detailsDialog(state.library.people.find((p) => p.id === +state.value))), button('Rename', renamePerson)],
       isOwner() && state.total > 0 && button(state.selecting ? 'Cancel selection' : 'Select', () => { state.selecting = !state.selecting; state.selected.clear(); state.anchor = null; renderMain(); }),
       h('label.row', {}, 'Sort by', sort),
       sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
@@ -692,6 +692,28 @@ function birthDialog(person) {
     h('.row', {}, button('Save birth date', () => save(editor.value, `Saved the birth date of ${person.name}.`), 'button.primary'), person.born && button('Remove', () => save(() => null, `Removed the birth date of ${person.name}.`), 'button.danger')));
 }
 
+// What is written about a person into each of their photos, besides the name.
+function detailsDialog(person) {
+  const photo = state.photo?.id, error = h('p.error', { role: 'alert' });
+  const description = h('textarea.field', { id: 'person-description', rows: 4, maxLength: 2000, value: person.description, placeholder: "Grandma's sister, who ran the bakery on Main Street" });
+  const links = h('textarea.field', { id: 'person-links', rows: 3, value: person.links.join('\n'), placeholder: 'https://www.familysearch.org/tree/person/details/...', spellcheck: false });
+  const put = (value) => api('PUT', `/people/${person.id}/details`, value);
+  const save = async () => {
+    try {
+      await put({ description: description.value, links: links.value.split('\n') });
+      box.close();
+      const open = state.edit;
+      await refresh();
+      if (open?.who && photo === state.photo?.id) edit(open);
+      wake?.();
+      toast(`Saved the details of ${person.name}. ${state.library.writer.left ? `They are being written into ${plural(state.library.writer.left, 'photo')}.` : ''}`, () => put({ description: person.description, links: person.links }));
+    } catch (x) { error.textContent = x.message; }
+  };
+  const box = dialog(`Details of ${person.name}`, labelled('Description', description), labelled('Links that say exactly who this is, such as a family tree page, one per line', links),
+    h('p.small.muted', {}, `Saved into ${person.count === 1 ? 'the photo' : `all ${person.count.toLocaleString()} photos`} of ${person.name}, together with the name. Relatives do not see this here, but anyone you give a photo file to can read it.`), error,
+    button('Save to photos', save, 'button.primary', { style: 'align-self: flex-start' }));
+}
+
 // What opens when a person in the photo is clicked: who they are, and how old they are here.
 function personCard(photo, name) {
   const person = state.library.people.find((p) => p.name === name), face = photo.faces.find((f) => f.name === name), owner = isOwner(), age = photo.ages?.[name];
@@ -718,6 +740,8 @@ function personCard(photo, name) {
   };
   return h('.card.who', {}, h('.row', {}, face && faceImage(face.id), h('strong.grow', {}, name), button('Close', () => edit(null), 'link')),
     owner && h('.spread', {}, h('span', {}, person.born ? `Born ${person.born_label}` : 'No birth date yet'), button(person.born ? 'Change' : 'Add birth date', () => birthDialog(person), 'link')),
+    owner && h('.spread', {}, h('span.wrap', {}, person.description || (person.links.length ? '' : 'No details yet')), button(person.description || person.links.length ? 'Change' : 'Add details', () => detailsDialog(person), 'link')),
+    owner && person.links.filter((link) => /^https?:/i.test(link)).map((link) => h('a.link.wrap', { href: link, target: '_blank', rel: 'noreferrer' }, link)),
     age && h('p', {}, `In this photo: ${age}`),
     !photo.date && (!owner || person.born) && h('form.stack', { onsubmit: save }, h('label', { htmlFor: 'age' }, `How old is ${name} here, in years?`), h('.row', {}, input, submit), note),
     !photo.date && owner && !person.born && h('p.small.muted', {}, `With a birth date, ${name}'s age here gives the year.`),
@@ -843,13 +867,17 @@ function accountDialog() {
 
 // The work PhotoCollab does by itself. `part` is how much is done, from 0 to 1.
 function tasks() {
-  const { scan, contents, finder, all } = state.library, list = [];
+  const { scan, contents, finder, writer, all } = state.library, list = [];
   list.push({ name: 'Copying photos', now: scan.step, job: scan, part: !scan.running ? 1 : scan.total ? scan.done / scan.total : null,
     detail: [scan.running && scan.total > 0 && `${scan.done.toLocaleString()} of ${plural(scan.total, 'new photo')} looked at`, (scan.running || scan.added > 0) && `${scan.added.toLocaleString()} copied`,
       scan.done > scan.added + scan.problems && `${(scan.done - scan.added - scan.problems).toLocaleString()} skipped as exact copies of others`,
       scan.problems > 0 && `${plural(scan.problems, 'file')} could not be read (the container log lists them)`, scan.note, !scan.running && scan.finished_at && `Last checked ${new Date(scan.finished_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`] });
   for (const [job, name] of [[contents, 'Learning what photos show'], [finder, 'Finding faces']]) {
     if (job) list.push({ name, now: name, job, part: all ? Math.max(0, 1 - job.left / all) : 1, detail: [`${(all - job.left).toLocaleString()} of ${plural(all, 'photo')} done`] });
+  }
+  if (writer.left || writer.running || writer.total || writer.error) {
+    list.push({ name: "Writing people's details", now: "Writing people's details", job: writer, part: writer.running ? writer.done / writer.total : writer.left ? 0 : 1,
+      detail: [(writer.running || !writer.left) && `${(writer.done - writer.problems).toLocaleString()} of ${plural(writer.total, 'photo')} written`, writer.problems > 0 && `${plural(writer.problems, 'file')} could not be written. The container log lists them, and they are tried again when PhotoCollab restarts.`] });
   }
   for (const task of list) task.state = task.job.error ? 'Stopped' : task.job.running ? 'Working' : task.part < 1 ? 'Waiting' : 'Done';
   return list;
@@ -888,7 +916,7 @@ async function watchScan() {
   if (watching || !isOwner()) return;
   watching = true;
   loadNames().then(renderMain).catch(() => {});
-  const lists = () => JSON.stringify({ ...state.library, scan: 0, finder: 0, contents: 0 });
+  const lists = () => JSON.stringify({ ...state.library, scan: 0, finder: 0, contents: 0, writer: 0 });
   while (state.user) {
     const busy = tasks().some((task) => task.state === 'Working' || task.state === 'Waiting');
     await new Promise((resolve) => { wake = resolve; setTimeout(resolve, $('#task-details') && $('#dialog').open ? 1000 : state.library.scan.running ? 2000 : busy ? 5000 : 30000); });

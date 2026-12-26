@@ -204,7 +204,8 @@ def test_sorting_and_people(site):
     site.owner.post("/api/photos/change", json={"ids": [site.second], "add_person": "June"})
     people = {p["name"]: p["id"] for p in site.owner.get("/api/library").json()["people"]}
     joined = site.owner.patch(f"/api/people/{people['Jun']}", json={"name": "June"}).json()["id"]
-    assert site.owner.get("/api/library").json()["people"] == [{"id": joined, "name": "June", "count": 2, "face": None, "born": None, "born_label": ""}]
+    assert site.owner.get("/api/library").json()["people"] == [{"id": joined, "name": "June", "count": 2, "face": None, "born": None, "born_label": "",
+                                                                     "description": "", "links": []}]
     assert tags(site.library / "Undated/scan_0147.jpg")["XMP-iptcExt:PersonInImage"] == "June"
     assert names(q="june", sort="name") == ["19660601_000000_sc.png", "scan_0147.jpg", "scan_0148.jpg"]  # a month too
 
@@ -671,3 +672,159 @@ def test_a_library_from_before_birth_dates_opens(site):
     again = TestClient(create_app(Config(source=site.source, data=site.data, scan_minutes=0)), headers=HEADERS)
     again.post("/api/login", json={"username": "owner", "password": "long enough"})
     assert person(again, "Mary")["born"] is None
+
+
+def people_in(path):
+    """The entries of PersonInImageWDetails in a file, by name."""
+    out = subprocess.run(["exiftool", "-json", "-struct", "-XMP-iptcExt:PersonInImageWDetails", path],
+                         capture_output=True, text=True, check=True).stdout
+    return {entry["PersonName"]: {key: part for key, part in entry.items() if key != "PersonName"}
+            for entry in json.loads(out)[0].get("PersonInImageWDetails", [])}
+
+
+def set_details(site, name, description="", *links):
+    return site.owner.put(f"/api/people/{person(site.owner, name)['id']}/details",
+                          json={"description": description, "links": links})
+
+
+TREE = "https://example.org/tree?a=1,2&b={3}[4]|5"
+TRICKY = "{Ran, with 'Bob'} the [bakery] | on \"Main\" St.,\n|then=retired}] José"
+
+
+def test_details_are_written_for_everyone_in_the_photo(site):
+    tag(site, site.first, "Mary", "Bob", "Zoë | {Lee}, Jr.")
+    tag(site, site.second, "Mary")
+    first, second = site.library / "Undated/scan_0147.jpg", site.library / "Undated/scan_0148.jpg"
+    assert people_in(first) == {"Mary": {}, "Bob": {}, "Zoë | {Lee}, Jr.": {}}
+    changed = detail(site.owner, site.first)["modified_at"]
+    originals = {p: p.read_bytes() for p in site.source.rglob("*") if p.is_file()}
+
+    assert set_details(site, "Mary", TRICKY, TREE, "", TREE, "urn:x:7").status_code == 200
+    set_details(site, "Bob", "007")
+    assert site.owner.get("/api/library").json()["writer"]["left"] == 2
+    site.app.state.writer.look()
+    status = site.owner.get("/api/library").json()["writer"]
+    assert (status["left"], status["done"], status["problems"]) == (0, 2, 0)
+    mary = {"PersonDescription": TRICKY, "PersonId": [TREE, "urn:x:7"]}
+    assert people_in(first) == {"Mary": mary, "Bob": {"PersonDescription": "007"}, "Zoë | {Lee}, Jr.": {}}
+    assert people_in(second) == {"Mary": mary}
+    assert tags(first)["XMP-iptcExt:PersonInImage"] == ["Bob", "Mary", "Zoë | {Lee}, Jr."]
+    assert detail(site.owner, site.first)["modified_at"] == changed
+    assert originals == {p: p.read_bytes() for p in site.source.rglob("*") if p.is_file()}
+
+    removed = site.owner.post("/api/photos/change", json={"ids": [site.first], "remove_person": "Mary"}).json()
+    assert "Mary" not in people_in(first)
+    site.owner.post("/api/undo", json={"ids": removed["changes"]})
+    assert people_in(first)["Mary"] == mary
+    set_details(site, "Mary")
+    site.app.state.writer.look()
+    assert people_in(first)["Mary"] == people_in(second)["Mary"] == {}
+
+
+def test_details_follow_a_new_name_and_joining(site):
+    tag(site, site.first, "Mary")
+    tag(site, site.second, "Aunt Mary")
+    set_details(site, "Mary", "Baker", "urn:x:1")
+    set_details(site, "Aunt Mary", "", "urn:x:2")
+    site.owner.patch(f"/api/people/{person(site.owner, 'Mary')['id']}", json={"name": "Aunt Mary"})
+    site.app.state.writer.look()
+    for name in ("scan_0147.jpg", "scan_0148.jpg"):
+        assert people_in(site.library / "Undated" / name) == {
+            "Aunt Mary": {"PersonDescription": "Baker", "PersonId": ["urn:x:2", "urn:x:1"]}}
+    for photo_id in (site.first, site.second):
+        site.owner.post("/api/photos/change", json={"ids": [photo_id], "remove_person": "Aunt Mary"})
+    tag(site, site.first, "Aunt Mary")
+    assert person(site.owner, "Aunt Mary")["description"] == "Baker"  # kept while in no photo
+
+
+def test_only_the_owner_sees_and_sets_details(site):
+    tag(site, site.first, "Mary")
+    assert set_details(site, "Mary", "Baker", "not a link").status_code == 400
+    assert set_details(site, "Mary", "x" * 2001).status_code == 400
+    assert set_details(site, "Mary", "Baker", TREE).status_code == 200
+    assert not {"description", "links"} & set(person(site.carol, "Mary"))
+    assert "Baker" not in json.dumps(detail(site.carol, site.first))
+    mary = person(site.owner, "Mary")["id"]
+    assert site.carol.put(f"/api/people/{mary}/details", json={"description": "", "links": []}).status_code == 403
+
+
+def test_a_file_that_cannot_be_written_does_not_stop_the_others(site, monkeypatch):
+    tag(site, site.first, "Mary")
+    tag(site, site.second, "Mary")
+    set_details(site, "Mary", "Baker")
+    real = metadata.write
+
+    def write(path, *args, **more):
+        if path.name.startswith(f".{site.first}."):
+            raise metadata.MetadataError("no")
+        real(path, *args, **more)
+    monkeypatch.setattr(metadata, "write", write)
+    site.app.state.writer.look()
+    status = site.owner.get("/api/library").json()["writer"]
+    assert (status["left"], status["done"], status["problems"]) == (0, 2, 1)
+    assert people_in(site.library / "Undated/scan_0148.jpg")["Mary"] == {"PersonDescription": "Baker"}
+    monkeypatch.undo()
+    create_app(Config(source=site.source, data=site.data, scan_minutes=0)).state.writer.look()  # after a restart
+    assert people_in(site.library / "Undated/scan_0147.jpg")["Mary"] == {"PersonDescription": "Baker"}
+
+
+FOUND = ("-XMP-iptcExt:PersonInImageWDetails={PersonName=Mary,PersonName-de=Maria,PersonDescription=Waving,PersonId=[urn:y:12],"
+         "PersonCharacteristic=[{CvTermName=tall,CvTermId=urn:y:tall}]}", "-XMP-iptcExt:PersonInImageWDetails={PersonDescription=A stranger}")
+
+
+@pytest.mark.parametrize("ext", ["jpg", "png", "tif", "webp", "gif", "heic"])
+def test_details_already_in_a_file_are_kept(tmp_path, ext):
+    source = tmp_path / "photos"
+    make_photo(source / f"a.{ext}", 1, FOUND)
+    app = create_app(Config(source=source, data=tmp_path / "data", scan_minutes=0))
+    app.state.library.scan()
+    owner = TestClient(app, headers=HEADERS)
+    owner.post("/api/setup", json={"username": "Owner", "password": "long enough"})
+    site, file = SimpleNamespace(owner=owner), tmp_path / f"data/library/Undated/a.{ext}"
+    photo_id = owner.get("/api/photos").json()["photos"][0]["id"]
+    assert detail(owner, photo_id)["people"] == ["Mary"]
+
+    def entries():
+        out = subprocess.run(["exiftool", "-json", "-struct", "-PersonInImageWDetails", file], capture_output=True, text=True)
+        return json.loads(out.stdout)[0].get("PersonInImageWDetails", [])
+    start = entries()
+    tag(site, photo_id, "Bob")
+    set_details(site, "Mary", "Baker", "urn:x:1")
+    app.state.writer.look()
+    mary = next(e for e in entries() if e.get("PersonName") == "Mary")
+    assert mary["PersonDescription"] == "Baker\nWaving" and mary["PersonId"] == ["urn:x:1", "urn:y:12"]
+    assert mary["PersonName-de"] == "Maria" and mary["PersonCharacteristic"][0]["CvTermId"] == "urn:y:tall"
+    assert {"PersonDescription": "A stranger"} in entries() and len(entries()) == 3
+    set_details(site, "Mary")
+    app.state.writer.look()
+    gone = owner.post("/api/photos/change", json={"ids": [photo_id], "remove_person": "Bob"}).json()["changes"]
+    assert sorted(entries(), key=str) == sorted(start, key=str)  # as if we were never there
+    owner.post("/api/undo", json={"ids": gone})
+    owner.patch(f"/api/people/{person(owner, 'Mary')['id']}", json={"name": "Mary Ann"})
+    assert next(e for e in entries() if e.get("PersonName") == "Mary Ann")["PersonDescription"] == "Waving"
+    gone = owner.post("/api/photos/change", json={"ids": [photo_id], "remove_person": "Mary Ann"}).json()["changes"]
+    assert [e.get("PersonName") for e in entries() if e.get("PersonName") != "Bob"] == [None]
+    owner.post("/api/undo", json={"ids": gone})
+    assert "Waving" in json.dumps(entries())
+
+
+def test_a_library_from_before_details_reads_its_files_first(tmp_path):
+    source = tmp_path / "photos"
+    make_photo(source / "a.jpg", 1, FOUND)
+    config = Config(source=source, data=tmp_path / "data", scan_minutes=0)
+    create_app(config).state.library.scan()
+    with sqlite3.connect(tmp_path / "data/photocollab.db") as con:
+        con.executescript("""DELETE FROM photo_people; DELETE FROM people; DROP INDEX photos_unwritten;
+            ALTER TABLE photos DROP COLUMN people_found; ALTER TABLE photos DROP COLUMN unwritten;
+            ALTER TABLE people DROP COLUMN description; ALTER TABLE people DROP COLUMN links;""")
+    app = create_app(config)
+    owner = TestClient(app, headers=HEADERS)
+    owner.post("/api/setup", json={"username": "Owner", "password": "long enough"})
+    photo_id = owner.get("/api/photos").json()["photos"][0]["id"]
+    tag(SimpleNamespace(owner=owner), photo_id, "Bob")  # before any scan
+    found = subprocess.run(["exiftool", "-json", "-struct", "-PersonInImageWDetails", tmp_path / "data/library/Undated/a.jpg"],
+                           capture_output=True, text=True).stdout
+    assert all(text in found for text in ("Bob", "Mary", "Waving", "A stranger"))
+    app.state.library.scan()
+    with app.state.db.read() as con:
+        assert "Bob" not in con.execute("SELECT people_found FROM photos").fetchone()[0]
