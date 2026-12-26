@@ -171,6 +171,50 @@ def test_a_name_suggested_in_one_photo_is_for_that_photo(site):
     assert [detail(site.owner, site.ids[s])["people"] for s in (1, 2, 3)] == [["Mary"], [], []]
 
 
+def test_saying_no_to_a_guess(site):
+    away = np.eye(8)
+    site.looks.update({3: [like(MARY, away[3], .42)], 6: [like(MARY, away[3], .43)]})  # one unsure group of two photos
+    site.finder.look()
+    name(site, faces(site.owner, site.ids[1])[0], "Mary")
+    face = lambda shade: faces(site.owner, site.ids[shade])[0]
+    listed = lambda: [f["guess"] for f in site.owner.get("/api/faces").json()["faces"] if f["photos"] == 2]
+    reject = lambda shade, everyone: site.owner.post(f"/api/faces/{face(shade)['id']}/reject",
+                                                    json={"name": "mary", "everyone": everyone}).json()["ids"]
+    assert face(3)["photos"] == 2 and face(3)["guess"] == face(6)["guess"] == "Mary" and listed() == ["Mary"]
+    assert site.carol.post(f"/api/faces/{face(3)['id']}/reject", json={"name": "Mary"}).status_code == 403
+
+    ids = reject(3, False)  # in one photo
+    assert face(3)["guess"] is None and face(6)["guess"] == "Mary" and listed() == ["Mary"]
+    assert len(name(site, face(6), "Mary").json()["changes"]) == 1  # the others do not include it
+    assert detail(site.owner, site.ids[3])["people"] == []
+    site.finder._catch_up()
+    assert detail(site.owner, site.ids[3])["people"] == []
+    site.owner.post("/api/photos/change", json={"ids": [site.ids[6]], "remove_person": "Mary"})
+    assert face(6)["guess"] is None and face(3)["guess"] is None
+    site.owner.post("/api/faces/unreject", json={"ids": ids, "name": "Mary"})
+    assert face(3)["guess"] == "Mary"
+
+
+def test_saying_no_for_every_photo_of_a_face(site):
+    site.looks.update({3: [like(MARY, np.eye(8)[3], .42)], 6: [like(MARY, np.eye(8)[3], .43)]})
+    site.finder.look()
+    name(site, faces(site.owner, site.ids[1])[0], "Mary")
+    first = faces(site.owner, site.ids[3])[0]
+    ids = site.owner.post(f"/api/faces/{first['id']}/reject", json={"name": "Mary", "everyone": True}).json()["ids"]
+    assert len(ids) == 2 and not faces(site.owner, site.ids[6])[0]["guess"]
+    # Even if they become alike, the group is not joined to her or tagged.
+    with site.app.state.db.write() as con:
+        con.execute("UPDATE faces SET look = ? WHERE id IN (?, ?)", (np.asarray(MARY, np.float32).tobytes(), *ids))
+    while site.finder._join_groups():
+        pass
+    site.finder._catch_up()
+    assert [detail(site.owner, site.ids[s])["people"] for s in (3, 6)] == [[], []]
+    done = name(site, first, "Mary").json()  # typing the name anyway still works
+    assert len(done["changes"]) == 2
+    site.owner.post("/api/undo", json={"ids": done["changes"]})
+    assert not faces(site.owner, site.ids[3])[0]["guess"]
+
+
 def test_joining_two_people_keeps_their_faces(site):
     site.finder.look()
     name(site, faces(site.owner, site.ids[1])[0], "Mary")

@@ -63,6 +63,10 @@ CREATE TABLE IF NOT EXISTS faces (
   person_id INTEGER REFERENCES people ON DELETE SET NULL, x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
   score REAL NOT NULL, look BLOB NOT NULL, turn INTEGER NOT NULL DEFAULT 0,
   hidden INTEGER NOT NULL DEFAULT 0, fixed INTEGER NOT NULL DEFAULT 0);
+-- Whose face it is not. `everyone` says that this was answered for all faces of the group at once.
+CREATE TABLE IF NOT EXISTS face_rejects (
+  face_id INTEGER NOT NULL REFERENCES faces ON DELETE CASCADE, name TEXT NOT NULL COLLATE NOCASE,
+  everyone INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (face_id, name));
 CREATE INDEX IF NOT EXISTS faces_photo ON faces (photo_id);
 CREATE INDEX IF NOT EXISTS faces_group ON faces (group_id);
 CREATE INDEX IF NOT EXISTS faces_person ON faces (person_id);

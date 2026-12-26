@@ -100,6 +100,16 @@ class FaceName(BaseModel):
     only: bool = False
 
 
+class NotThem(BaseModel):
+    name: str
+    everyone: bool = False
+
+
+class NotThemAfterAll(BaseModel):
+    name: str
+    ids: list[int] = Field(max_length=100_000)
+
+
 class Hide(BaseModel):
     group: bool = False
 
@@ -231,13 +241,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         find(con, user, face["photo_id"])
         return face
 
-    def likely(con, user: dict, groups: list[int]) -> dict[int, str]:
-        """The person each unnamed group looks like, out of the people this user may know about."""
+    def likely(con, user: dict, groups: list[int]) -> dict[int, list[str]]:
+        """The people each unnamed group looks like, likeliest first, out of the people this user may know about."""
         where, args = visible(user, "photo_id")
         known = {row[0] for row in con.execute(
             f"SELECT name FROM people JOIN photo_people ON person_id = people.id WHERE {where}", args)}
-        found = {group: [name for name in names if name in known] for group, names in guesses(con, groups).items()}
-        return {group: names[0] for group, names in found.items() if names}
+        return {group: [name for name in names if name in known] for group, names in guesses(con, groups).items()}
 
     def sign_in(request: Request, response: Response, con, user_id: int) -> None:
         secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").startswith("https")
@@ -647,11 +656,13 @@ def create_app(config: Config | None = None) -> FastAPI:
         maybe = likely(con, user, [face["group_id"] for face in unnamed])
         taken = {face["name"] for face in faces}
         loose = [name for name in people if name not in taken]  # tagged by typing, without choosing a face
+        wrong = {(row["face_id"], row["name"].lower()) for row in con.execute(
+            "SELECT face_id, r.name FROM face_rejects r JOIN faces ON faces.id = face_id WHERE photo_id = ?", (photo_id,))}
         for face in faces:
-            guess = maybe.get(face.pop("group_id")) if not face["name"] else None
-            face["guess"] = guess if guess not in taken else None
-        if len(unnamed) == len(loose) == 1 and not unnamed[0]["guess"]:
-            unnamed[0]["guess"] = loose[0]
+            names = maybe.get(face.pop("group_id"), []) if not face["name"] else []
+            if len(unnamed) == len(loose) == 1 and not face["name"]:
+                names = [*names, loose[0]]
+            face["guess"] = next((n for n in names if n not in taken and (face["id"], n.lower()) not in wrong), None)
         return faces
 
     @app.get("/api/faces")
@@ -662,11 +673,12 @@ def create_app(config: Config | None = None) -> FastAPI:
             total = con.execute(f"SELECT count(DISTINCT group_id) FROM faces WHERE {UNNAMED} AND {where}", args).fetchone()[0]
             # SQLite takes the other columns from the row that has the highest score.
             rows = [dict(row) for row in con.execute(
-                f"SELECT id, group_id, count(DISTINCT photo_id) AS photos, max(score) FROM faces WHERE {UNNAMED} AND {where}"
+                f"SELECT id, photo_id, group_id, count(DISTINCT photo_id) AS photos, max(score) FROM faces WHERE {UNNAMED} AND {where}"
                 " GROUP BY group_id ORDER BY photos DESC, group_id LIMIT ? OFFSET ?",
                 [*args, max(1, min(limit, 500)), max(0, offset)])]
             maybe = likely(con, user, [row["group_id"] for row in rows])
-        return {"total": total, "faces": [{"id": row["id"], "photos": row["photos"], "guess": maybe.get(row["group_id"])}
+        return {"total": total, "faces": [{"id": row["id"], "photos": row["photos"], "photo": row["photo_id"],
+                                           "guess": next(iter(maybe.get(row["group_id"], [])), None)}
                                           for row in rows]}
 
     @app.get("/api/faces/{face_id}")
@@ -701,7 +713,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             if face["name"] and face["name"].lower() != name.lower():
                 raise Refused(f"This is {face['name']}. Take that name off the photo first.")
             rows = con.execute(f"SELECT id FROM faces WHERE group_id = ? AND ({UNNAMED} OR id = ?) AND person_id IS NULL"
-                               " ORDER BY id != ?, photo_id", (face["group_id"], face_id, face_id)).fetchall()
+                               # not the ones that were said in their own photo to be someone else
+                               " AND (id = ? OR id NOT IN (SELECT face_id FROM face_rejects WHERE name = ? AND NOT everyone))"
+                               " ORDER BY id != ?, photo_id", (face["group_id"], face_id, face_id, name, face_id)).fetchall()
         changes = []
         for row in rows[:20]:
             with library.change() as con:
@@ -710,6 +724,26 @@ def create_app(config: Config | None = None) -> FastAPI:
                     changes.append(library.name_face(con, one, name))
                     con.execute("UPDATE faces SET fixed = 0 WHERE id = ?", (one["id"],))  # it may be recognized elsewhere
         return {"changes": changes, "left": max(0, len(rows) - 20)}
+
+    @app.post("/api/faces/{face_id}/reject")
+    def reject_name(face_id: int, body: NotThem, user=Depends(owner)):
+        """Say that a face, or with `everyone` its whole group, is not this person, so that it is not asked again."""
+        name = clean_name(body.name)
+        with db.write() as con:
+            face = find_face(con, user, face_id)
+            if face["name"]:
+                raise Refused("That face already has a name.")
+            ids = [row[0] for row in con.execute(
+                f"SELECT id FROM faces WHERE {UNNAMED} AND " + ("group_id = ?" if body.everyone else "id = ?")
+                + " AND id NOT IN (SELECT face_id FROM face_rejects WHERE name = ?)",
+                (face["group_id"] if body.everyone else face_id, name))]
+            con.executemany("INSERT INTO face_rejects VALUES (?, ?, ?)", [(i, name, body.everyone) for i in ids])
+            return {"ids": ids}
+
+    @app.post("/api/faces/unreject")
+    def unreject_name(body: NotThemAfterAll, _=Depends(owner)):
+        with db.write() as con:
+            con.executemany("DELETE FROM face_rejects WHERE face_id = ? AND name = ?", [(i, body.name) for i in body.ids])
 
     @app.post("/api/faces/{face_id}/hide")
     def hide_face(face_id: int, body: Hide, user=Depends(owner)):
@@ -905,6 +939,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                             " AND person_id = ?", (name, photo_id, person_id))
                 library.update(con, photo_id, renamed=(person["name"], name), people=[name if n.lower() == person["name"].lower() else n for n in people])
         with db.write() as con:
+            con.execute("UPDATE OR REPLACE face_rejects SET name = ? WHERE name = ?", (name, person["name"]))
             if not same:
                 con.execute("DELETE FROM people WHERE id = ? AND id NOT IN (SELECT person_id FROM photo_people)", (person_id,))
             con.execute("UPDATE suggestions SET value = json_set(value, '$.person', ?) WHERE kind = 'age'"

@@ -2,6 +2,13 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.0 (2026-12-26)
+
+### New
+- When the app is not sure who someone is, such as **Mary?**, a green check says yes and a red x says no. After a no
+  you can type the right name, and that name is not suggested for that face again. Inside a photo the answer is for
+  that photo only, and on the People page it is for all photos of that face.
+
 ## 0.8.0 (2026-12-25)
 
 ### New
