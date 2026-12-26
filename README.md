@@ -48,6 +48,18 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed.
 
 Set `FIND_FACES` to `false` to turn this off.
 
+### Birth dates and ages
+
+Click a person in a photo, or **Birth date** on their page, to say when they were born. It can be
+approximate. PhotoCollab then shows their age in every dated photo, and "not born yet" where the date
+and the person do not fit.
+
+In a photo without a date, click a person and enter how old they are. That sets the date, and shows the ages
+of the others. Someone born on March 14, 1950 is 2 from March 1952 to March 1953, so the date is **1952 to 1953**.
+
+Only the owner sees birth dates and ages, and they are never written into photos. A relative can say how old
+someone is in an undated photo, which the owner approves like any other suggestion.
+
 ### Searching
 
 The search box looks in names, places, comments, descriptions, dates and filenames, and also at what

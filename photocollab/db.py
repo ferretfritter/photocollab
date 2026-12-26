@@ -22,7 +22,8 @@ CREATE INDEX IF NOT EXISTS photos_taken ON photos (taken);
 CREATE INDEX IF NOT EXISTS photos_year ON photos (year);
 CREATE TABLE IF NOT EXISTS seen_files (
   original TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime REAL NOT NULL, problem TEXT);
-CREATE TABLE IF NOT EXISTS people (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS people (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, born TEXT);
 CREATE TABLE IF NOT EXISTS photo_people (
   photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
   person_id INTEGER NOT NULL REFERENCES people ON DELETE CASCADE, PRIMARY KEY (photo_id, person_id));
@@ -61,6 +62,7 @@ CREATE INDEX IF NOT EXISTS faces_person ON faces (person_id);
 """
 # Columns added to tables that older versions already made.
 ADDED = {"suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL"},
+         "people": {"born": "TEXT"},
          "photos": {"location": "TEXT", "location_label": "TEXT NOT NULL DEFAULT ''",
                     "location_checked": "INTEGER NOT NULL DEFAULT 0"}}
 

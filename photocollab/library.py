@@ -383,13 +383,21 @@ class Library:
                                 " (SELECT person_id FROM photo_people WHERE photo_id = ?)", (photo_id, photo_id)).fetchall():
             con.execute("UPDATE faces SET person_id = NULL, fixed = 1, group_id = (SELECT max(group_id) + 1 FROM faces)"
                         " WHERE id = ?", (face["id"],))
-        con.execute("DELETE FROM people WHERE id NOT IN (SELECT person_id FROM photo_people)")
+        # Someone with a birth date is kept, so that it is still there if they are tagged again.
+        con.execute("DELETE FROM people WHERE born IS NULL AND id NOT IN (SELECT person_id FROM photo_people)")
 
     @staticmethod
     def people_of(con, photo_id: int) -> list[str]:
         return [row["name"] for row in con.execute(
             "SELECT name FROM people JOIN photo_people ON person_id = people.id WHERE photo_id = ? ORDER BY name",
             (photo_id,))]
+
+    @staticmethod
+    def ages_in(con, photo_id: int, date: dict | None) -> dict[str, str]:
+        """How old the people in a photo were on a date, for those whose birth date is known."""
+        return {row["name"]: dates.age_label(json.loads(row["born"]), date) for row in con.execute(
+            "SELECT name, born FROM people JOIN photo_people ON person_id = people.id WHERE photo_id = ?"
+            " AND born IS NOT NULL ORDER BY name", (photo_id,))} if date else {}
 
     def name_face(self, con, face, name: str) -> int:
         """Name one face and tag the person in its photo. Call it inside `change()`; returns the change, to undo it."""
