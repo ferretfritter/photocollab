@@ -122,6 +122,10 @@ middle of that town.
 The **Places** page shows each place on a small map, drawn from outlines inside the app. They are from
 [Natural Earth](https://www.naturalearthdata.com) and the U.S. Census Bureau, and rebuilt with `tools/build_maps.sh`.
 
+Below them are the photos without a place. The owner sees them by the folder they came from, those with the
+most photos first, and can set the place of a whole folder at once. Relatives see their shared photos by year,
+because folder names are only shown to the owner.
+
 The towns are from [GeoNames](https://www.geonames.org), licensed
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), and rebuilt with `tools/build_places.py`.
 

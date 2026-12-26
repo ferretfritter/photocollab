@@ -62,6 +62,7 @@ const state = {
   user: null, library: null, view: 'all', value: '', q: '', sort: 'taken', down: false, searchSort: 'match', guessed: 0,
   photos: [], total: 0, photo: null, big: false, selecting: false, selected: new Set(), anchor: null, edit: null,
   before: null, faces: [], face: null, // the faces to name on the People page, and the one whose photos are shown
+  unplaced: [], // groups of photos without a place, on the Places page
   find: '', // what is typed in the search box of the People or Places page
 };
 const sortedBy = () => (state.q ? state.searchSort : state.sort); // a search starts with the best matches
@@ -77,7 +78,8 @@ let listRequest = 0;
 // and `all` to the end.
 async function loadPhotos({ more, until, all } = {}) {
   if (onPeople()) return loadFaces();
-  if (onPlaces() || onSettings()) { Object.assign(state, { photos: [], total: 0 }); return true; }
+  if (onPlaces()) return loadUnplaced();
+  if (onSettings()) { Object.assign(state, { photos: [], total: 0 }); return true; }
   const request = ++listRequest, want = all ? Infinity : more ? state.photos.length + 200 : Math.max(200, state.photos.length);
   let photos = more ? state.photos : [], total, guessed, before;
   do {
@@ -98,6 +100,13 @@ async function loadFaces(more) {
   const result = await api('GET', `/faces?limit=${limit}`);
   if (request !== listRequest) return false;
   Object.assign(state, { faces: result.faces, facesTotal: result.total, photos: [], total: 0 });
+  return true;
+}
+
+async function loadUnplaced() {
+  const request = ++listRequest, unplaced = maySuggest() ? await api('GET', '/places/missing') : [];
+  if (request !== listRequest) return false;
+  Object.assign(state, { unplaced, photos: [], total: 0 });
   return true;
 }
 
@@ -204,6 +213,7 @@ function title() {
   if (state.q) return `Results for "${state.q}"`;
   if (state.view === 'album') return state.library.albums.find((a) => a.id === +state.value)?.name ?? 'Album';
   if (state.view === 'place') return state.value;
+  if (state.view === 'unplaced') return groupName(state.value);
   if (state.view === 'person') return state.library.people.find((p) => p.id === +state.value)?.name ?? 'Person';
   return state.view === 'year' ? state.value : TITLES()[state.view];
 }
@@ -249,7 +259,7 @@ function renderNav() {
   for (const y of lib.years) { const name = `${Math.floor(y.year / 10)}0s`; decades.set(name, [...(decades.get(name) || []), y]); }
   nav.replaceChildren(button('Close', () => $('.left').classList.remove('open'), 'button.phone'),
     h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), isOwner() && item('Not in an album', lib.loose, 'loose')),
-    h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face']), page('Places', lib.places.length, 'places', ['places', 'place'])),
+    h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced'])),
     section('Albums', lib.albums.map((a) => item(a.name, a.count, 'album', a.id)), isOwner() && button('New album', newAlbum, 'link')) || '',
     lib.years.length ? h('section', {}, fold('heading', 'Years', 0, [...decades].map(([name, years]) => h('.decade', {},
       fold('nav', name, years.reduce((sum, y) => sum + y.count, 0), years.map((y) => item(String(y.year), y.count, 'year', y.year))))), 'yes')) : '');
@@ -276,10 +286,11 @@ function renderMain() {
   const count = plural(state.total, 'photo'), born = !state.q && state.view === 'person' && state.library.people.find((p) => p.id === +state.value)?.born_label;
   const sort = h('select.field', { id: 'sort', onchange: (e) => { state[state.q ? 'searchSort' : 'sort'] = e.target.value; reload(); } }, [...(state.q ? [['match', 'Best match']] : []), ['taken', 'Date taken'], ['added', 'Date added'], ['modified', 'Date modified'], ['name', 'Filename']].map(([value, text]) => h('option', { value, selected: value === sortedBy() }, text)));
   main.replaceChildren(
-    h('.titlebar', {}, h('div', {}, h('h2', {}, title()), h('p.muted', {}, album && isOwner() ? `${count}, ${sharedWith(album)}` : born ? `${count}, born ${born}` : count),
+    h('.titlebar', {}, h('div', {}, h('h2', {}, title()), h('p.muted', {}, album && isOwner() ? `${count}, ${sharedWith(album)}` : born ? `${count}, born ${born}` : !state.q && state.view === 'unplaced' ? `${count} without a place` : count),
       state.q && state.guessed > 0 && h('p.small.muted', {}, `${state.guessed === state.total ? 'These were' : `${state.guessed.toLocaleString()} of these ${state.guessed === 1 ? 'was' : 'were'}`} picked by what the photo seems to show, so some may be wrong.`)),
       album && isOwner() && button('Album settings', () => albumDialog(album)),
       !state.q && state.view === 'person' && isOwner() && [button('Birth date', () => birthDialog(state.library.people.find((p) => p.id === +state.value))), button('Details', () => detailsDialog(state.library.people.find((p) => p.id === +state.value))), button('Rename', renamePerson)],
+      !state.q && state.view === 'unplaced' && isOwner() && state.total > 0 && !state.selecting && button(state.total === 1 ? 'Set place' : `Set the place of all ${state.total.toLocaleString()}`, placeGroup, 'button.primary'),
       isOwner() && state.total > 0 && button(state.selecting ? 'Cancel selection' : 'Select', () => { state.selecting = !state.selecting; state.selected.clear(); state.anchor = null; renderMain(); }),
       h('label.row', {}, 'Sort by', sort),
       sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
@@ -357,10 +368,20 @@ function placeMap(place) {
   return box;
 }
 
+// Photos without a place are grouped by their original folder for the owner, and by year for relatives.
+const groupName = (key) => (isOwner() ? key.replace(/\/$/, '').replaceAll('/', ' / ') || 'Not in a folder' : key || 'Undated');
+
+const placeGroup = () => attempt(async () => {
+  if (!await loadPhotos({ all: true })) return;
+  bulkPlace(state.photos.map((p) => p.id), async (text, undo) => { state.library = await api('GET', '/library'); await go('places'); toast(text, undo); });
+});
+
 function placesView() {
-  const { places } = state.library;
-  return sifted(finderBar('Places', plural(places.length, 'place')),
-    places.length ? h('.places', {}, places.map((p) => card(p.name, p.count, placeMap(p), () => go('place', p.name)))) : h('p.muted', {}, maySuggest() ? 'No places yet. Open a photo and set its place.' : 'No places yet.'));
+  const { places } = state.library, { unplaced } = state, left = unplaced.reduce((sum, g) => sum + g.count, 0);
+  return sifted(finderBar('Places', plural(places.length, 'place'), left > 0 && button(`Photos without a place (${left.toLocaleString()})`, () => $('#to-place').scrollIntoView())),
+    places.length ? h('.places', {}, places.map((p) => card(p.name, p.count, placeMap(p), () => go('place', p.name)))) : h('p.muted', {}, maySuggest() ? 'No places yet. Open a photo and set its place.' : 'No places yet.'),
+    left > 0 ? h('section', { id: 'to-place' }, h('h3', {}, 'Photos without a place'), h('p.muted', {}, isOwner() ? 'Grouped by the folder they came from. Open one to set the place of all its photos, or of some.' : 'Do you know where these were taken? Open a photo and suggest a place. The owner approves each one.'),
+      h('.places', {}, unplaced.map((g) => card(groupName(g.key), g.count, h('img.map', { src: `/api/photos/${g.photo}/image`, alt: '', loading: 'lazy' }), () => go('unplaced', g.key))))) : '');
 }
 
 // Names a face here and in every other photo with it, a few photos at a time.

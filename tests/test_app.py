@@ -575,6 +575,29 @@ def test_places_used_before_are_offered_again(site):
     assert [used for label, used in found(site.carol) if label.startswith("Near ")] == [2]
 
 
+def test_photos_without_a_place(site):
+    def missing(client):
+        return [(g["key"], g["count"]) for g in client.get("/api/places/missing").json()]
+
+    def group(client, key):
+        found = client.get("/api/photos", params={"view": "unplaced", "value": key}).json()
+        return {p["id"] for p in found["photos"]}
+
+    assert missing(site.owner) == [("box2/", 2), ("1966/06/", 1), ("1981/12/", 1), ("copy/", 1)]
+    assert group(site.owner, "box2/") == {site.first, site.second}
+    assert missing(site.carol) == [("", 2)] and group(site.carol, "") == {site.first, site.second}
+    assert group(site.carol, "box2/") == group(site.carol, "copy/") == set()  # folders are the owner's
+    site.owner.post("/api/photos/change", json={"ids": [site.first], "location": DAYTON})
+    site.owner.post("/api/photos/change", json={"ids": [site.second], "date": SUMMER})
+    assert missing(site.owner)[-1] == ("copy/", 1) and ("box2/", 1) in missing(site.owner)
+    assert missing(site.carol) == [("1978", 1)] and group(site.carol, "1978") == {site.second}
+    shown = site.owner.get("/api/places/missing").json()
+    assert next(g["photo"] for g in shown if g["key"] == "box2/") == site.second
+    site.owner.post("/api/photos/change", json={"ids": [site.second], "location": DAYTON})
+    assert "box2/" not in dict(missing(site.owner)) and missing(site.carol) == []
+    assert site.client(None).get("/api/places/missing").status_code == 401
+
+
 BORN = {"k": "day", "y": 1950, "m": 3, "d": 14}
 
 

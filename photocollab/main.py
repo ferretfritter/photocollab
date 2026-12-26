@@ -450,6 +450,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             looks = shown(q, where, args) if config.find_contents else {}
         elif view == "place":
             where, args = f"{where} AND p.location IS NOT NULL AND p.location_label = ?", args + [value]
+        elif view == "unplaced":
+            where, args = f"{where} AND p.location IS NULL AND CAST({unplaced(user)} AS TEXT) = ?", args + [value]
         else:
             extra = {"all": "1", "review": PENDING, "undated": "p.date IS NULL",
                      "loose": "p.id NOT IN (SELECT photo_id FROM album_photos)",
@@ -515,6 +517,21 @@ def create_app(config: Config | None = None) -> FastAPI:
         pins = {(place["lat"], place["lon"]) for place in found if not place["name"]}
         return found + [describe({"name": "", "lat": town["lat"], "lon": town["lon"]}) for town in places.search(q)
                         if (town["lat"], town["lon"]) not in pins]
+
+    def unplaced(user: dict) -> str:
+        """SQL for what photos without a place are grouped by: their original folder, which only the owner may see, or their year."""
+        # rtrim takes away everything after the last slash.
+        return "rtrim(p.original, replace(p.original, '/', ''))" if user["role"] == "owner" else "ifnull(p.year, '')"
+
+    @app.get("/api/places/missing")
+    def photos_without_a_place(user=Depends(signed_in)):
+        """Groups of photos without a place that were probably taken together, with one photo of each."""
+        where, args = visible(user)
+        order = "count DESC, key COLLATE NOCASE" if user["role"] == "owner" else "key = '', key"
+        with db.read() as con:
+            return [dict(row) for row in con.execute(
+                f"SELECT CAST({unplaced(user)} AS TEXT) AS key, count(*) AS count, min(p.id) AS photo FROM photos p"
+                f" WHERE {where} AND p.location IS NULL GROUP BY key ORDER BY {order}", args)]
 
     @app.get("/api/places/map")
     def place_map(response: Response, lat: float, lon: float, _=Depends(signed_in)):
