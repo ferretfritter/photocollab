@@ -48,6 +48,25 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed.
 
 Set `FIND_FACES` to `false` to turn this off.
 
+### Birth dates and ages
+
+Click a person in a photo, or **Birth date** on their page, to say when they were born. It can be
+approximate. PhotoCollab then shows their age in every dated photo, and "not born yet" where the date
+and the person do not fit.
+
+In a photo without a date, click a person and enter how old they are. That sets the date, and shows the ages
+of the others. Someone born on March 14, 1950 is 2 from March 1952 to March 1953, so the date is **1952 to 1953**.
+
+Only the owner sees birth dates and ages, and they are never written into photos. A relative can say how old
+someone is in an undated photo, which the owner approves like any other suggestion.
+
+### People's details
+
+Click a person in a photo, or **Details** on their page, to add a description and links that say exactly who
+they are, such as their page in a family tree. They are written into every photo of that person, in the
+background, and again when you change them. Only the owner sees them in PhotoCollab, but anyone who gets a
+photo file can read them in it.
+
 ### Searching
 
 The search box looks in names, places, comments, descriptions, dates and filenames, and also at what
@@ -106,12 +125,15 @@ Nothing is written until a change is approved or saved. Then the file gets:
 | Coordinates | `EXIF:GPSLatitude`, `EXIF:GPSLongitude` and the same in `XMP-exif` |
 | Place name | `XMP-iptcCore:Location` |
 | Town, if one was chosen | `XMP-photoshop:City`, `State` and `Country` |
-| People | `XMP-iptcExt:PersonInImage` |
+| People | `XMP-iptcExt:PersonInImage`, and one entry each in `XMP-iptcExt:PersonInImageWDetails` with `PersonName`, `PersonDescription` and `PersonId` (the links) |
 | Description | `XMP-dc:Description`, `EXIF:ImageDescription` |
 | Source | `XMP-photoshop:Source` |
 
 JPEG, PNG, TIFF, WebP, HEIC, GIF and BMP are supported. GIF gets only the XMP tags, and
 BMP cannot hold any, so its details go in an `.xmp` file beside it.
+
+What a file already said in `PersonInImageWDetails` is kept, beside or together with yours, unless you take that
+person off the photo. Names in it are tagged when a photo is copied in.
 
 Setting a place replaces everything the file said about its place. Until then, that is left as it was.
 

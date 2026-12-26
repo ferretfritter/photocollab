@@ -3,16 +3,18 @@
 A date is a dict: k is the precision ("day", "month", "season", "year",
 "about" or "range"), y the year, and m, d, s and t the month, day, season and
 "HH:MM:SS" time where the precision uses them. A season is stored as its first
-month. A range of years also has its last year, to.
+month. A range of years also has its last year, to. A year or range worked out
+from someone's age has the exact first and last day it can be, as ISO dates.
 """
 import re
 from calendar import monthrange
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 MONTHS = ["January", "February", "March", "April", "May", "June", "July",
           "August", "September", "October", "November", "December"]
 SEASONS = {1: "Winter", 4: "Spring", 7: "Summer", 10: "Fall"}
 FIRST_YEAR = 1826  # the oldest surviving photograph
+FIRST_BIRTH = 1700
 
 
 class BadDate(ValueError):
@@ -29,16 +31,24 @@ def _int(value, low, high, what):
     return number
 
 
-def clean(value) -> dict:
+def clean(value, first_year: int = FIRST_YEAR) -> dict:
     """Return a checked copy of a date, or raise BadDate."""
     if not isinstance(value, dict):
         raise BadDate("Enter a date.")
     kind = value.get("k")
     if kind not in ("day", "month", "season", "year", "about", "range"):
         raise BadDate("Choose how exact the date is.")
-    result = {"k": kind, "y": _int(value.get("y"), FIRST_YEAR, date.today().year, "year")}
+    result = {"k": kind, "y": _int(value.get("y"), first_year, date.today().year, "year")}
     if kind == "range":
         result["to"] = _int(value.get("to"), result["y"] + 1, date.today().year, "last year, after the first one")
+    if kind in ("year", "range") and value.get("first") and value.get("last"):
+        try:
+            first, last = date.fromisoformat(value["first"]), date.fromisoformat(value["last"])
+        except (TypeError, ValueError):
+            raise BadDate("Enter a valid date.") from None
+        if not first <= last or (first.year, last.year) != (result["y"], result.get("to", result["y"])):
+            raise BadDate("Enter a valid date.")
+        result.update(first=first.isoformat(), last=last.isoformat())
     if kind == "season":
         result["s"] = _int(value.get("s"), 1, 10, "season")
         if result["s"] not in SEASONS:
@@ -101,6 +111,78 @@ def from_moment(when: datetime) -> dict:
     if when.hour or when.minute or when.second:
         value["t"] = when.strftime("%H:%M:%S")
     return clean(value)
+
+
+def clean_birth(value) -> dict:
+    """Return a checked copy of a birth date, which can be before photography but has no time."""
+    born = clean(value, FIRST_BIRTH)
+    born.pop("t", None)
+    if span(born)[0] > date.today():
+        raise BadDate("That birth date is in the future.")
+    return born
+
+
+def span(value: dict) -> tuple[date, date]:
+    """The first and last day a date can mean. People do not agree when seasons start, so they get four months."""
+    if "first" in value:
+        return date.fromisoformat(value["first"]), date.fromisoformat(value["last"])
+    year, last_year = value["y"], value.get("to", value["y"])
+    if value["k"] == "day":
+        return (date(year, value["m"], value["d"]),) * 2
+    if value["k"] == "month":
+        return date(year, value["m"], 1), date(year, value["m"], monthrange(year, value["m"])[1])
+    if value["k"] == "season":
+        month = value["s"]
+        first = date(year, month - 1, 1) if month > 1 else date(year - 1, 12, 1)
+        return first, date(year, month + 2, monthrange(year, month + 2)[1])
+    return date(year, 1, 1), date(last_year, 12, 31)
+
+
+def _age(born: date, when: date) -> int:
+    return when.year - born.year - ((when.month, when.day) < (born.month, born.day))
+
+
+def age_label(born: dict, taken: dict) -> str:
+    """How old someone was in a photo, as exactly as the two dates allow."""
+    kinds = {born["k"], taken["k"]}
+    (born_first, born_last), (first, last) = span(born), span(taken)
+    if "about" in kinds and "range" not in kinds:
+        low = high = taken["y"] - born["y"]
+    else:
+        low, high = _age(born_last, first), _age(born_first, last)
+    if high < 0:
+        return "not born yet"
+    low = max(low, 0)
+    if high == 0:
+        return "under 1"
+    text = f"age {low}" if low == high else f"age {low} to {high}"
+    return f"about {text}" if "about" in kinds else text
+
+
+def clean_age(value) -> int:
+    return _int(value, 0, 120, "age, in whole years")
+
+
+def _birthday(born: date, age: int) -> date:
+    try:
+        return born.replace(year=born.year + age)
+    except ValueError:  # February 29
+        return date(born.year + age, 3, 1)
+
+
+def from_age(born: dict, age: int) -> dict:
+    """When someone was this old. A year of life is mostly spread over two calendar years, so this is often a range."""
+    first, last = span(born)
+    first, last = _birthday(first, age), _birthday(last, age + 1) - timedelta(days=1)
+    if first > date.today() or last.year < FIRST_YEAR:
+        raise BadDate(f"That age gives {first.year}, which cannot be right. Check the age and the birth date.")
+    if born["k"] == "about":
+        return {"k": "about", "y": max(first.year, FIRST_YEAR)}
+    first, last = max(first, date(FIRST_YEAR, 1, 1)), min(last, date.today())
+    days = {"first": first.isoformat(), "last": last.isoformat()}
+    if last.year > first.year:
+        return {"k": "range", "y": first.year, "to": last.year, **days}
+    return {"k": "year", "y": first.year, **days}
 
 
 _YEAR = r"(1[89]\d\d|20\d\d)"

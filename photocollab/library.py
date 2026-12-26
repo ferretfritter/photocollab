@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import threading
 import time
 from collections import Counter
@@ -16,6 +17,7 @@ from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 
 from . import dates, metadata, places
+from .background import Job
 from .config import Config
 from .db import Database
 
@@ -92,7 +94,7 @@ class Library:
         try:
             self.status.update(running=True, done=0, total=0, added=0, problems=0, error=None, note=None, step="Updating photos")
             self._redate()
-            self._read_locations()
+            self._read_files_again()
             self.status["step"] = "Looking for new photos"
             new = self._new_files()
             self.status.update(step="Copying new photos", total=len(new))
@@ -207,26 +209,29 @@ class Library:
         if moved:
             log.info("Read better dates from the names of %d photos", moved)
 
-    def _read_locations(self) -> None:
-        """Read the places in photos that were copied in before PhotoCollab knew about places."""
+    def _read_files_again(self) -> None:
+        """Read the places and people's details in photos copied in before PhotoCollab knew about those."""
         with self.db.read() as con:
-            rows = con.execute("SELECT id, path FROM photos WHERE NOT location_checked").fetchall()
+            rows = con.execute("SELECT id, path FROM photos WHERE NOT location_checked OR people_found IS NULL").fetchall()
         for start in range(0, len(rows), 50):
             batch = rows[start:start + 50]
             try:
                 tags = metadata.read([self.config.library / row["path"] for row in batch])
             except (metadata.MetadataError, OSError, ValueError) as error:
-                log.warning("Could not read places for a batch: %s", error)
+                log.warning("Could not read places and people for a batch: %s", error)
                 continue
             with self.db.write() as con:
                 for row in batch:
                     found = tags.get(str(self.config.library / row["path"]))
                     if found is not None:  # it is missing if the photo was just moved, and is then read next time
-                        self._save_found_location(con, row["id"], metadata.location(found))
+                        self._save_found(con, row["id"], found)
 
-    def _save_found_location(self, con, photo_id: int, place: dict | None) -> None:
+    def _save_found(self, con, photo_id: int, tags: dict) -> None:
+        """Keep what a file said by itself. It is only new the first time, before anything of ours is in the file."""
         con.execute("UPDATE photos SET location = ?, location_label = ?, location_checked = 1"
-                    " WHERE id = ? AND NOT location_checked", (*self._location_columns(place), photo_id))
+                    " WHERE id = ? AND NOT location_checked", (*self._location_columns(metadata.location(tags)), photo_id))
+        con.execute("UPDATE photos SET people_found = ? WHERE id = ? AND people_found IS NULL",
+                    (json.dumps(metadata.found_people(tags), ensure_ascii=False), photo_id))
 
     def _import_one(self, name: str, stat, tags: dict) -> None:
         original = self.config.source / name
@@ -282,17 +287,20 @@ class Library:
         source = source or clean_source(self.config.default_source)
         description = str(tags.get("Description") or tags.get("ImageDescription") or "").strip()[:5000]
         people = tags.get("PersonInImage") or []
-        people = people if isinstance(people, list) else [people]
+        people = list(people) if isinstance(people, list) else [people]
+        details = metadata.found_people(tags)
+        people += [entry["PersonName"] for entry in details if 0 < len(entry.get("PersonName", "").strip()) <= 100]
         now, placed = time.time(), None
         try:
             with self.db.write() as con:
                 path = self.choose_path(con, date, source, name)
                 photo_id = con.execute(
                     "INSERT INTO photos (sha256, original, path, name, width, height, date, date_label, taken, year, source,"
-                    " description, added_at, modified_at, location, location_label, location_checked)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
+                    " description, added_at, modified_at, location, location_label, location_checked, people_found)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
                     (digest, name, path, Path(path).name, width, height, *self._date_columns(date), source,
-                     description, now, now, *self._location_columns(metadata.location(tags)))).lastrowid
+                     description, now, now, *self._location_columns(metadata.location(tags)),
+                     json.dumps(details, ensure_ascii=False))).lastrowid
                 self._set_people(con, photo_id, [str(p) for p in people])
                 placed = self.config.library / path
                 placed.parent.mkdir(parents=True, exist_ok=True)
@@ -383,13 +391,37 @@ class Library:
                                 " (SELECT person_id FROM photo_people WHERE photo_id = ?)", (photo_id, photo_id)).fetchall():
             con.execute("UPDATE faces SET person_id = NULL, fixed = 1, group_id = (SELECT max(group_id) + 1 FROM faces)"
                         " WHERE id = ?", (face["id"],))
-        con.execute("DELETE FROM people WHERE id NOT IN (SELECT person_id FROM photo_people)")
+        # Someone with a birth date or details is kept, so that those are still there if they are tagged again.
+        con.execute("DELETE FROM people WHERE born IS NULL AND description = '' AND links = '[]' AND id NOT IN (SELECT person_id FROM photo_people)")
 
     @staticmethod
     def people_of(con, photo_id: int) -> list[str]:
         return [row["name"] for row in con.execute(
             "SELECT name FROM people JOIN photo_people ON person_id = people.id WHERE photo_id = ? ORDER BY name",
             (photo_id,))]
+
+    @staticmethod
+    def details_of(con, photo_id: int) -> list[dict]:
+        """The people in a photo with what is written about them into its file."""
+        return [{"name": row["name"], "description": row["description"], "links": json.loads(row["links"])} for row in con.execute(
+            "SELECT name, description, links FROM people JOIN photo_people ON person_id = people.id WHERE photo_id = ? ORDER BY name",
+            (photo_id,))]
+
+    @staticmethod
+    def set_details(con, person_id: int, description: str, links: list[str]) -> None:
+        """Change a person's details. `DetailsWriter` then writes them into the files of their photos."""
+        links = json.dumps(links, ensure_ascii=False)
+        if con.execute("UPDATE people SET description = ?, links = ? WHERE id = ? AND (description != ? OR links != ?)",
+                       (description, links, person_id, description, links)).rowcount:
+            con.execute("UPDATE photos SET unwritten = 1 WHERE id IN (SELECT photo_id FROM photo_people WHERE person_id = ?)",
+                        (person_id,))
+
+    @staticmethod
+    def ages_in(con, photo_id: int, date: dict | None) -> dict[str, str]:
+        """How old the people in a photo were on a date, for those whose birth date is known."""
+        return {row["name"]: dates.age_label(json.loads(row["born"]), date) for row in con.execute(
+            "SELECT name, born FROM people JOIN photo_people ON person_id = people.id WHERE photo_id = ?"
+            " AND born IS NOT NULL ORDER BY name", (photo_id,))} if date else {}
 
     def name_face(self, con, face, name: str) -> int:
         """Name one face and tag the person in its photo. Call it inside `change()`; returns the change, to undo it."""
@@ -407,19 +439,25 @@ class Library:
         con.execute("UPDATE faces SET person_id = (SELECT id FROM people WHERE name = ?), hidden = 0 WHERE id = ?",
                     (name, face_id))
 
-    def snapshot(self, con, photo_id: int) -> int:
-        """Remember how a photo is now, so the change about to be made can be undone."""
+    def _photo(self, con, photo_id: int):
+        """A photo about to be changed. What its file says by itself must be known, or it would be lost."""
         photo = con.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
-        if not photo["location_checked"]:  # it must be known, or undoing would take the file's own place away
+        if not photo["location_checked"] or photo["people_found"] is None:
             path = self.config.library / photo["path"]
             try:
-                self._save_found_location(con, photo_id, metadata.location(metadata.read([path])[str(path)]))
+                self._save_found(con, photo_id, metadata.read([path])[str(path)])
             except (metadata.MetadataError, KeyError, ValueError) as error:
                 log.error("Could not read %s: %s", photo["path"], error)
                 raise Refused("The photo's file could not be read, so nothing was changed.") from error
             photo = con.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
+        return photo
+
+    def snapshot(self, con, photo_id: int) -> int:
+        """Remember how a photo is now, so the change about to be made can be undone."""
+        photo = self._photo(con, photo_id)
         before = {"date": json.loads(photo["date"]) if photo["date"] else None, "source": photo["source"],
                   "description": photo["description"], "people": self.people_of(con, photo_id),
+                  "found": json.loads(photo["people_found"]),
                   "location": json.loads(photo["location"]) if photo["location"] else None,
                   "suggestions": {row["id"]: [row["status"], row["value"]] for row in con.execute(
                       "SELECT id, status, value FROM suggestions WHERE photo_id = ?", (photo_id,))},
@@ -429,28 +467,36 @@ class Library:
         return con.execute("INSERT INTO changes (photo_id, before, created_at) VALUES (?, ?, ?)",
                            (photo_id, json.dumps(before), time.time())).lastrowid
 
-    def update(self, con, photo_id: int, **new) -> str:
+    def update(self, con, photo_id: int, renamed: tuple[str, str] | None = None, **new) -> str:
         """Set any of date, source, description, people and location, and write them all into the file.
 
-        Call it once inside `change()`, which tidies up the file it replaces.
+        `renamed` says that someone has a new name, and `found` replaces what the file said about people by itself.
+        Without anything new, only the file is brought up to date. Call it once inside `change()`, which tidies up
+        the file it replaces.
         """
-        photo = con.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
+        photo = self._photo(con, photo_id)
         old_date = json.loads(photo["date"]) if photo["date"] else None
         date = new.get("date", old_date)
         source = new.get("source", photo["source"])
         description = new.get("description", photo["description"])
+        found = new.get("found", json.loads(photo["people_found"]))
         if "people" in new:
+            before = {name.lower() for name in self.people_of(con, photo_id)}
             self._set_people(con, photo_id, new["people"])
+            gone = before - {name.lower() for name in self.people_of(con, photo_id)}
+            if "found" not in new:
+                found = self._found_without(found, gone, renamed)
         old_place = json.loads(photo["location"]) if photo["location"] else None
         place = new.get("location", old_place)
         if place != old_place:
             con.execute("UPDATE photos SET location = ?, location_label = ?, location_checked = 1 WHERE id = ?",
                         (*self._location_columns(place), photo_id))
-        renamed = date != old_date or source != photo["source"]
-        path = self.choose_path(con, date, source, photo["original"], photo_id) if renamed else photo["path"]
+        refiled = date != old_date or source != photo["source"]
+        path = self.choose_path(con, date, source, photo["original"], photo_id) if refiled else photo["path"]
         con.execute("UPDATE photos SET path = ?, name = ?, date = ?, date_label = ?, taken = ?, year = ?, source = ?,"
-                    " description = ?, modified_at = ? WHERE id = ?",
-                    (path, Path(path).name, *self._date_columns(date), source, description, time.time(), photo_id))
+                    " description = ?, modified_at = ?, people_found = ?, unwritten = 0 WHERE id = ?",
+                    (path, Path(path).name, *self._date_columns(date), source, description,
+                     time.time() if new else photo["modified_at"], json.dumps(found, ensure_ascii=False), photo_id))
 
         current, final = self.config.library / photo["path"], self.config.library / path
         final.parent.mkdir(parents=True, exist_ok=True)
@@ -458,7 +504,8 @@ class Library:
         try:
             shutil.copyfile(current, working)
             metadata.write(working, date, self.people_of(con, photo_id), description, source,
-                           clear_date=bool(old_date and not date), place=place, moved=place != old_place)
+                           clear_date=bool(old_date and not date), place=place, moved=place != old_place,
+                           details=metadata.person_entries(self.details_of(con, photo_id), found))
             if metadata.sidecar(working).exists():
                 os.replace(metadata.sidecar(working), metadata.sidecar(final))
             os.replace(working, final)
@@ -472,6 +519,19 @@ class Library:
             self._old, self._new = current, final
         return path
 
+    @staticmethod
+    def _found_without(found: list[dict], gone: set[str], renamed: tuple[str, str] | None) -> list[dict]:
+        """What a file said about people by itself, without those just taken off the photo and with new names."""
+        kept = []
+        for entry in found:
+            names = metadata.names_in(entry)
+            if renamed and renamed[0].lower() in names & gone:
+                entry = {key: part for key, part in entry.items() if key.split("-")[0] != "PersonName"} | {"PersonName": renamed[1]}
+            elif names & gone:
+                continue
+            kept.append(entry)
+        return kept
+
     def undo(self, con, change_id: int) -> int:
         change = con.execute("SELECT * FROM changes WHERE id = ?", (change_id,)).fetchone()
         if not change:
@@ -482,10 +542,48 @@ class Library:
         before = json.loads(change["before"])
         for suggestion_id, (status, value) in before["suggestions"].items():
             con.execute("UPDATE suggestions SET status = ?, value = ? WHERE id = ?", (status, value, suggestion_id))
-        keys = ("date", "source", "description", "people", "location")  # changes made before places have no location
+        keys = ("date", "source", "description", "people", "location", "found")  # older changes do not have the last ones
         self.update(con, change["photo_id"], **{key: before[key] for key in keys if key in before})
         for face_id, group_id, fixed, name in before.get("faces", []):
             con.execute("UPDATE faces SET group_id = ?, fixed = ?, person_id = (SELECT id FROM people WHERE name = ?)"
                         " WHERE id = ?", (group_id, fixed, name, face_id))
         con.execute("DELETE FROM changes WHERE id = ?", (change_id,))
         return change["photo_id"]
+
+
+class DetailsWriter(Job):
+    """Brings the files of a person's photos up to date after their details changed."""
+
+    problem = "Writing people's details stopped and will be tried again. The container log has the details."
+
+    def __init__(self, db: Database, library: Library):
+        super().__init__()
+        self.db, self.library = db, library
+        self.status["problems"] = 0
+        with db.write() as con:  # 2 marks files that could not be written, which get another try now
+            con.execute("UPDATE photos SET unwritten = 1 WHERE unwritten = 2")
+
+    def left(self, con) -> int:
+        return con.execute("SELECT count(*) FROM photos WHERE unwritten = 1").fetchone()[0]
+
+    def look(self, stopping: threading.Event | None = None) -> None:
+        with self.db.read() as con:
+            ids = [row[0] for row in con.execute("SELECT id FROM photos WHERE unwritten = 1 ORDER BY id")]
+        if not ids:
+            return
+        self.status.update(running=True, done=0, total=len(ids), problems=0)
+        for photo_id in ids:
+            if stopping and stopping.is_set():
+                return
+            try:
+                with self.library.change() as con:
+                    photo = con.execute("SELECT path FROM photos WHERE id = ? AND unwritten = 1", (photo_id,)).fetchone()
+                    if photo:  # else another change has written it meanwhile
+                        self.status["file"] = photo["path"]
+                        self.library.update(con, photo_id)
+            except (Refused, OSError, subprocess.SubprocessError) as error:
+                log.warning("Could not write people's details into %s: %s", photo["path"], error)
+                self.status["problems"] += 1
+                with self.db.write() as con:
+                    con.execute("UPDATE photos SET unwritten = 2 WHERE id = ?", (photo_id,))
+            self.status["done"] += 1

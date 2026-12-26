@@ -41,6 +41,7 @@ button { cursor: pointer; }
 .primary:disabled:hover { background: var(--blue); }
 .danger { color: var(--red); }
 .link { padding: 6px 0; border: 0; background: none; color: var(--link); font-weight: 600; }
+.spread > .link { flex: none; }
 .link:hover { text-decoration: underline; }
 a.link { text-decoration: none; }
 .field { width: 100%; min-height: 42px; padding: 8px 10px; border: 1px solid var(--edge); border-radius: 8px; background: var(--paper); font-size: 16px; }
@@ -105,6 +106,7 @@ main { background: var(--well); padding: 18px 20px 90px; }
 .right section { display: flex; flex-direction: column; gap: 12px; padding: 18px 20px; border-top: 1px solid var(--line); }
 .right section.review { background: var(--peach); border: 0; }
 .card { display: flex; flex-direction: column; gap: 9px; padding: 13px 14px; border-radius: 8px; background: var(--paper); }
+.who { border: 1px solid var(--line); }
 .value { font-size: 17px; font-weight: 600; }
 .pending { color: var(--warn); }
 .person { display: inline-flex; align-items: center; min-height: 40px; border: 1px solid var(--rim); border-radius: 20px; background: var(--paper); }
