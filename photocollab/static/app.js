@@ -470,6 +470,55 @@ async function removeFace(face) {
   toast(face.name && changes.length ? `The face was removed, and ${face.name}'s name with it.` : 'The face was removed from this photo.', async () => { await undoAll(changes); await api('POST', '/faces/show', { ids: [face.id] }); });
 }
 
+const typeNameOf = (id) => document.querySelector(`.big .tag[data-face="${id}"] .name`)?.click();
+
+// Below an enlarged photo, for faces that were not found: draw a frame, or look again.
+function missingFaces(photo) {
+  if (!isOwner() || !state.library.finder || photo.deleted) return '';
+  const row = h('.row.missing');
+  const rest = () => row.replaceChildren(h('span.muted', {}, 'Is a face missing?'), button('Draw a frame', draw), button('Look again', (event) => again(event.target)));
+  const draw = () => {
+    const framed = $('.big .framed'), sheet = h('.sheet'), box = h('span.drawn', { hidden: true });
+    const stop = () => { sheet.remove(); framed.classList.remove('drawing'); document.removeEventListener('keydown', escape); if (row.isConnected) rest(); };
+    const escape = (event) => { if (event.key === 'Escape' || !sheet.isConnected) stop(); };
+    const at = (event) => { const r = sheet.getBoundingClientRect(), part = (v) => Math.max(0, Math.min(1, v)); return [part((event.clientX - r.left) / r.width), part((event.clientY - r.top) / r.height)]; };
+    let from, to;
+    const show = () => { const [x, y] = [0, 1].map((i) => Math.min(from[i], to[i])), [w, tall] = [0, 1].map((i) => Math.abs(from[i] - to[i])); box.hidden = false; box.style = place({ x, y, w, h: tall }); return { x, y, w, h: tall }; };
+    sheet.append(box);
+    sheet.onpointerdown = (event) => { if (event.button) return; event.preventDefault(); sheet.setPointerCapture(event.pointerId); from = to = at(event); show(); };
+    sheet.onpointermove = (event) => { if (from) { to = at(event); show(); } };
+    sheet.onpointercancel = () => { from = null; box.hidden = true; };
+    sheet.onpointerup = () => {
+      if (!from) return;
+      const drawn = show(), { width, height } = sheet.getBoundingClientRect();
+      from = null;
+      if (drawn.w * width < 8 || drawn.h * height < 8) { box.hidden = true; return; } // only a click
+      sheet.style.pointerEvents = 'none';
+      attempt(async () => {
+        const face = await api('POST', `/photos/${photo.id}/faces`, drawn);
+        await refresh();
+        toast(face.name ? `This was recognized as ${face.name}.` : face.clear ? 'The face was added.' : 'The face was added. It is not clear enough to suggest names.', () => api('POST', `/faces/${face.id}/remove`));
+        if (!face.name && !state.photo.faces.find((f) => f.id === face.id)?.guess) typeNameOf(face.id);
+      }).finally(stop);
+    };
+    framed.classList.add('drawing');
+    framed.append(sheet);
+    document.addEventListener('keydown', escape);
+    row.replaceChildren(h('span', {}, 'Drag a frame around the face.'), button('Cancel', stop));
+  };
+  const again = (pressed) => {
+    pressed.disabled = true;
+    pressed.textContent = 'Looking...';
+    return attempt(async () => {
+      const { ids } = await api('POST', `/photos/${photo.id}/faces/search`);
+      await refresh();
+      toast(ids.length ? `${plural(ids.length, 'more face was', 'more faces were')} found.` : 'No more faces were found. You can draw a frame around one.', ids.length ? async () => { for (const id of ids) await api('POST', `/faces/${id}/remove`); } : undefined);
+    }).finally(() => { if (row.isConnected) rest(); });
+  };
+  rest();
+  return row;
+}
+
 // The green check and red x beside a name the app is not sure of.
 function yesOrNo(face, all) {
   const where = all && face.photos > 1 ? ` in all ${face.photos} photos` : '';
@@ -514,7 +563,7 @@ function withFaces(photo, image, all) {
     const frame = h('button.face' + mark, { type: 'button', style: place(f), title: what, 'aria-label': what, onclick });
     if (!all) return frame;
     const lit = (on) => () => frame.classList.toggle('lit', on); // shows which face a label is for
-    labels.push({ face: f, node: h('.tag' + (f.name || f.guess ? '' : '.unknown') + mark, { onmouseenter: lit(true), onmouseleave: lit(false) },
+    labels.push({ face: f, node: h('.tag' + (f.name || f.guess ? '' : '.unknown') + mark, { 'data-face': f.id, onmouseenter: lit(true), onmouseleave: lit(false) },
       h('button.name', { type: 'button', title: maySuggest() && (isOwner() || !f.name) ? 'Type a name' : f.name, onclick: maySuggest() && (isOwner() || !f.name) ? () => typeName(f) : onclick }, f.name || (f.guess ? `${f.guess}?` : 'Who is this?')), !f.name && f.guess && yesOrNo(f, false)),
       drop: isOwner() && button('✕', (event) => { event.target.disabled = true; return attempt(() => removeFace(f)).finally(() => { event.target.disabled = false; }); }, 'drop', { title: 'Remove this face from the photo', 'aria-label': f.name ? `Remove the face of ${f.name} from the photo` : 'Remove this face from the photo', onmouseenter: lit(true), onmouseleave: lit(false) }) });
     return frame;
@@ -766,7 +815,7 @@ function bigView() {
     const once = (action) => (event) => { event.target.disabled = true; return attempt(action).finally(() => { event.target.disabled = false; }); };
     return h('.big', {}, h('.row', {}, button('Back to photos', () => go('unnamed', state.value)), h('span.muted.grow', {}, `${(place + 1).toLocaleString()} of ${state.queue.length.toLocaleString()}`),
       button('Details', () => $('.right').classList.add('open'), 'button.phone'), isOwner() && left > 0 && button(left < state.photo.faces.length ? 'Leave the rest unnamed' : left > 1 ? 'Leave all unnamed' : 'Leave unnamed', once(leaveRest)),
-      button('Previous', once(() => open(state.queue[place - 1])), 'button', { disabled: place < 1 }), button('Next', once(nextUnnamed), 'button.primary')), picture());
+      button('Previous', once(() => open(state.queue[place - 1])), 'button', { disabled: place < 1 }), button('Next', once(nextUnnamed), 'button.primary')), picture(), missingFaces(state.photo));
   }
   const step = (by) => async () => {
     const at = state.photos.findIndex((p) => p.id === state.photo.id), next = state.photos[at + by];
@@ -775,7 +824,7 @@ function bigView() {
   const at = state.photos.findIndex((p) => p.id === state.photo.id);
   return h('.big', {}, h('.row', {}, button('Back to photos', () => { state.big = false; renderMain(); showChosen(); }), h('span.grow'),
     button('Details', () => $('.right').classList.add('open'), 'button.phone'), button('Previous', step(-1), 'button', { disabled: at < 1 }), button('Next', step(1), 'button', { disabled: at < 0 || at >= state.photos.length - 1 })),
-  picture());
+  picture(), missingFaces(state.photo));
 }
 
 // ---- dates ----------------------------------------------------------------

@@ -29,15 +29,22 @@ class PretendEngine:
     """Finds the faces that a test put in a photo, which it tells apart by their color."""
 
     processor = {"gpu": None, "why": None}
+    length = 8
 
     def __init__(self, looks):
-        self.looks = looks
+        self.looks, self.more, self.drawn = looks, [], None
 
     def find(self, path):
         with Image.open(path) as image:
             shade = round(image.convert("RGB").getpixel((5, 5))[0] / 20)
         return [Face(.1 + .3 * i, .2, .2, .3, 100 + shade, np.asarray(look, np.float32))
                 for i, look in enumerate(self.looks.get(shade, []))]
+
+    def find_more(self, path):
+        return self.find(path) + self.more
+
+    def look_at(self, path, box):
+        return self.drawn and Face(*box, 100, np.asarray(self.drawn, np.float32))
 
 
 @pytest.fixture
@@ -298,6 +305,49 @@ def test_after_two_wrong_names_no_more_are_suggested(site, everyone):
     assert len(name(site, face(), "Bob").json()["changes"]) == 1
 
 
+def test_looking_at_a_photo_again(site):
+    site.finder.look()
+    name(site, faces(site.owner, site.ids[1])[0], "Mary")
+    photo, again = site.ids[2], lambda: site.owner.post(f"/api/photos/{site.ids[2]}/faces/search").json()["ids"]
+    mary, jun = faces(site.owner, photo)
+    site.owner.post(f"/api/faces/{jun['id']}/remove")
+    site.finder.engine.more = [Face(.41, .21, .2, .3, 90, np.float32(JUN)),  # where the removed one was
+                               Face(.75, .2, .1, .1, 90, np.float32(like(MARY, np.eye(8)[5], .8)))]  # cannot be Mary again
+    assert site.carol.post(f"/api/photos/{photo}/faces/search").status_code == 403
+    ids = again()
+    assert len(ids) == 1 and again() == []
+    assert [(f["id"], f["name"]) for f in faces(site.owner, photo)] == [(mary["id"], "Mary"), (ids[0], None)]
+    assert detail(site.owner, photo)["people"] == ["Mary"]
+
+    site.finder.engine.more = [Face(.75, .2, .1, .1, 90, np.float32(like(MARY, np.eye(8)[6], .8)))]
+    found = site.owner.post(f"/api/photos/{site.ids[5]}/faces/search").json()["ids"]  # here it can be her
+    assert next(f for f in faces(site.owner, site.ids[5]) if f["id"] == found[0])["name"] == "Mary"
+    assert detail(site.owner, site.ids[5])["people"] == ["Mary"]
+
+
+def test_drawing_a_face(site):
+    draw = lambda shade, **box: site.owner.post(f"/api/photos/{site.ids[shade]}/faces", json={"x": .1, "y": .1, "w": .3, "h": .3} | box)
+    early = draw(3, x=.12, y=.2, w=.2).json()  # before the photo was looked at
+    assert not early["clear"] and early["name"] is None
+    site.finder.look()
+    assert [f["id"] for f in faces(site.owner, site.ids[3])] == [early["id"]]  # the same face is not added again
+    name(site, faces(site.owner, site.ids[1])[0], "Mary")
+    assert faces(site.owner, site.ids[3])[0]["guess"] is None
+    assert len(name(site, early, "Ann").json()["changes"]) == 1 and detail(site.owner, site.ids[3])["people"] == ["Ann"]
+    assert draw(3, x=.13, y=.21, w=.2).status_code == 400 and draw(4, w=.001).status_code == 400
+    assert site.carol.post(f"/api/photos/{site.ids[2]}/faces", json={"x": .7, "y": .7, "w": .1, "h": .1}).status_code == 403
+
+    site.finder.engine.drawn = list(like(MARY, np.eye(8)[6], .9))
+    drawn = draw(4).json()
+    assert drawn["clear"] and drawn["name"] == "Mary" and detail(site.owner, site.ids[4])["people"] == ["Mary"]
+    assert named(site.library / "Undated/4.jpg") == ["Mary"] and named(site.library / "Undated/3.jpg") == ["Ann"]
+    site.finder.engine.drawn = list(like(MARY, np.eye(8)[7], .42))
+    unsure = draw(6).json()
+    assert unsure["name"] is None and faces(site.owner, site.ids[6])[0]["guess"] == "Mary"
+    site.finder._catch_up()
+    assert [f["id"] for f in faces(site.owner, site.ids[6])] == [unsure["id"]]
+
+
 def test_joining_two_people_keeps_their_faces(site):
     site.finder.look()
     name(site, faces(site.owner, site.ids[1])[0], "Mary")
@@ -403,6 +453,27 @@ def test_a_database_from_before_faces_still_opens(site, tmp_path):
     assert len(photo["suggestions"]) == 1
     assert client.post("/api/undo", json={"ids": [1]}).status_code == 200
     assert detail(client, site.ids[1])["people"] == []
+
+
+@pytest.mark.skipif(not MODELS.exists(), reason="run python photocollab/models.py models")
+def test_looking_harder_and_at_a_drawn_box(tmp_path):
+    engine = Engine(MODELS)
+    with Image.open(SAMPLES / "obama.jpg") as image:
+        portrait = image.convert("RGB")
+    known = engine.find(SAMPLES / "obama.jpg")[0]
+    portrait.thumbnail((round(40 / known.w), 10_000))  # a face of 40 pixels, too small for the normal search
+    photo = Image.new("RGB", (4000, 3000), (120, 120, 110))
+    photo.paste(portrait, (3000, 1800))
+    photo.paste(portrait.rotate(90, expand=True), (300, 300))
+    path = tmp_path / "large.jpg"
+    photo.save(path, quality=92)
+    assert engine.find(path) == []
+    assert sorted(face.turn for face in engine.find_more(path)) == [0, 3]
+
+    wide = (known.x - known.w * .15, known.y - known.h * .15, known.w * 1.3, known.h * 1.3)
+    drawn = engine.look_at(SAMPLES / "obama.jpg", wide)
+    assert drawn.look @ known.look > .9 and (drawn.x, drawn.w) == pytest.approx((wide[0], wide[2]))
+    assert engine.look_at(path, (.4, .4, .05, .05)) is None
 
 
 @pytest.mark.skipif(not MODELS.exists(), reason="run python photocollab/models.py models")

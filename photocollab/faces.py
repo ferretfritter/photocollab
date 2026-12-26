@@ -31,6 +31,9 @@ SAME = 0.5  # how alike a face and a group must be to count as one person; stran
 MAYBE = 0.38  # alike enough to ask "is this Mary?"
 ENOUGH = 2  # after this many names that were wrong, no more names are suggested for a face
 SURE = 0.75  # how certain the finder must be that something is a face
+UNSURE = 0.6  # enough when someone asked to look at a photo again, for faces as upright as the others
+TURNED = 0.85  # and for faces turned another way, because patterns are often taken for those
+DRAWN = 0.5  # enough inside a box that someone drew
 SMALLEST = 30  # pixels across, in a photo made LARGE
 SMALL, LARGE, FULL = 640, 1600, 4000
 STEPS = (8, 16, 32)  # the finder looks for small, medium and large faces on grids this far apart
@@ -52,6 +55,8 @@ class Face:
 class Engine:
     """The two models. Big faces are missed in a large picture and small ones in a small picture, so it looks at both."""
 
+    length = 128  # how many numbers describe a look
+
     def __init__(self, folder: Path):
         cv2.setNumThreads(1)
         self.finder = Model(Path(__file__).parent / "yunet.onnx", (1, 3, SMALL, SMALL))  # models.FINDER for pictures of any size, see tools/build_yunet.py
@@ -62,7 +67,7 @@ class Engine:
     def processor(self) -> dict:
         return self.comparer.processor if self.finder.gpu else self.finder.processor
 
-    def _find(self, image: np.ndarray) -> np.ndarray:
+    def _find(self, image: np.ndarray, certain: float = SURE) -> np.ndarray:
         """Rows of left, top, width, height, five points on the face, and certainty."""
         height, width = image.shape[:2]
         pixels = np.zeros((1, 3, -(-height // 32) * 32, -(-width // 32) * 32), np.float32)
@@ -71,12 +76,12 @@ class Engine:
         rows = []
         for step, cls, obj, box, points in zip(STEPS, *(out[i:i + 3] for i in range(0, 12, 3))):
             sure = np.sqrt(np.clip(cls[0, :, 0], 0, 1) * np.clip(obj[0, :, 0], 0, 1))
-            at = np.flatnonzero(sure >= SURE)
+            at = np.flatnonzero(sure >= certain)
             corner = np.stack([at % (pixels.shape[3] // step), at // (pixels.shape[3] // step)], 1).astype(np.float32)
             middle, size = (corner + box[0, at, :2]) * step, np.exp(box[0, at, 2:]) * step
             rows.append(np.hstack([middle - size / 2, size, (points[0, at] + np.tile(corner, 5)) * step, sure[at, None]]))
         rows = np.concatenate(rows).astype(np.float32)
-        keep = cv2.dnn.NMSBoxes(rows[:, :4].tolist(), rows[:, 14].tolist(), SURE, 0.3)
+        keep = cv2.dnn.NMSBoxes(rows[:, :4].tolist(), rows[:, 14].tolist(), 0, 0.3)
         return rows[np.asarray(keep, int).ravel()]
 
     def _compare(self, face: np.ndarray) -> np.ndarray:
@@ -89,18 +94,15 @@ class Engine:
         image.thumbnail((longest, longest), Image.Resampling.LANCZOS)
         return np.ascontiguousarray(np.asarray(image)[:, :, ::-1])
 
-    def _turn(self, image: np.ndarray) -> tuple[int, float]:
+    def _turn(self, image: np.ndarray, certain: float = SURE) -> tuple[int, float]:
         """How many quarter turns make the faces upright. Scans are often sideways, and the
         finder also accepts upside-down faces, but it is always surest of upright ones."""
-        sure = [float(self._find(np.ascontiguousarray(np.rot90(image, turn)))[:, 14].sum()) for turn in range(4)]
+        sure = [float(self._find(np.ascontiguousarray(np.rot90(image, turn)), certain)[:, 14].sum()) for turn in range(4)]
         best = int(np.argmax(sure))
         return best, sure[best]
 
     def find(self, path: Path) -> list[Face]:
-        with Image.open(path) as opened:
-            opened.draft("RGB", (FULL, FULL))
-            photo = ImageOps.exif_transpose(opened.convert("RGB"))
-        photo.thumbnail((FULL, FULL))
+        photo = self._open(path)
         small, large = self._shrink(photo, SMALL), self._shrink(photo, LARGE)
         turn, sure = self._turn(small)
         if not sure:
@@ -122,13 +124,77 @@ class Engine:
             size = float(row[2])
             if size * LARGE / max(width, height, LARGE) < SMALLEST:
                 continue
-            look = self._compare(self._straighten(photo, row))
             box = [row[0] / width, row[1] / height, row[2] / width, row[3] / height]
-            x, y, w, h = self._turn_back([float(v) for v in box], turn)
-            left, top = max(0.0, x), max(0.0, y)
-            faces.append(Face(left, top, min(1.0, x + w) - left, min(1.0, y + h) - top,
-                              float(row[14]) * min(size, 200), look, turn))
+            faces.append(self._face(photo, row, self._turn_back([float(v) for v in box], turn), turn))
         return faces
+
+    @staticmethod
+    def _open(path: Path) -> Image.Image:
+        with Image.open(path) as opened:
+            opened.draft("RGB", (FULL, FULL))
+            photo = ImageOps.exif_transpose(opened.convert("RGB"))
+        photo.thumbnail((FULL, FULL))
+        return photo
+
+    def find_more(self, path: Path) -> list[Face]:
+        """Look much harder than `find`: also for faces that are less certain, tiny, or not as upright as the others."""
+        photo = self._open(path)
+        small, large = self._shrink(photo, SMALL), self._shrink(photo, LARGE)
+        best, sure = self._turn(large)
+        if not sure:
+            best, _ = self._turn(large, UNSURE)
+        found, turned = [], {}
+        for turn in range(4):
+            turned[turn] = photo.rotate(90 * turn, expand=True)
+            width, height = turned[turn].size
+            parts = [(np.ascontiguousarray(np.rot90(image, turn)), 0, 0, width / np.rot90(image, turn).shape[1]) for image in (small, large)]
+            if turn == best and max(width, height) > LARGE:  # in full size, in pieces that overlap
+                step = LARGE * 3 // 4
+                parts += [(np.ascontiguousarray(np.asarray(turned[turn].crop((x, y, min(x + LARGE, width), min(y + LARGE, height))))[:, :, ::-1]), x, y, 1)
+                          for x in range(0, max(1, width - LARGE + step), step) for y in range(0, max(1, height - LARGE + step), step)]
+            for image, left, top, scale in parts:
+                for row in self._find(image, UNSURE if turn == best else TURNED):
+                    row = row.copy()
+                    row[:14] *= scale
+                    row[0:2] += left, top
+                    row[4:14] += np.tile(np.float32([left, top]), 5)
+                    if row[2] >= SMALLEST:
+                        found.append((turn, row, self._turn_back([float(v) for v in row[:4] / [width, height, width, height]], turn)))
+        faces = []
+        for turn, row, box in sorted(found, key=lambda item: -item[1][14]):
+            if not any(_same_place(box, (face.x, face.y, face.w, face.h)) for face in faces):
+                faces.append(self._face(turned[turn], row, box, turn))
+        return faces
+
+    def look_at(self, path: Path, box: tuple[float, float, float, float]) -> Face | None:
+        """The face in a box that someone drew, or None if it is not clear enough to compare with others."""
+        photo = self._open(path)
+        (width, height), (x, y, w, h) = photo.size, box
+        middle, side = (x * width + w * width / 2, y * height + h * height / 2), 2 * max(w * width, h * height)
+        corner = [round(at - side / 2) for at in middle]
+        around = photo.crop((*corner, *(round(at + side) for at in corner)))
+        found = []
+        for size in (160, 320, SMALL):
+            image = np.ascontiguousarray(np.asarray(around.resize((size, size), Image.Resampling.LANCZOS))[:, :, ::-1])
+            for turn in range(4):
+                for row in self._find(np.ascontiguousarray(np.rot90(image, turn)), DRAWN):
+                    row = row.copy()
+                    row[:14] *= around.width / size
+                    part = self._turn_back([float(v) / around.width for v in row[:4]], turn)
+                    place = [(corner[0] + part[0] * around.width) / width, (corner[1] + part[1] * around.width) / height,
+                             part[2] * around.width / width, part[3] * around.width / height]
+                    if _same_place(place, box):
+                        found.append((float(row[14]), turn, row))
+        if not found:
+            return None
+        _, turn, row = max(found, key=lambda item: item[0])
+        return self._face(around.rotate(90 * turn, expand=True), row, list(box), turn)
+
+    def _face(self, photo: Image.Image, row: np.ndarray, box: list[float], turn: int) -> Face:
+        """A face with its look. The photo is already turned, and the box is where the face is in the upright photo."""
+        left, top = max(0.0, box[0]), max(0.0, box[1])
+        return Face(left, top, min(1.0, box[0] + box[2]) - left, min(1.0, box[1] + box[3]) - top,
+                    float(row[14]) * min(float(row[2]), 200), self._compare(self._straighten(photo, row)), turn)
 
     def _straighten(self, photo: Image.Image, row: np.ndarray) -> np.ndarray:
         """The face as the comparer wants it, cut out first so that a large face is made smaller smoothly."""
@@ -149,6 +215,13 @@ class Engine:
         for _ in range(turn):  # undo one quarter turn to the left at a time
             x, y, w, h = 1 - y - h, x, h, w
         return [x, y, w, h]
+
+
+def _same_place(a, b) -> bool:
+    """Whether two boxes of left, top, width and height are about the same face."""
+    shared = max(0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])) * max(0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+    one, other = a[2] * a[3], b[2] * b[3]
+    return shared > 0.3 * (one + other - shared) or shared > 0.6 * min(one, other)
 
 
 def _looks(rows) -> np.ndarray:
@@ -283,18 +356,72 @@ class FaceFinder(Job):
         for face_id, name in joined:
             self._tag(face_id, name)
 
-    def _add(self, con, photo_id: int, found: list[Face]) -> list[tuple[int, str]]:
+    def find_more(self, photo_id: int) -> None:
+        """Look at one photo again, harder. All its faces stay, also those that were removed, and only others are added."""
+        found = self._with_file(photo_id, self.engine.find_more)
+        with self.db.write() as con:
+            if not con.execute("SELECT 1 FROM photos WHERE id = ?", (photo_id,)).fetchone():
+                return
+            con.execute("INSERT OR REPLACE INTO face_scans VALUES (?, NULL)", (photo_id,))
+            joined = self._add(con, photo_id, found)
+        for face_id, name in joined:
+            self._tag(face_id, name)
+
+    def add_drawn(self, photo_id: int, box: tuple[float, float, float, float]) -> tuple[int, bool]:
+        """Add a face where someone drew a box. Returns its id and whether it is clear enough to recognize."""
+        face = self._with_file(photo_id, lambda path: self.engine.look_at(path, box))
+        with self.db.write() as con:
+            if not con.execute("SELECT 1 FROM photos WHERE id = ?", (photo_id,)).fetchone():
+                raise Refused("That photo was not found.")
+            others = con.execute("SELECT x, y, w, h, turn FROM faces WHERE photo_id = ? AND NOT hidden", (photo_id,)).fetchall()
+            if any(_same_place(box, tuple(other)[:4]) for other in others):
+                raise Refused("There is a frame around that face already.")
+            clear = face is not None
+            if not clear:  # nothing is like it, so it is only ever named by hand
+                face = Face(*box, 0, np.zeros(self.engine.length, np.float32), others[0]["turn"] if others else 0)
+            joined = self._add(con, photo_id, [face], drawn=True)
+            face_id = con.execute("SELECT max(id) FROM faces WHERE photo_id = ?", (photo_id,)).fetchone()[0]
+            if not clear:
+                con.execute("UPDATE faces SET fixed = 1 WHERE id = ?", (face_id,))
+        for one, name in joined:
+            self._tag(one, name)
+        return face_id, clear
+
+    def _with_file(self, photo_id: int, work):
+        if not self.engine:
+            raise Refused("Looking for faces has not started yet. Try again in a minute.")
+        for attempt in range(3):
+            with self.db.read() as con:
+                photo = con.execute("SELECT path FROM photos WHERE id = ?", (photo_id,)).fetchone()
+            if not photo:
+                raise Refused("That photo was not found.")
+            try:
+                return work(self.config.library / photo["path"])
+            except FileNotFoundError:  # it was renamed just now
+                continue
+            except OSError as error:
+                raise Refused("The photo's file could not be read.") from error
+        raise Refused("The photo's file was not found.")
+
+    def _add(self, con, photo_id: int, found: list[Face], drawn: bool = False) -> list[tuple[int, str]]:
         """Store the faces of one photo, and say which of them belong to someone with a name."""
+        there = con.execute("SELECT x, y, w, h, group_id, person_id FROM faces WHERE photo_id = ?", (photo_id,)).fetchall()
+        if not drawn:
+            found = [face for face in found if not any(_same_place((face.x, face.y, face.w, face.h), tuple(old)[:4]) for old in there)]
         if not found:
             return []
         rows = con.execute("SELECT group_id, look FROM faces WHERE NOT fixed").fetchall()
         groups, looks = _averages(rows, lambda row: row["group_id"])
-        choice = {}
+        # Nobody is in one photo twice, and a face that someone drew is not one to hide.
+        choice, people = {}, {old["person_id"] for old in there if old["person_id"]}
+        taken = {old["group_id"] for old in there} | {row["group_id"] for row in con.execute(
+            "SELECT group_id, max(person_id) AS person, min(hidden) AS hidden FROM faces GROUP BY group_id")
+            if row["person"] in people or drawn and row["hidden"]}
         if groups:
             alike = np.stack([face.look for face in found]) @ looks.T
-            # The most alike pairs go first. Nobody is in one photo twice, so a group takes one face of it.
+            # The most alike pairs go first, and a group takes one face of the photo.
             for i, j in sorted(np.argwhere(alike >= SAME).tolist(), key=lambda pair: -alike[pair[0], pair[1]]):
-                if i not in choice and groups[j] not in choice.values():
+                if i not in choice and groups[j] not in choice.values() and groups[j] not in taken:
                     choice[i] = groups[j]
         joined = []
         for i, face in enumerate(found):

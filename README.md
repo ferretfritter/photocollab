@@ -94,6 +94,9 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed, but 
   After a second no, no more names are suggested for that face, and you can still type one.
 - In an enlarged photo, click a name on a frame to type another one. The small **✕** on the corner of a frame removes a
   face that is not one, or that does not matter. The picture itself is not changed.
+- If a face was missed, press **Draw a frame** below an enlarged photo and drag a frame around it. **Look again**
+  searches that photo harder, also for small, blurred and sideways faces, so it may also find things that are not faces.
+  Faces that are there already, or that you removed, stay as they are.
 - **Faces to confirm** goes through the photos with unnamed faces one by one, those with a suggested name first.
   **Next** skips a photo until another time, and **Leave unnamed** is for strangers, who are not asked about again.
 - Naming or changing a face inside a photo changes only that photo, and the app never uses that face to
