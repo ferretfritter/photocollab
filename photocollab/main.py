@@ -79,6 +79,7 @@ class PhotoChange(BaseModel):
     remove_person: str | None = None
     location: dict | None = None
     clear_location: bool = False
+    place_name: str | None = Field(None, max_length=1000)  # another name for the place, with the same pin
 
 
 class AlbumChange(BaseModel):
@@ -432,16 +433,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             years = [dict(row) for row in con.execute(
                 f"SELECT p.year, count(*) AS count FROM photos p WHERE {where} AND p.year IS NOT NULL"
                 " GROUP BY p.year ORDER BY p.year", args)]
-            spots = {}  # photos with the same place name can have different pins, and the most used one is shown
-            for row in con.execute(
-                    f"SELECT p.location_label AS name, p.location, count(*) AS count FROM photos p WHERE {where} AND p.location"
-                    " IS NOT NULL GROUP BY p.location_label, p.location ORDER BY p.location_label COLLATE NOCASE, count DESC", args):
-                pin = json.loads(row["location"])
-                spot = spots.setdefault(row["name"], {"name": row["name"], "count": 0, "lat": None, "lon": None})
-                spot["count"] += row["count"]
-                if spot["lat"] is None:
-                    spot.update(lat=pin["lat"], lon=pin["lon"])
-            result = {"albums": albums, "people": people, "years": years, "places": list(spots.values()), "all": count(),
+            spots = [{key: part for key, part in spot.items() if key != "stored"}
+                     | {"pin": places.pin_label(spot), "central": bool(places.town_at(spot))} for spot in used_places(con, user)]
+            result = {"albums": albums, "people": people, "years": years, "places": spots, "all": count(),
                       "lookup": bool(lookup.service),
                       "undated": count("p.date IS NULL"),
                       "unnamed": count(f"p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"), "review": count(PENDING),
@@ -489,7 +483,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             texts, words = f"({' OR '.join(tests)})", [like] * len(tests)
             looks = shown(q, where, args) if config.find_contents else {}
         elif view == "place":
-            where, args = f"{where} AND p.location IS NOT NULL AND p.location_label = ?", args + [value]
+            with db.read() as con:
+                extra, more = at_place(con, user, value)
+            where, args = f"{where} AND {extra}", args + more
         elif view == "unplaced":
             where, args = f"{where} AND p.location IS NULL AND CAST({unplaced(user)} AS TEXT) = ?", args + [value]
         elif view == "deleted" and user["role"] == "owner":
@@ -548,6 +544,19 @@ def create_app(config: Config | None = None) -> FastAPI:
                     item["face"] = where_is.get(item["id"])
             return {"total": total, "guessed": guessed, "photos": found}
 
+    def used_places(con, user: dict) -> list[dict]:
+        """The places of the photos this person may see, for the Places page."""
+        where, args = visible(user)
+        rows = con.execute(f"SELECT p.location, p.location_label, count(*) AS count FROM photos p WHERE {where}"
+                           " AND p.location IS NOT NULL GROUP BY p.location ORDER BY p.location", args)
+        return places.together([tuple(row) for row in rows])
+
+    def at_place(con, user: dict, name: str) -> tuple[str, list]:
+        """SQL for the photos of a place on the Places page, by any of its names."""
+        spots = used_places(con, user)
+        spot = next((s for s in spots if s["name"] == name), None) or next((s for s in spots if name in s["also"]), None)
+        return "p.location IN (SELECT value FROM json_each(?))", [json.dumps(spot["stored"] if spot else [])]
+
     def describe(place: dict) -> dict:
         """A place with the words that the screens show for it and for its pin."""
         return {**place, "label": places.label(place), "pin": places.pin_label(place),
@@ -588,9 +597,9 @@ def create_app(config: Config | None = None) -> FastAPI:
         """The photos of a place, the oldest first, to flip through on its tile."""
         where, args = visible(user)
         with db.read() as con:
+            extra, more = at_place(con, user, name)
             return [row[0] for row in con.execute(
-                f"SELECT p.id FROM photos p WHERE {where} AND p.location IS NOT NULL AND p.location_label = ?"
-                f" ORDER BY {SORTS['taken'].format('ASC')}", [*args, name])]
+                f"SELECT p.id FROM photos p WHERE {where} AND {extra} ORDER BY {SORTS['taken'].format('ASC')}", args + more)]
 
     def unplaced(user: dict) -> str:
         """SQL for what photos without a place are grouped by: their original folder, which only the owner may see, or their year."""
@@ -1048,6 +1057,10 @@ def create_app(config: Config | None = None) -> FastAPI:
                 photo = find(con, user, photo_id)
                 people = library.people_of(con, photo_id)
                 each = dict(new)
+                if body.place_name is not None and "location" not in new:
+                    if not photo["location"]:
+                        continue
+                    each["location"] = places.clean({**json.loads(photo["location"]), "name": body.place_name})
                 if added or body.remove_person:
                     gone = (body.remove_person or "").lower()
                     each["people"] = [n for n in people if n.lower() != gone] + ([added] if added else [])

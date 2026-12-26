@@ -298,6 +298,7 @@ function renderMain() {
       album && isOwner() && button('Album settings', () => albumDialog(album)),
       !state.q && state.view === 'person' && isOwner() && [button('Birth date', () => birthDialog(state.library.people.find((p) => p.id === +state.value))), button('Details', () => detailsDialog(state.library.people.find((p) => p.id === +state.value))), button('Rename', renamePerson)],
       !state.q && state.view === 'unplaced' && isOwner() && state.total > 0 && !state.selecting && button(state.total === 1 ? 'Set place' : `Set the place of all ${state.total.toLocaleString()}`, placeGroup, 'button.primary'),
+      !state.q && state.view === 'place' && isOwner() && state.total > 0 && !state.selecting && button('Rename or join', renamePlace),
       isOwner() && state.total > 0 && !onUnnamed() && button(state.selecting ? 'Cancel selection' : 'Select', () => { state.selecting = !state.selecting; state.selected.clear(); state.anchor = null; renderMain(); }),
       onUnnamed() ? unnamedTools() : h('label.row', {}, 'Sort by', sort),
       !onUnnamed() && sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
@@ -324,7 +325,7 @@ function sift() {
 }
 
 const sifted = (...parts) => { const page = h('div', {}, ...parts, h('p.muted', { id: 'nothing', role: 'status', hidden: true }, 'Nothing matches.')); queueMicrotask(() => $('#nothing') && sift()); return page; };
-const card = (name, count, picture, onclick) => h('button', { type: 'button', 'data-name': name, onclick }, picture, h('strong', {}, name), h('span.small.muted', {}, plural(count, 'photo')));
+const card = (name, count, picture, onclick, more) => h('button', { type: 'button', 'data-name': [name, more].filter(Boolean).join(' '), onclick }, picture, h('strong', {}, name), more && h('span.small', {}, more), h('span.small.muted', {}, plural(count, 'photo')));
 
 function peopleView() {
   const { people, finder } = state.library, faces = maySuggest() ? state.library.faces : 0, more = state.faces.length < Math.min(500, state.facesTotal);
@@ -419,10 +420,44 @@ const placeGroup = () => attempt(async () => {
   bulkPlace(state.photos.map((p) => p.id), async (text, undo) => { state.library = await api('GET', '/library'); await go('places'); toast(text, undo); });
 });
 
+// Gives the photos of a place another name. With the name of another place they get its pin too, so the two are one.
+function renamePlace() {
+  const place = state.library.places.find((p) => p.name === state.value || p.also.includes(state.value)), others = state.library.places.filter((p) => p !== place);
+  if (!place) return;
+  const input = h('input.field', { id: 'answer', value: place.name === place.pin ? '' : place.name, list: 'other-places', maxLength: 200, required: true, autocomplete: 'off' }), error = h('p.error', { role: 'alert' });
+  const said = h('p.small.muted', { 'aria-live': 'polite' }), submit = h('button.button.primary', { type: 'submit', style: 'align-self: flex-start' });
+  const other = () => others.find((p) => [p.name, ...p.also].some((name) => name.toLowerCase() === input.value.trim().toLowerCase()));
+  const explain = () => {
+    const into = other();
+    submit.textContent = into ? 'Join them' : 'Rename';
+    said.textContent = into ? `${plural(place.count, 'photo')} will get the name${into.lat === null ? '' : ' and pin'} of ${into.name}, which has ${plural(into.count, 'photo')}.`
+      : `This names the place in ${plural(place.count, 'photo')} and keeps ${place.count === 1 ? 'its pin' : 'their pins'}. Choose another place from the list to join the two.`;
+  };
+  input.addEventListener('input', explain);
+  explain();
+  const save = async (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    const into = other(), name = into ? into.name : input.value.trim();
+    // A place without a name of its own, such as "Near Dayton, Ohio", is only a pin.
+    const change = into && into.lat !== null ? { location: { name: into.name === into.pin ? '' : into.name, lat: into.lat, lon: into.lon } } : { place_name: name };
+    try {
+      const ids = await api('GET', '/places/photos?' + new URLSearchParams({ name: place.name }));
+      const changes = (await inBatches(ids, (batch) => api('POST', '/photos/change', { ids: batch, ...change }))).flatMap((r) => r.changes);
+      box.close();
+      state.library = await api('GET', '/library');
+      await go('place', name);
+      toast(into ? `Joined with ${name}.` : `Renamed to ${name}.`, async () => { await undoAll(changes); state.library = await api('GET', '/library'); state.value = place.name; });
+    } catch (x) { error.textContent = x.message; submit.disabled = false; }
+  };
+  const box = dialog('Rename or join place', h('form.stack', { onsubmit: save }, labelled('Name', input), h('datalist', { id: 'other-places' }, others.map((p) => h('option', { value: p.name }))), said, error, submit));
+  input.focus();
+}
+
 function placesView() {
   const { places } = state.library, { unplaced } = state, left = unplaced.reduce((sum, g) => sum + g.count, 0);
   return sifted(finderBar('Places', plural(places.length, 'place'), left > 0 && button(`Photos without a place (${left.toLocaleString()})`, () => $('#to-place').scrollIntoView())),
-    places.length ? h('.places', {}, places.map((p) => card(p.name, p.count, placePicture(p), () => go('place', p.name)))) : h('p.muted', {}, maySuggest() ? 'No places yet. Open a photo and set its place.' : 'No places yet.'),
+    places.length ? h('.places', {}, places.map((p) => card(p.name, p.count, placePicture(p), () => go('place', p.name), [p.name !== p.pin && pinText(p), p.also.length && `Also ${p.also.join(', ')}`].filter(Boolean).join('. ')))) : h('p.muted', {}, maySuggest() ? 'No places yet. Open a photo and set its place.' : 'No places yet.'),
     left > 0 ? h('section', { id: 'to-place' }, h('h3', {}, 'Photos without a place'), h('p.muted', {}, isOwner() ? 'Grouped by the folder they came from. Open one to set the place of all its photos, or of some.' : 'Do you know where these were taken? Open a photo and suggest a place. The owner approves each one.'),
       h('.places', {}, unplaced.map((g) => card(groupName(g.key), g.count, h('img.map', { src: `/api/photos/${g.photo}/image`, alt: '', loading: 'lazy' }), () => go('unplaced', g.key))))) : '');
 }
@@ -1047,7 +1082,8 @@ function placeEditor(start) {
 }
 
 const mapLink = (place) => place.lat !== null && h('a.link', { href: `https://www.openstreetmap.org/?mlat=${place.lat}&mlon=${place.lon}#map=13/${place.lat}/${place.lon}`, target: '_blank', rel: 'noreferrer' }, 'Open map');
-const placeDetail = (place) => place.name && place.pin && h('p.small.muted.wrap', {}, place.central ? `Pin in the middle of ${place.pin}` : place.pin);
+const pinText = (place) => (place.central ? `Pin in the middle of ${place.pin}` : place.pin);
+const placeDetail = (place) => place.name && place.pin && h('p.small.muted.wrap', {}, pinText(place));
 
 function placeSection(photo, pending) {
   const editing = state.edit?.place, place = photo.location, editor = editing && placeEditor(place);

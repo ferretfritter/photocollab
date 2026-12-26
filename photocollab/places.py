@@ -3,6 +3,7 @@
 Towns are looked up in a list that comes with the app, so nothing about the photos is sent anywhere.
 """
 import gzip
+import json
 import math
 import re
 import unicodedata
@@ -13,6 +14,7 @@ from pathlib import Path
 
 TOWNS = Path(__file__).parent / "places.tsv.gz"  # made by tools/build_places.py, largest towns first
 NEAR_KM = 50
+SAME_KM = .1  # pins closer than this are the same place
 # What addresses say, and the words that the list has for it.
 SHORT = {"usa": "us", "uk": "gb", "ab": "alberta", "bc": "columbia", "mb": "manitoba", "nb": "brunswick", "nl": "newfoundland",
          "ns": "scotia", "on": "ontario", "pe": "prince", "qc": "quebec", "sk": "saskatchewan"}
@@ -60,6 +62,48 @@ def pin_label(place: dict) -> str:
     if not town:
         return f"{place['lat']}, {place['lon']}"
     return ("" if km < .05 else "Near ") + join(town["town"], town["region"], town["country"])
+
+
+def together(used: list[tuple[str, str, int]]) -> list[dict]:
+    """The places in (place as it is stored, its label, number of photos), where pins at the same spot are one place.
+
+    That place has the name of most of its photos, and the other names in `also`. Pins without a name go with a named
+    place there, or else with the other pins near the same town. A pin on the middle of a town says little, as every
+    address that was not found in that town has it, so those are only one place if they have the same name.
+    """
+    named, loose = {}, []
+    for stored, label_, count in sorted(used, key=lambda one: -one[2]):
+        place = json.loads(stored)
+        exact = (place["lat"], place["lon"]) if place["lat"] is not None and not town_at(place) else None
+        one = {"stored": stored, "count": count, "lat": place["lat"], "lon": place["lon"], "exact": exact}
+        if place["name"] or not exact:
+            named.setdefault(label_, []).append(one)
+        else:
+            loose.append((label_, one))
+    groups = []
+    for label_, members in sorted(named.items(), key=lambda one: -sum(member["count"] for member in one[1])):
+        spots = [member["exact"] for member in members if member["exact"]]
+        home = spots and next((group for group in groups if group["spots"] and distance(*spots[0], *group["spots"][0]) <= SAME_KM), None)
+        if home:  # only the spot that most photos have counts, so that places do not join in a chain
+            home["also"].append(label_)
+            home["members"] += members
+        else:
+            groups.append({"name": label_, "also": [], "members": members, "spots": spots})
+    towns = {}
+    for label_, one in loose:
+        near = [(distance(*one["exact"], *spot), number) for number, group in enumerate(groups) for spot in group["spots"]
+                if abs(spot[0] - one["lat"]) < .01]
+        if near and min(near)[0] <= SAME_KM:
+            groups[min(near)[1]]["members"].append(one)
+        else:
+            towns.setdefault(label_, {"name": label_, "also": [], "members": []})["members"].append(one)
+    found = []
+    for group in groups + list(towns.values()):
+        members = group["members"]
+        pinned = max((one for one in members if one["lat"] is not None), key=lambda one: one["count"], default=members[0])
+        found.append({"name": group["name"], "also": group["also"], "count": sum(one["count"] for one in members),
+                      "lat": pinned["lat"], "lon": pinned["lon"], "stored": [one["stored"] for one in members]})
+    return sorted(found, key=lambda one: one["name"].lower())
 
 
 def town_at(place: dict | None) -> dict | None:

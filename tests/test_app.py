@@ -409,7 +409,8 @@ def test_suggest_and_approve_a_place(site):
     second = site.owner.post("/api/photos/change", json={"ids": [site.first], "location": HOUSE}).json()["changes"]
     assert place_tags(file) == (39.7, -84.2, "Grandma's house", None, None, None)
     assert detail(site.owner, site.first)["location"]["pin"].startswith("Near ")
-    assert site.owner.get("/api/library").json()["places"] == [{"name": "Grandma's house", "count": 1, "lat": 39.7, "lon": -84.2}]
+    assert site.owner.get("/api/library").json()["places"] == [{"name": "Grandma's house", "also": [], "count": 1, "lat": 39.7, "lon": -84.2,
+        "pin": "Near Moraine, Ohio, United States", "central": False}]
     assert site.owner.get("/api/photos", params={"view": "place", "value": "Grandma's house"}).json()["total"] == 1
     assert site.owner.get("/api/photos", params={"q": "grandma"}).json()["total"] == 1
 
@@ -541,7 +542,8 @@ def test_places_have_a_pin_for_their_map(site):
     hidden = site.ids["19811225_091500_sc.jpg"]
     for photo, place in ((site.first, HOUSE), (site.second, {**HOUSE, "lat": None, "lon": None}), (hidden, {**HOUSE, "lat": 41})):
         assert site.owner.post("/api/photos/change", json={"ids": [photo], "location": place}).status_code == 200
-    seen = {"name": "Grandma's house", "count": 2, "lat": 39.7, "lon": -84.2}
+    seen = {"name": "Grandma's house", "also": [], "count": 2, "lat": 39.7, "lon": -84.2,
+        "pin": "Near Moraine, Ohio, United States", "central": False}
     assert site.carol.get("/api/library").json()["places"] == [seen]  # nothing of the photo that is not shared
     assert site.owner.get("/api/library").json()["places"][0]["count"] == 3
     drawn = site.carol.get("/api/places/map", params={"lat": 39.7, "lon": -84.2})
@@ -668,6 +670,57 @@ def test_addresses_without_the_online_services(site, online):
 def test_the_town_of_an_address(address, town):
     found = places.towns_in(address)
     assert (f"{found[0]['town']}, {found[0]['region']}" if found else None) == town
+
+
+def spots(client):
+    return [(p["name"], p["also"], p["count"]) for p in client.get("/api/library").json()["places"]]
+
+
+def photos_at(client, name):
+    found = {p["id"] for p in client.get("/api/photos", params={"view": "place", "value": name}).json()["photos"]}
+    assert found == set(client.get("/api/places/photos", params={"name": name}).json())
+    return found
+
+
+def test_pins_at_the_same_spot_are_one_place(site):
+    def put(photo_id, **place):
+        assert site.owner.post("/api/photos/change", json={"ids": [photo_id], "location": {"name": "", **place}}).status_code == 200
+    third, fourth, *_ = [i for name, i in sorted(site.ids.items()) if i not in (site.first, site.second)]
+    fifth = max(i for i in site.ids.values() if i not in (site.first, site.second, third, fourth))
+    put(site.first, name="12 Elm St", lat=39.7000, lon=-84.2)
+    put(third, name="12 Elm St", lat=39.7000, lon=-84.2)
+    put(site.second, lat=39.7004, lon=-84.2)  # 45 metres away, without a name
+    put(fourth, name="Grandma's house", lat=39.6996, lon=-84.2)
+    put(fifth, lat=39.72, lon=-84.2)  # 2 kilometres away
+    before = {p: detail(site.owner, p)["location"] for p in site.ids.values()}
+    near = before[fifth]["label"]
+    assert spots(site.owner) == [("12 Elm St", ["Grandma's house"], 4), (near, [], 1)]
+    assert photos_at(site.owner, "12 Elm St") == photos_at(site.owner, "Grandma's house") == {site.first, site.second, third, fourth}
+    assert photos_at(site.owner, near) == {fifth} and photos_at(site.owner, "Elsewhere") == set()
+    assert spots(site.carol) == [("12 Elm St", [], 2)]  # not the name on a photo that is not shared
+    assert photos_at(site.carol, "Grandma's house") == set()
+    assert before == {p: detail(site.owner, p)["location"] for p in site.ids.values()}  # only shown as one
+
+    ids = site.owner.get("/api/places/photos", params={"name": "12 Elm St"}).json()
+    done = site.owner.post("/api/photos/change", json={"ids": ids, "place_name": "Elm Street"}).json()
+    assert spots(site.owner) == [("Elm Street", [], 4), (near, [], 1)]
+    assert detail(site.owner, site.second)["location"]["lat"] == 39.7004  # each keeps its pin
+    assert site.carol.post("/api/photos/change", json={"ids": ids, "place_name": "Mine"}).status_code == 403
+    site.owner.post("/api/undo", json={"ids": done["changes"]})
+    assert spots(site.owner)[0] == ("12 Elm St", ["Grandma's house"], 4)
+    site.owner.post("/api/photos/change", json={"ids": [fifth], "clear_location": True})
+    assert site.owner.post("/api/photos/change", json={"ids": [fifth], "place_name": "Nowhere"}).json()["changes"] == []
+
+
+def test_what_is_not_one_place():
+    def names(*used):
+        return [(p["name"], p["also"]) for p in places.together([(json.dumps(place), places.label(place), 1) for place in used])]
+    middle = {"lat": DAYTON["lat"], "lon": DAYTON["lon"]}  # where addresses go that are not found
+    assert len(names(DAYTON, {"name": "1 Elm St", **middle}, {"name": "9 Oak St", **middle})) == 3
+    chain = [{"name": name, "lat": round(39.7 + step * .0008, 4), "lon": -84.2} for step, name in enumerate("abcde")]  # 89 metres each
+    assert names(*chain) == [("a", ["b"]), ("c", ["d"]), ("e", [])]
+    lake = {"name": "The lake", "lat": None, "lon": None}
+    assert names(lake, {**lake, "lat": 40, "lon": -84}, {**lake, "name": "Lake"}) == [("Lake", []), ("The lake", [])]
 
 
 def test_removing_places(site):

@@ -188,6 +188,11 @@ middle of that town.
 The **Places** page shows each place on a small map, drawn from outlines inside the app. They are from
 [Natural Earth](https://www.naturalearthdata.com) and the U.S. Census Bureau, and rebuilt with `tools/build_maps.sh`.
 
+Pins less than 100 metres apart are shown as one place, with the name that most of their photos have and the other names
+below it. The photos keep their own names and pins. A pin in the middle of a town does not count for this, because
+different addresses can have it. The owner can use **Rename or join** on a place to change the name in all its photos, or
+to give them the name and pin of another place.
+
 Moving the mouse from left to right across a map shows the photos taken there, the oldest first.
 
 Below them are the photos without a place. The owner sees them by the folder they came from, those with the

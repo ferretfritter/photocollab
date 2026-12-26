@@ -2,6 +2,17 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.11 (2026-12-26)
+
+### New
+- **Rename or join** on a place changes its name in all its photos at once, or joins it with another place. Undo takes
+  it back.
+
+### Changed
+- On the **Places** page, pins less than 100 metres (330 feet) apart are one place, also when only some of them have a
+  name or the names differ. The other names are shown below. This does not change the photos.
+- Each place also says which town it is near, so that places on the same small map can be told apart.
+
 ## 0.9.10 (2026-12-26)
 
 ### New
