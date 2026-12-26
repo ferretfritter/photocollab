@@ -72,6 +72,9 @@ def test_naming_a_face_names_it_everywhere_and_can_be_undone(site):
     face = faces(site.owner, site.ids[1])[0]
     assert face["photos"] == 3 and not face["name"]
     assert site.owner.get("/api/photos", params={"view": "face", "value": face["id"]}).json()["total"] == 3
+    shown = site.owner.get("/api/photos", params={"view": "face", "value": face["id"]}).json()["photos"]
+    assert {p["id"]: p["face"]["id"] for p in shown} == {site.ids[s]: faces(site.owner, site.ids[s])[0]["id"] for s in (1, 2, 3)}
+    assert "face" not in site.owner.get("/api/photos").json()["photos"][0]
     assert site.owner.get(f"/api/faces/{face['id']}/image").headers["content-type"] == "image/webp"
 
     done = name(site, face, "mary").json()

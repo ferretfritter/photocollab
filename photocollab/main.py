@@ -382,7 +382,14 @@ def create_app(config: Config | None = None) -> FastAPI:
                 "SELECT p.id, p.name, p.width, p.height, p.date_label, p.year, (SELECT count(*) FROM suggestions s"
                 f" WHERE s.photo_id = p.id AND s.status = 'pending') AS pending FROM photos p WHERE {where}"
                 f" ORDER BY {order} LIMIT ? OFFSET ?", [*args, *order_args, max(1, min(limit, 500)), max(0, offset)])
-            return {"total": total, "guessed": guessed, "photos": [dict(row) for row in rows]}
+            found = [dict(row) for row in rows]
+            if view == "face" and not q.strip():  # say which face in each photo it is
+                where_is = {row["photo_id"]: dict(row) for row in con.execute(
+                    "SELECT id, photo_id, x, y, w, h FROM faces WHERE NOT hidden AND group_id ="
+                    " (SELECT group_id FROM faces WHERE id = ?) ORDER BY score", (number,))}
+                for item in found:
+                    item["face"] = where_is.get(item["id"])
+            return {"total": total, "guessed": guessed, "photos": found}
 
     def describe(place: dict) -> dict:
         """A place with the words that the screens show for it and for its pin."""
