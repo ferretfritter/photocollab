@@ -163,9 +163,19 @@ record the day of the scan there, so dates from 2000 on are ignored unless
 ### Places
 
 A place is a pin on the map, a name such as "Grandma's house", or both. Places used before are
-offered first, with their name and pin, from the photos that person may see. A new pin comes from a
-town in a list inside the app, or from coordinates pasted from any map. Nothing is sent to an
-online service. **Open map** opens OpenStreetMap at the pin, so that site then sees the coordinates.
+offered first, with their name and pin, from the photos that person may see. A new pin comes from an
+address, from a town in a list inside the app, or from coordinates pasted from any map. **Open map** opens OpenStreetMap at the pin, so that site then sees the coordinates.
+
+An address is looked up online when you choose **Look up** or save it, not while you type. The app asks
+[OpenStreetMap](https://www.openstreetmap.org/copyright) first and then, if it does not know the house and the address can
+be in the United States, the U.S. Census Bureau, whose pins are estimated along the street. They get the address, the name
+of this app and the internet address of your server, but nothing about the photos, people or place names. If neither finds
+the address, or they cannot be reached, the address is kept and the pin goes in the middle of its town, and the app says so.
+
+Set `ADDRESS_LOOKUP` to `off` to look nothing up online, or to the address of another
+[Nominatim](https://nominatim.org) search, such as `https://nominatim.example.org/search`, to use that instead of
+OpenStreetMap's. OpenStreetMap allows one request a second, so the app waits between them. Its data is
+available under the [Open Database License](https://opendatacommons.org/licenses/odbl/).
 
 **Remove** next to a photo's place takes it off again, and **Select** then **Remove place** does that for many photos.
 It also takes the coordinates and place names out of the app's copy, and later checks for photos do not bring them back.

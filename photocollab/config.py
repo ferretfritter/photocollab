@@ -16,6 +16,10 @@ class Config:
     scan_minutes: int = field(default_factory=lambda: int(os.environ.get("SCAN_MINUTES", "60")))
     trust_exif_dates: bool = field(default_factory=lambda: _flag("TRUST_EXIF_DATES"))
 
+    # A Nominatim search, which can also be your own, or "off" to look nothing up online.
+    address_lookup: str = field(default_factory=lambda: os.environ.get("ADDRESS_LOOKUP", "").strip()
+                                or "https://nominatim.openstreetmap.org/search")
+
     find_faces: bool = field(default_factory=lambda: _flag("FIND_FACES", "true"))
     find_contents: bool = field(default_factory=lambda: _flag("FIND_CONTENTS", "true"))
     models: Path = field(default_factory=lambda: Path(os.environ.get("MODELS_DIR", Path(__file__).parent.parent / "models")))
