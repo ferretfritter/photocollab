@@ -8,7 +8,7 @@ import re
 import unicodedata
 from bisect import bisect_right
 from collections import defaultdict
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
 
 TOWNS = Path(__file__).parent / "places.tsv.gz"  # made by tools/build_places.py, largest towns first
@@ -92,6 +92,7 @@ def _town(at: int) -> dict:
     return {"town": town, "region": region, "country": country, "lat": float(lat), "lon": float(lon)}
 
 
+@lru_cache(maxsize=10_000)
 def nearest(lat: float, lon: float) -> tuple[dict | None, float]:
     """The closest town within NEAR_KM, and how many kilometres away it is."""
     squares, best, closest = _towns()[2], NEAR_KM / 111.2, None

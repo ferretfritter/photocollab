@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import sqlite3
@@ -204,7 +205,8 @@ def test_sorting_and_people(site):
     site.owner.post("/api/photos/change", json={"ids": [site.second], "add_person": "June"})
     people = {p["name"]: p["id"] for p in site.owner.get("/api/library").json()["people"]}
     joined = site.owner.patch(f"/api/people/{people['Jun']}", json={"name": "June"}).json()["id"]
-    assert site.owner.get("/api/library").json()["people"] == [{"id": joined, "name": "June", "count": 2, "face": None}]
+    assert site.owner.get("/api/library").json()["people"] == [{"id": joined, "name": "June", "count": 2, "face": None, "born": None, "born_label": "",
+                                                                     "description": "", "links": []}]
     assert tags(site.library / "Undated/scan_0147.jpg")["XMP-iptcExt:PersonInImage"] == "June"
     assert names(q="june", sort="name") == ["19660601_000000_sc.png", "scan_0147.jpg", "scan_0148.jpg"]  # a month too
 
@@ -547,3 +549,396 @@ def test_places_have_a_pin_for_their_map(site):
     assert site.carol.get("/api/places/map", params={"lat": 99, "lon": 0}).status_code == 400
     assert site.carol.get("/api/places/map", params={"lat": "nan", "lon": 0}).status_code == 400
     assert site.client(None).get("/api/places/map", params={"lat": 1, "lon": 1}).status_code == 401
+
+
+def test_places_used_before_are_offered_again(site):
+    hidden = site.ids["19811225_091500_sc.jpg"]
+    near = {"name": "", "lat": 39.7, "lon": -84.2}
+    cabin = {"name": "Lake cabin", "lat": None, "lon": None}
+    for photo, place in ((hidden, HOUSE), (site.first, DAYTON), (site.second, near), (site.second, cabin)):
+        site.owner.post("/api/photos/change", json={"ids": [photo], "location": place})
+
+    def found(client, q=""):
+        return [(p["label"], p.get("used")) for p in client.get("/api/places", params={"q": q}).json()]
+
+    dayton = ("Dayton, Ohio, United States", 1)
+    assert found(site.owner) == [("Lake cabin", 1), dayton, ("Grandma's house", 1)]  # the latest first
+    assert found(site.carol) == [("Lake cabin", 1), dayton]  # but not from a photo that is not shared
+    assert found(site.owner, "house grandmas") == [("Grandma's house", 1)] and found(site.carol, "house") == [
+        p for p in found(site.carol, "house") if p[1] is None]
+    assert found(site.owner, "dayton, ohio") == [dayton]  # not a second time as a town
+    house = site.owner.get("/api/places", params={"q": "grandma"}).json()[0]
+    assert {key: house[key] for key in HOUSE} == HOUSE
+    # Pins that read the same are one choice.
+    site.owner.post("/api/photos/change", json={"ids": [site.first], "location": near})
+    site.owner.post("/api/photos/change", json={"ids": [site.second], "location": {**near, "lat": 39.701}})
+    assert [used for label, used in found(site.carol) if label.startswith("Near ")] == [2]
+
+
+BORN = {"k": "day", "y": 1950, "m": 3, "d": 14}
+
+
+@pytest.mark.parametrize("born, age, label", [
+    (BORN, 2, "1952 to 1953"), ({"k": "day", "y": 1950, "m": 1, "d": 1}, 2, "1952"), (BORN, 0, "1950 to 1951"),
+    ({"k": "year", "y": 1950}, 2, "1952 to 1953"), ({"k": "about", "y": 1950}, 2, "About 1952"),
+    ({"k": "range", "y": 1950, "to": 1952}, 2, "1952 to 1955"), ({"k": "day", "y": 1952, "m": 2, "d": 29}, 1, "1953 to 1954")])
+def test_a_date_from_an_age(born, age, label):
+    taken = dates.from_age(born, age)
+    assert dates.label(taken) == label and dates.clean(taken) == taken
+
+
+@pytest.mark.parametrize("born, taken, label", [
+    (BORN, {"k": "day", "y": 1952, "m": 3, "d": 13}, "age 1"), (BORN, {"k": "day", "y": 1952, "m": 3, "d": 14}, "age 2"),
+    (BORN, {"k": "year", "y": 1952}, "age 1 to 2"), (BORN, {"k": "month", "y": 1950, "m": 9}, "under 1"),
+    (BORN, {"k": "year", "y": 1950}, "under 1"), (BORN, {"k": "year", "y": 1949}, "not born yet"),
+    (BORN, {"k": "about", "y": 1960}, "about age 10"), (BORN, {"k": "season", "y": 1952, "s": 7}, "age 2"),
+    (BORN, {"k": "season", "y": 1952, "s": 1}, "age 1 to 2"), ({"k": "year", "y": 1810}, {"k": "year", "y": 1890}, "age 79 to 80")])
+def test_ages(born, taken, label):
+    assert dates.age_label(born, taken) == label
+
+
+def tag(site, photo_id, *names):
+    for name in names:
+        assert site.owner.post("/api/photos/change", json={"ids": [photo_id], "add_person": name}).status_code == 200
+
+
+def person(client, name):
+    return next((p for p in client.get("/api/library").json()["people"] if p["name"] == name), None)
+
+
+def set_born(site, name, born):
+    return site.owner.put(f"/api/people/{person(site.owner, name)['id']}/born", json={"born": born})
+
+
+def test_the_owner_dates_a_photo_by_an_age(site):
+    tag(site, site.first, "Mary", "Bob")
+    where = f"/api/photos/{site.first}/from-age"
+    assert "birth date" in site.owner.get(where, params={"person": "Mary", "age": 2}).json()["detail"]
+    assert set_born(site, "Mary", BORN).status_code == 200
+    set_born(site, "Bob", {"k": "year", "y": 1940})
+    assert set_born(site, "Bob", {"k": "year", "y": 1690}).status_code == 400
+    assert person(site.owner, "Mary")["born_label"] == "March 14, 1950"
+    for age in ("two", "-1", "121", "90"):  # the last would be in the future
+        assert site.owner.get(where, params={"person": "Mary", "age": age}).status_code == 400
+    found = site.owner.get(where, params={"person": "mary", "age": 2}).json()
+    assert found["date_label"] == "1952 to 1953" and found["ages"] == {"Bob": "age 11 to 13"}
+    assert (found["date"]["first"], found["date"]["last"]) == ("1952-03-14", "1953-03-13")
+    assert found["path"] == "1952/01/19520101_000000_sc.jpg"
+    site.owner.post("/api/photos/change", json={"ids": [site.first], "date": found["date"]})
+    assert detail(site.owner, site.first)["ages"] == {"Mary": "age 2", "Bob": "age 11 to 13"}
+    assert "already has a date" in site.owner.get(where, params={"person": "Mary", "age": 2}).json()["detail"]
+    mary = person(site.owner, "Mary")["id"]
+    assert site.owner.get("/api/photos", params={"view": "person", "value": mary}).json()["photos"][0]["age"] == "age 2"
+    assert "1950" not in json.dumps(tags(site.library / found["path"]))  # it is not written into the photo
+
+
+def test_a_relative_suggests_an_age_but_never_sees_a_birth_date(site):
+    tag(site, site.first, "Mary")
+    assert suggest(site.carol, site.first, "age", {"person": "Bob", "age": 2}).status_code == 400
+    assert suggest(site.carol, site.first, "age", {"person": "Mary", "age": 3}).status_code == 200
+    assert suggest(site.carol, site.first, "age", {"person": "Mary", "age": 2}).status_code == 200  # replaces the first
+    [age] = detail(site.owner, site.first)["suggestions"]
+    assert age["label"] == "Mary is 2 here" and "birth date" in age["problem"]
+    assert decide(site.owner, age).status_code == 400
+    set_born(site, "Mary", BORN)
+    suggest(site.ray, site.first, "date", SUMMER)
+
+    mary = person(site.carol, "Mary")
+    assert "born" not in mary and "born_label" not in mary
+    seen = detail(site.carol, site.first)
+    assert "ages" not in seen and not {"date", "date_label", "problem"} & set(seen["suggestions"][0])
+    assert "age" not in site.carol.get("/api/photos", params={"view": "person", "value": mary["id"]}).json()["photos"][0]
+    assert site.carol.get(f"/api/photos/{site.first}/from-age", params={"person": "Mary", "age": 2}).status_code == 403
+    assert site.carol.put(f"/api/people/{mary['id']}/born", json={"born": None}).status_code == 403
+
+    review = detail(site.owner, site.first)["suggestions"]
+    assert review[0]["date_label"] == "1952 to 1953"
+    assert site.owner.post(f"/api/photos/{site.first}/approve", json={"ids": [s["id"] for s in review]}).status_code == 400
+    done = decide(site.owner, review[0]).json()
+    after = detail(site.owner, site.first)
+    assert after["date_label"] == "1952 to 1953"
+    assert [(s["status"], s["label"]) for s in after["suggestions"]] == [("approved", "Mary is 2 here"), ("declined", "Summer 1978")]
+    assert detail(site.carol, site.first)["date"] == {"k": "range", "y": 1952, "to": 1953}  # without her birthday
+    assert suggest(site.carol, site.first, "age", {"person": "Mary", "age": 4}).status_code == 400  # it has a date now
+    site.owner.post("/api/undo", json={"ids": [done["change"]]})
+    back = detail(site.owner, site.first)
+    assert not back["date"] and [s["status"] for s in back["suggestions"]] == ["pending"] * 2
+    assert decide(site.owner, back["suggestions"][0], value={"k": "year", "y": 1952}).status_code == 200
+
+
+def test_birth_dates_survive_renaming_joining_and_untagging(site):
+    tag(site, site.first, "Mary")
+    set_born(site, "Mary", BORN)
+    suggest(site.carol, site.first, "age", {"person": "Mary", "age": 2})
+    rename = lambda name, to: site.owner.patch(f"/api/people/{person(site.owner, name)['id']}", json={"name": to})
+    rename("Mary", "Maria")
+    assert person(site.owner, "Maria")["born"] == BORN
+    assert detail(site.owner, site.first)["suggestions"][0]["date_label"] == "1952 to 1953"
+    tag(site, site.second, "Aunt Mary")
+    rename("Maria", "Aunt Mary")  # who has none yet
+    assert person(site.owner, "Aunt Mary")["born"] == BORN and not person(site.owner, "Maria")
+    tag(site, site.first, "Bob")
+    set_born(site, "Bob", {"k": "year", "y": 1940})
+    rename("Bob", "Aunt Mary")
+    assert person(site.owner, "Aunt Mary")["born"] == BORN  # her own is kept
+    for photo_id in (site.first, site.second):
+        site.owner.post("/api/photos/change", json={"ids": [photo_id], "remove_person": "Aunt Mary"})
+    assert not person(site.owner, "Aunt Mary")
+    tag(site, site.first, "Aunt Mary")
+    assert person(site.owner, "Aunt Mary")["born"] == BORN
+    set_born(site, "Aunt Mary", None)
+    assert person(site.owner, "Aunt Mary")["born"] is None
+
+
+def test_a_library_from_before_birth_dates_opens(site):
+    tag(site, site.first, "Mary")
+    with sqlite3.connect(site.data / "photocollab.db") as con:
+        con.execute("ALTER TABLE people DROP COLUMN born")
+    again = TestClient(create_app(Config(source=site.source, data=site.data, scan_minutes=0)), headers=HEADERS)
+    again.post("/api/login", json={"username": "owner", "password": "long enough"})
+    assert person(again, "Mary")["born"] is None
+
+
+def people_in(path):
+    """The entries of PersonInImageWDetails in a file, by name."""
+    out = subprocess.run(["exiftool", "-json", "-struct", "-XMP-iptcExt:PersonInImageWDetails", path],
+                         capture_output=True, text=True, check=True).stdout
+    return {entry["PersonName"]: {key: part for key, part in entry.items() if key != "PersonName"}
+            for entry in json.loads(out)[0].get("PersonInImageWDetails", [])}
+
+
+def set_details(site, name, description="", *links):
+    return site.owner.put(f"/api/people/{person(site.owner, name)['id']}/details",
+                          json={"description": description, "links": links})
+
+
+TREE = "https://example.org/tree?a=1,2&b={3}[4]|5"
+TRICKY = "{Ran, with 'Bob'} the [bakery] | on \"Main\" St.,\n|then=retired}] José"
+
+
+def test_details_are_written_for_everyone_in_the_photo(site):
+    tag(site, site.first, "Mary", "Bob", "Zoë | {Lee}, Jr.")
+    tag(site, site.second, "Mary")
+    first, second = site.library / "Undated/scan_0147.jpg", site.library / "Undated/scan_0148.jpg"
+    assert people_in(first) == {"Mary": {}, "Bob": {}, "Zoë | {Lee}, Jr.": {}}
+    changed = detail(site.owner, site.first)["modified_at"]
+    originals = {p: p.read_bytes() for p in site.source.rglob("*") if p.is_file()}
+
+    assert set_details(site, "Mary", TRICKY, TREE, "", TREE, "urn:x:7").status_code == 200
+    set_details(site, "Bob", "007")
+    assert site.owner.get("/api/library").json()["writer"]["left"] == 2
+    site.app.state.writer.look()
+    status = site.owner.get("/api/library").json()["writer"]
+    assert (status["left"], status["done"], status["problems"]) == (0, 2, 0)
+    mary = {"PersonDescription": TRICKY, "PersonId": [TREE, "urn:x:7"]}
+    assert people_in(first) == {"Mary": mary, "Bob": {"PersonDescription": "007"}, "Zoë | {Lee}, Jr.": {}}
+    assert people_in(second) == {"Mary": mary}
+    assert tags(first)["XMP-iptcExt:PersonInImage"] == ["Bob", "Mary", "Zoë | {Lee}, Jr."]
+    assert detail(site.owner, site.first)["modified_at"] == changed
+    assert originals == {p: p.read_bytes() for p in site.source.rglob("*") if p.is_file()}
+
+    removed = site.owner.post("/api/photos/change", json={"ids": [site.first], "remove_person": "Mary"}).json()
+    assert "Mary" not in people_in(first)
+    site.owner.post("/api/undo", json={"ids": removed["changes"]})
+    assert people_in(first)["Mary"] == mary
+    set_details(site, "Mary")
+    site.app.state.writer.look()
+    assert people_in(first)["Mary"] == people_in(second)["Mary"] == {}
+
+
+def test_details_follow_a_new_name_and_joining(site):
+    tag(site, site.first, "Mary")
+    tag(site, site.second, "Aunt Mary")
+    set_details(site, "Mary", "Baker", "urn:x:1")
+    set_details(site, "Aunt Mary", "", "urn:x:2")
+    site.owner.patch(f"/api/people/{person(site.owner, 'Mary')['id']}", json={"name": "Aunt Mary"})
+    site.app.state.writer.look()
+    for name in ("scan_0147.jpg", "scan_0148.jpg"):
+        assert people_in(site.library / "Undated" / name) == {
+            "Aunt Mary": {"PersonDescription": "Baker", "PersonId": ["urn:x:2", "urn:x:1"]}}
+    for photo_id in (site.first, site.second):
+        site.owner.post("/api/photos/change", json={"ids": [photo_id], "remove_person": "Aunt Mary"})
+    tag(site, site.first, "Aunt Mary")
+    assert person(site.owner, "Aunt Mary")["description"] == "Baker"  # kept while in no photo
+
+
+def test_only_the_owner_sees_and_sets_details(site):
+    tag(site, site.first, "Mary")
+    assert set_details(site, "Mary", "Baker", "not a link").status_code == 400
+    assert set_details(site, "Mary", "x" * 2001).status_code == 400
+    assert set_details(site, "Mary", "Baker", TREE).status_code == 200
+    assert not {"description", "links"} & set(person(site.carol, "Mary"))
+    assert "Baker" not in json.dumps(detail(site.carol, site.first))
+    mary = person(site.owner, "Mary")["id"]
+    assert site.carol.put(f"/api/people/{mary}/details", json={"description": "", "links": []}).status_code == 403
+
+
+def test_a_file_that_cannot_be_written_does_not_stop_the_others(site, monkeypatch):
+    tag(site, site.first, "Mary")
+    tag(site, site.second, "Mary")
+    set_details(site, "Mary", "Baker")
+    real = metadata.write
+
+    def write(path, *args, **more):
+        if path.name.startswith(f".{site.first}."):
+            raise metadata.MetadataError("no")
+        real(path, *args, **more)
+    monkeypatch.setattr(metadata, "write", write)
+    site.app.state.writer.look()
+    status = site.owner.get("/api/library").json()["writer"]
+    assert (status["left"], status["done"], status["problems"]) == (0, 2, 1)
+    assert people_in(site.library / "Undated/scan_0148.jpg")["Mary"] == {"PersonDescription": "Baker"}
+    monkeypatch.undo()
+    create_app(Config(source=site.source, data=site.data, scan_minutes=0)).state.writer.look()  # after a restart
+    assert people_in(site.library / "Undated/scan_0147.jpg")["Mary"] == {"PersonDescription": "Baker"}
+
+
+FOUND = ("-XMP-iptcExt:PersonInImageWDetails={PersonName=Mary,PersonName-de=Maria,PersonDescription=Waving,PersonId=[urn:y:12],"
+         "PersonCharacteristic=[{CvTermName=tall,CvTermId=urn:y:tall}]}", "-XMP-iptcExt:PersonInImageWDetails={PersonDescription=A stranger}")
+
+
+@pytest.mark.parametrize("ext", ["jpg", "png", "tif", "webp", "gif", "heic"])
+def test_details_already_in_a_file_are_kept(tmp_path, ext):
+    source = tmp_path / "photos"
+    make_photo(source / f"a.{ext}", 1, FOUND)
+    app = create_app(Config(source=source, data=tmp_path / "data", scan_minutes=0))
+    app.state.library.scan()
+    owner = TestClient(app, headers=HEADERS)
+    owner.post("/api/setup", json={"username": "Owner", "password": "long enough"})
+    site, file = SimpleNamespace(owner=owner), tmp_path / f"data/library/Undated/a.{ext}"
+    photo_id = owner.get("/api/photos").json()["photos"][0]["id"]
+    assert detail(owner, photo_id)["people"] == ["Mary"]
+
+    def entries():
+        out = subprocess.run(["exiftool", "-json", "-struct", "-PersonInImageWDetails", file], capture_output=True, text=True)
+        return json.loads(out.stdout)[0].get("PersonInImageWDetails", [])
+    start = entries()
+    tag(site, photo_id, "Bob")
+    set_details(site, "Mary", "Baker", "urn:x:1")
+    app.state.writer.look()
+    mary = next(e for e in entries() if e.get("PersonName") == "Mary")
+    assert mary["PersonDescription"] == "Baker\nWaving" and mary["PersonId"] == ["urn:x:1", "urn:y:12"]
+    assert mary["PersonName-de"] == "Maria" and mary["PersonCharacteristic"][0]["CvTermId"] == "urn:y:tall"
+    assert {"PersonDescription": "A stranger"} in entries() and len(entries()) == 3
+    set_details(site, "Mary")
+    app.state.writer.look()
+    gone = owner.post("/api/photos/change", json={"ids": [photo_id], "remove_person": "Bob"}).json()["changes"]
+    assert sorted(entries(), key=str) == sorted(start, key=str)  # as if we were never there
+    owner.post("/api/undo", json={"ids": gone})
+    owner.patch(f"/api/people/{person(owner, 'Mary')['id']}", json={"name": "Mary Ann"})
+    assert next(e for e in entries() if e.get("PersonName") == "Mary Ann")["PersonDescription"] == "Waving"
+    gone = owner.post("/api/photos/change", json={"ids": [photo_id], "remove_person": "Mary Ann"}).json()["changes"]
+    assert [e.get("PersonName") for e in entries() if e.get("PersonName") != "Bob"] == [None]
+    owner.post("/api/undo", json={"ids": gone})
+    assert "Waving" in json.dumps(entries())
+
+
+def test_a_library_from_before_details_reads_its_files_first(tmp_path):
+    source = tmp_path / "photos"
+    make_photo(source / "a.jpg", 1, FOUND)
+    config = Config(source=source, data=tmp_path / "data", scan_minutes=0)
+    create_app(config).state.library.scan()
+    with sqlite3.connect(tmp_path / "data/photocollab.db") as con:
+        con.executescript("""DELETE FROM photo_people; DELETE FROM people; DROP INDEX photos_unwritten;
+            ALTER TABLE photos DROP COLUMN people_found; ALTER TABLE photos DROP COLUMN unwritten;
+            ALTER TABLE people DROP COLUMN description; ALTER TABLE people DROP COLUMN links;""")
+    app = create_app(config)
+    owner = TestClient(app, headers=HEADERS)
+    owner.post("/api/setup", json={"username": "Owner", "password": "long enough"})
+    photo_id = owner.get("/api/photos").json()["photos"][0]["id"]
+    tag(SimpleNamespace(owner=owner), photo_id, "Bob")  # before any scan
+    found = subprocess.run(["exiftool", "-json", "-struct", "-PersonInImageWDetails", tmp_path / "data/library/Undated/a.jpg"],
+                           capture_output=True, text=True).stdout
+    assert all(text in found for text in ("Bob", "Mary", "Waving", "A stranger"))
+    app.state.library.scan()
+    with app.state.db.read() as con:
+        assert "Bob" not in con.execute("SELECT people_found FROM photos").fetchone()[0]
+
+
+def test_profiles(site):
+    me = site.carol.get("/api/me").json()["user"]
+    assert me["username"] == "Carol" and me["first_name"] == me["email"] == "" and me["picture"] is None and me["can_suggest"]
+    suggest(site.carol, site.first, "comment", "Hello")
+    assert detail(site.ray, site.first)["suggestions"][0]["by"] == "Carol"
+    new = {"first_name": " Carol  Ann ", "middle_name": "Marie", "last_name": "Lee", "email": "carol@example.com"}
+    assert site.carol.patch("/api/me", json={**new, "role": "owner", "can_comment": False}).status_code == 200
+    me = site.carol.get("/api/me").json()["user"]
+    assert me["first_name"] == "Carol Ann" and me["email"] == "carol@example.com"
+    assert me["role"] == "relative" and me["can_comment"]  # these are the owner's to change
+    seen = detail(site.ray, site.first)
+    assert seen["suggestions"][0]["by"] == "Carol Ann Lee"
+    assert "example.com" not in json.dumps(seen) and "Marie" not in json.dumps(seen)
+    assert next(u for u in site.owner.get("/api/users").json() if u["username"] == "Carol")["email"] == "carol@example.com"
+    for bad in ({"email": "carol"}, {"email": "a@b.c\nx@y.z"}, {"first_name": "x" * 101}):
+        assert site.carol.patch("/api/me", json=bad).status_code == 400
+    site.carol.patch("/api/me", json={"email": "", "first_name": "", "last_name": ""})
+    assert site.carol.get("/api/me").json()["user"]["email"] == ""
+    assert detail(site.ray, site.first)["suggestions"][0]["by"] == "Carol"
+
+
+def test_profile_pictures(site, monkeypatch):
+    out = io.BytesIO()
+    exif = Image.Exif()
+    exif[0x010E], exif[0x0112] = "a secret note", 6  # its description, and that it is on its side
+    picture = Image.new("RGB", (900, 600), "red")
+    picture.paste("blue", (450, 0, 900, 600))
+    picture.save(out, "JPEG", exif=exif)
+    address = f"/api/users/{site.users['Carol']}/picture"
+    assert site.carol.get(address).status_code == 404
+    assert site.carol.put("/api/me/picture", content=out.getvalue()).status_code == 200
+    kept = site.carol.get(address)
+    assert kept.headers["content-type"] == "image/webp" and b"secret" not in kept.content
+    with Image.open(io.BytesIO(kept.content)) as image:
+        assert image.size == (256, 256) and not image.getexif()
+        top, bottom = image.convert("RGB").getpixel((128, 20)), image.convert("RGB").getpixel((128, 236))
+        assert top[0] > 200 > 60 > top[2] and bottom[2] > 200 > 60 > bottom[0]  # turned upright
+    assert site.owner.get(address).content == kept.content
+    assert site.ray.get(address).status_code == 404 and site.client(None).get(address).status_code == 401
+    first = site.carol.get("/api/me").json()["user"]["picture"]
+    for bad in (b"", b"<svg onload=alert(1)>", b"%PDF-1.4", out.getvalue()[:300]):
+        assert site.carol.put("/api/me/picture", content=bad).status_code == 400
+    monkeypatch.setattr("photocollab.profiles.PICTURE_PIXELS", 1000)
+    assert "too many pixels" in site.carol.put("/api/me/picture", content=out.getvalue()).json()["detail"]
+    monkeypatch.setattr("photocollab.profiles.PICTURE_BYTES", 1000)
+    assert "too large" in site.carol.put("/api/me/picture", content=out.getvalue()).json()["detail"]
+    assert site.carol.get("/api/me").json()["user"]["picture"] == first
+    assert site.carol.delete("/api/me/picture").status_code == 200
+    assert site.carol.get(address).status_code == 404 and site.carol.get("/api/me").json()["user"]["picture"] is None
+
+
+def test_permissions(site):
+    carol = f"/api/users/{site.users['Carol']}"
+    assert site.owner.patch(carol, json={"can_suggest": False, "first_name": "Carol", "email": "c@example.com"}).status_code == 200
+    me = site.carol.get("/api/me").json()["user"]  # still signed in
+    assert not me["can_suggest"] and me["can_comment"] and me["first_name"] == "Carol" and me["email"] == "c@example.com"
+    for kind, value in (("date", SUMMER), ("person", "Frank"), ("location", {"name": "The lake", "lat": None, "lon": None})):
+        assert suggest(site.carol, site.first, kind, value).status_code == 403
+        assert suggest(site.ray, site.first, kind, value).status_code == 200
+    assert suggest(site.carol, site.first, "comment", "Hi").status_code == 200
+    site.owner.patch(carol, json={"can_suggest": True, "can_comment": False})
+    assert suggest(site.carol, site.first, "date", SUMMER).status_code == 200
+    assert suggest(site.carol, site.first, "comment", "Hi").status_code == 403
+
+    other = site.owner.post("/api/albums", json={"name": "Other"}).json()["id"]
+    site.owner.patch(f"/api/albums/{other}", json={"add": [i for i in site.ids.values() if i not in (site.first, site.second)][:1]})
+    site.owner.patch(carol, json={"albums": [other, 999]})
+    assert [a["id"] for a in site.carol.get("/api/library").json()["albums"]] == [other]
+    assert [a["id"] for a in site.ray.get("/api/library").json()["albums"]] == [site.album]
+    assert site.carol.get(f"/api/photos/{site.first}").status_code == 404
+    site.owner.patch(carol, json={"albums": []})
+    assert site.carol.get("/api/library").json()["all"] == 0
+    assert site.carol.patch(f"/api/users/{site.users['Ray']}", json={"can_comment": False}).status_code == 403
+
+
+def test_accounts_from_before_profiles_keep_working(site):
+    with sqlite3.connect(site.app.state.db.path) as con:
+        for column in ("first_name", "middle_name", "last_name", "email", "picture", "can_suggest", "can_comment"):
+            con.execute(f"ALTER TABLE users DROP COLUMN {column}")
+        con.execute("DROP TABLE user_pictures")
+    con.close()
+    app = create_app(Config(source=site.source, data=site.data, scan_minutes=0))
+    carol = TestClient(app, headers=HEADERS)
+    assert carol.post("/api/login", json={"username": "carol", "password": "long enough"}).status_code == 200
+    me = carol.get("/api/me").json()["user"]
+    assert me["can_suggest"] and me["can_comment"] and me["last_name"] == ""
+    assert suggest(carol, site.first, "date", SUMMER).status_code == 200

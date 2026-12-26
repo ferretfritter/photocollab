@@ -1,5 +1,6 @@
 """Reading and writing photo metadata with ExifTool."""
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -27,8 +28,8 @@ def read(paths: list[Path]) -> dict[str, dict]:
     """Read the tags the importer needs, keyed by path."""
     if not paths:
         return {}
-    out = _run(["-json", "-fast", "-EXIF:DateTimeOriginal", "-XMP-dc:Description", "-EXIF:ImageDescription",
-                "-XMP-iptcExt:PersonInImage", "-GPSLatitude#", "-GPSLongitude#", "-Location", "-Sub-location", "-City",
+    out = _run(["-json", "-struct", "-fast", "-EXIF:DateTimeOriginal", "-XMP-dc:Description", "-EXIF:ImageDescription",
+                "-XMP-iptcExt:PersonInImage", "-XMP-iptcExt:PersonInImageWDetails", "-GPSLatitude#", "-GPSLongitude#", "-Location", "-Sub-location", "-City",
                 "-State", "-Province-State", "-Country", "-Country-PrimaryLocationName", *map(str, paths)], timeout=600)
     return {row["SourceFile"]: row for row in json.loads(out or "[]")}
 
@@ -73,17 +74,66 @@ def _location_args(place: dict | None, exif: bool, beside: bool) -> list[str]:
     return args
 
 
+def _plain(value):
+    """A value from ExifTool's JSON, where text that looks like a number or a yes or no lost its quotes."""
+    if isinstance(value, dict):
+        return {key: _plain(part) for key, part in value.items()}
+    if isinstance(value, list):
+        return [_plain(part) for part in value]
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
+def found_people(tags: dict) -> list[dict]:
+    """The entries of PersonInImageWDetails in tags from `read`."""
+    found = tags.get("PersonInImageWDetails") or []
+    return [_plain(entry) for entry in (found if isinstance(found, list) else [found]) if entry and isinstance(entry, dict)]
+
+
+def names_in(entry: dict) -> set[str]:
+    """A person's name in an entry of PersonInImageWDetails, in every language it has, in lower case."""
+    return {text.strip().lower() for key, text in entry.items() if key.split("-")[0] == "PersonName"}
+
+
+def person_entries(people: list[dict], found: list[dict]) -> list[dict]:
+    """What to write into PersonInImageWDetails: one entry for each tagged person, and those that the file had already.
+
+    A tagged person's entry also keeps what the file itself said about them.
+    """
+    found, entries = list(found), []
+    for person in people:
+        entry = next((e for e in found if person["name"].lower() in names_in(e)), {})
+        if entry:
+            found.remove(entry)
+        ids = entry.get("PersonId", [])
+        ids = person["links"] + (ids if isinstance(ids, list) else [ids])
+        texts = [person["description"], entry.get("PersonDescription", "")]
+        entries.append({**entry, "PersonName": person["name"], "PersonId": list(dict.fromkeys(ids)),
+                        "PersonDescription": "\n".join(dict.fromkeys(text for text in texts if text))})
+    return entries + found
+
+
+def _struct(value) -> str:
+    """A value the way ExifTool reads structures. See https://exiftool.org/struct.html."""
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{key}={_struct(part)}" for key, part in value.items()
+                              if part and re.fullmatch(r"[\w-]+", key)) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(map(_struct, value)) + "]"
+    return re.sub(r"[|,}\]]|^[\s{\[]", r"|\g<0>", value)
+
+
 def sidecar(path: Path) -> Path:
     return path.with_name(path.name + ".xmp")
 
 
 def write(path: Path, date: dict | None, people: list[str], description: str, source: str,
-          clear_date: bool = False, place: dict | None = None, moved: bool = False) -> None:
+          clear_date: bool = False, place: dict | None = None, moved: bool = False, details: list[dict] = ()) -> None:
     """Write the approved details into the file at `path`, in place.
 
     Without a date the file keeps the one it has, often the day it was scanned,
     unless `clear_date` says that it is a date of ours being taken back. What the
     file says about its place is only replaced by `place` if it has `moved`.
+    `details` comes from `person_entries` and replaces all that the file has.
     """
     target, beside = path, path.suffix.lower() in SIDECAR_ONLY
     if beside:
@@ -99,6 +149,7 @@ def write(path: Path, date: dict | None, people: list[str], description: str, so
 
     args = [f"-XMP-photoshop:Source={source}", f"-XMP-dc:Description={description}"]
     args += [f"-XMP-iptcExt:PersonInImage={name}" for name in people] or ["-XMP-iptcExt:PersonInImage="]
+    args += [f"-XMP-iptcExt:PersonInImageWDetails={_struct(entry)}" for entry in details] or ["-XMP-iptcExt:PersonInImageWDetails="]
     args += [f"-XMP-dc:Subject={word}" for word in keywords] or ["-XMP-dc:Subject="]
     exif = not beside and path.suffix.lower() != ".gif"
     if exif:
