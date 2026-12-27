@@ -895,8 +895,13 @@ def test_photos_without_a_place(site):
     assert group(site.owner, "box2/") == {site.first, site.second}
     assert missing(site.carol) == [("", 2)] and group(site.carol, "") == {site.first, site.second}
     assert group(site.carol, "box2/") == group(site.carol, "copy/") == set()  # folders are the owner's
+
+    def together(client):
+        return {p["id"] for p in client.get("/api/photos", params={"view": "placeless"}).json()["photos"]}
+    assert together(site.owner) == set(site.ids.values()) and together(site.carol) == {site.first, site.second}
     site.owner.post("/api/photos/change", json={"ids": [site.first], "location": DAYTON})
     site.owner.post("/api/photos/change", json={"ids": [site.second], "date": SUMMER})
+    assert together(site.owner) == set(site.ids.values()) - {site.first} and together(site.carol) == {site.second}
     assert missing(site.owner)[-1] == ("copy/", 1) and ("box2/", 1) in missing(site.owner)
     assert missing(site.carol) == [("1978", 1)] and group(site.carol, "1978") == {site.second}
     shown = site.owner.get("/api/places/missing").json()
