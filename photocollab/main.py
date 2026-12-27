@@ -7,6 +7,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
@@ -53,6 +54,10 @@ class Profile(BaseModel):
     middle_name: str | None = None
     last_name: str | None = None
     email: str | None = None
+
+
+class OwnProfile(Profile):
+    layout: Literal["right", "below"] | None = None
 
 
 class UserChange(Profile):
@@ -370,7 +375,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     # ---- profiles --------------------------------------------------------
 
     @app.patch("/api/me")
-    def change_profile(body: Profile, user=Depends(signed_in)):
+    def change_profile(body: OwnProfile, user=Depends(signed_in)):
         new = profiles.clean(body.model_dump())
         with db.write() as con:
             profiles.save(con, user["id"], new)

@@ -94,7 +94,8 @@ CREATE INDEX IF NOT EXISTS faces_person ON faces (person_id);
 # Columns added to tables that older versions already made.
 ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "email"), "TEXT NOT NULL DEFAULT ''"),
                    "picture": "TEXT",  # changes with each new picture, so that browsers fetch it
-                   **dict.fromkeys(("can_suggest", "can_comment"), "INTEGER NOT NULL DEFAULT 1")},
+                   **dict.fromkeys(("can_suggest", "can_comment"), "INTEGER NOT NULL DEFAULT 1"),
+                   "layout": "TEXT NOT NULL DEFAULT 'right'"},  # where a photo's details are: right or below
          "suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL",
                          "everywhere": "INTEGER NOT NULL DEFAULT 0"},
          "faces": {"unseen": "INTEGER NOT NULL DEFAULT 0"},

@@ -287,3 +287,33 @@ dialog ul { margin: 0; padding: 0; list-style: none; }
 fieldset { margin: 0; padding: 0; border: 0; }
 legend { padding: 0; font-size: 17px; font-weight: 600; }
 .check { display: flex; align-items: center; gap: 8px; min-height: 40px; font-size: 15px; }
+
+.column, .fields { display: contents; }
+/* The details of a photo below the photos, for those who chose that in their settings. On a phone they have their own page. */
+@media (min-width: 821px) {
+  .app.below { --details: clamp(250px, 42dvh, 460px); grid-template: auto minmax(0, 1fr) var(--details) / 236px minmax(0, 1fr); }
+  .app.below:is(.wide, .plain) { grid-template: auto minmax(0, 1fr) / 236px minmax(0, 1fr); }
+  .below .left { grid-row: 2 / -1; }
+  .below .right { display: grid; grid-template-columns: minmax(170px, 270px) minmax(0, 1fr); align-items: start; padding-bottom: 0; border: 0; border-top: 1px solid var(--line); }
+  .below .right .photo { position: sticky; top: 0; padding: 14px 0 14px 20px; }
+  .below .right .photo img { max-height: calc(var(--details) - 140px); }
+  .below:has(.big) .right { grid-template-columns: 190px minmax(0, 1fr); }
+  .below:has(.big) .right .framed { display: none; } /* the photo itself is right above */
+  .below .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); align-items: start; }
+  .below .column { display: block; }
+  .below .right section { gap: 8px; padding: 12px 18px; border: 0; }
+  .below .fields h3 { line-height: 33px; }
+  .below .right section.review { margin: 12px 0 0 18px; padding: 0 10px 10px; border-radius: 8px; }
+  .below .big img { max-height: calc(100dvh - var(--details) - 200px); }
+}
+@media (min-width: 821px) and (max-width: 1080px) { .app.below, .app.below:is(.wide, .plain) { grid-template-columns: 200px minmax(0, 1fr); } }
+
+.layouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.layouts button { display: flex; flex-direction: column; gap: 4px; padding: 14px; border: 1px solid var(--rim); border-radius: 10px; background: var(--paper); text-align: left; }
+.layouts button:hover { background: var(--soft); }
+.layouts button[aria-pressed=true] { border-color: var(--link); box-shadow: inset 0 0 0 1px var(--link); background: var(--tint); }
+.sketch { display: grid; gap: 4px; width: 100%; height: 84px; margin-bottom: 6px; grid-template: 1fr / 1fr 3fr 1.6fr; }
+.below-sketch { grid-template: 1.5fr 1fr / 1fr 4.6fr; }
+.below-sketch :first-child { grid-row: 1 / -1; }
+.sketch span { border-radius: 4px; background: var(--blank); }
+.sketch span:last-child { background: var(--blue); }

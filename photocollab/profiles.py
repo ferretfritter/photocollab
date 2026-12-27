@@ -22,12 +22,14 @@ def clean(changes: dict) -> dict:
         found["email"] = clean_text(changes["email"], 254, "email address")
         if found["email"] and not re.fullmatch(r"[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+", found["email"]):
             raise Refused("That email address does not look right.")
+    if changes.get("layout") is not None:
+        found["layout"] = changes["layout"]
     return found
 
 
 def details(user) -> dict:
     """Everything about a user that they and the owner may see, but no one else."""
-    return {**{key: user[key] for key in ("id", "username", "role", *NAMES, "email", "picture")},
+    return {**{key: user[key] for key in ("id", "username", "role", *NAMES, "email", "picture", "layout")},
             **{key: bool(user[key]) for key in PERMISSIONS}}
 
 

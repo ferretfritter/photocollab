@@ -250,6 +250,7 @@ function title() {
 function render() {
   if (!$('.app')) buildShell();
   $('.app').classList.toggle('wide', onSettings());
+  $('.app').classList.toggle('below', state.user.layout === 'below');
   renderNav();
   renderMain();
   renderDetails();
@@ -941,6 +942,10 @@ async function choose(id, event) {
   if (!state.selecting) {
     await loadPhoto(id);
     markChosen();
+    if ($('.app.below.plain') && event.detail) { // the pane can cover this photo, so leave time for a double click on it
+      await new Promise((done) => setTimeout(done, 300));
+      if (state.big || state.photo?.id !== id) return;
+    }
     renderDetails();
     $('.right').scrollTop = 0;
     return $('.right').classList.add('open');
@@ -1272,7 +1277,7 @@ function placeSection(photo, pending) {
     : act(async () => api('POST', `/photos/${photo.id}/suggestions/location`, { value: await editor.value() }), 'Sent to the owner for approval.'));
   const remove = () => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], clear_location: true }), 'The place was removed.')
     : act(() => api('POST', `/photos/${photo.id}/suggestions/location`, { value: null }), 'Sent to the owner for approval.'));
-  return h('section', {}, h('.spread', {}, h('h3', {}, 'Place'), !editing && maySuggest() && h('span.row', { style: 'gap: 14px' }, button(isOwner() ? (place ? 'Change' : 'Set place') : 'Suggest a place', () => edit({ place: true }), 'link'),
+  return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Place'), !editing && maySuggest() && h('span.row', { style: 'gap: 14px' }, button(isOwner() ? (place ? 'Change' : 'Set place') : 'Suggest a place', () => edit({ place: true }), 'link'),
     isOwner() && place && button('Remove', remove, 'link', { 'aria-label': 'Remove place' }))),
     place ? h('div', {}, h('p.value.wrap', {}, place.label), placeDetail(place), mapLink(place), !isOwner() && !editing && maySuggest() && !pending.some((s) => s.mine && s.kind === 'location' && !s.value) && h('div', {}, button('Suggest removing this place', remove, 'link'))) : h('p.value', {}, 'No place yet'),
     !isOwner() && pending.filter((s) => s.kind === 'location').map((s) => h('.row.pending', {}, `${s.mine ? 'You' : s.by} suggested ${s.value ? s.label : 'removing the place'}, pending.`, withdraw(s))),
@@ -1283,6 +1288,7 @@ function placeSection(photo, pending) {
 
 function renderDetails() {
   const pane = $('.right'), photo = state.photo, top = pane.scrollTop, draft = $('#comment')?.dataset.photo === String(photo?.id) ? $('#comment').value : '';
+  const opened = photo && $('.app').classList.contains('plain');
   $('.app').classList.toggle('plain', !photo); // without a photo, the grid gets the room of this pane
   if (!photo) { pane.classList.remove('open'); return pane.replaceChildren(); }
   const pending = photo.suggestions.filter((s) => s.status === 'pending');
@@ -1292,8 +1298,9 @@ function renderDetails() {
       h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), button('Enlarge', () => showBig(photo.id), 'link')),
       !photo.deleted && h('.row', { style: 'gap: 0 18px' }, !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'))),
     ...(photo.deleted ? [deletedSection(photo)] : [
-    isOwner() && pending.length ? reviewSection(photo, pending) : '', dateSection(photo, pending), placeSection(photo, pending), peopleSection(photo, pending), commentSection(photo, draft), fileSection(photo)]));
+    h('.fields', {}, isOwner() && pending.length > 0 && reviewSection(photo, pending), h('.column', {}, dateSection(photo, pending), placeSection(photo, pending)), peopleSection(photo, pending), h('.column', {}, commentSection(photo, draft), fileSection(photo)))]));
   pane.scrollTop = top;
+  if (opened && $('.app.below')) document.querySelector('.tile [aria-pressed=true]')?.parentNode.scrollIntoView({ block: 'nearest' }); // the pane may have covered it
 }
 
 function deletedSection(photo) {
@@ -1302,7 +1309,11 @@ function deletedSection(photo) {
     h('.row', {}, button('Restore', () => attempt(async () => done(await restorePhotos([photo.id]))), 'button.primary'), button('Delete for good', () => eraseDialog([photo.id]), 'button.danger')));
 }
 
-const edit = (value) => { state.edit = value; renderDetails(); };
+const edit = (value) => {
+  state.edit = value;
+  renderDetails();
+  if ($('.app.below')) $('.right .editing')?.scrollIntoView({ block: 'nearest' }); // another form that closed may have moved it
+};
 const act = (action, text) => attempt(async () => { const result = await action(); await refresh(); if (result?.task) return follow(result.task); toast(typeof text === 'function' ? text(result) : text, result?.changes ?? (result?.change ? [result.change] : undefined)); });
 const wouldFile = (photo) => async (value) => 'Files as ' + (await api('POST', `/photos/${photo.id}/path`, { value })).path;
 
@@ -1334,7 +1345,7 @@ function dateSection(photo, pending) {
   const editor = editing && dateEditor(photo.date, isOwner() ? wouldFile(photo) : null);
   const save = () => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], date: editor.value() }), (r) => `Saved as ${r.path}.`)
     : act(() => api('POST', `/photos/${photo.id}/suggestions/date`, { value: editor.value() }), 'Sent to the owner for approval.'));
-  return h('section', {}, h('.spread', {}, h('h3', {}, 'Date taken'), !editing && maySuggest() && button(isOwner() ? (photo.date ? 'Change' : 'Set date') : 'Suggest a date', () => edit({ date: true }), 'link')),
+  return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Date taken'), !editing && maySuggest() && button(isOwner() ? (photo.date ? 'Change' : 'Set date') : 'Suggest a date', () => edit({ date: true }), 'link')),
     h('p.value', {}, photo.date_label || 'No date yet'),
     !isOwner() && pending.filter((s) => s.kind === 'date').map((s) => h('.row.pending', {}, `${s.mine ? 'You' : s.by} suggested ${s.label}, pending.`, withdraw(s))),
     editing && editor.node, editing && h('.row', {}, button(isOwner() ? 'Save to photo' : 'Send suggestion', save, 'button.primary'), button('Cancel', () => edit(null)),
@@ -1580,11 +1591,28 @@ function pictureSection() {
   return section;
 }
 
+// Where the details of a photo are shown. It is kept with the account, so it is the same on every computer.
+const LAYOUTS = [['right', 'On the right', 'Tall photos get the most room.'], ['below', 'Below the photos', 'The fields are side by side, and wide photos get more room.']];
+
+function layoutSection() {
+  const section = h('section.card'), draw = () => section.replaceChildren(h('h3', {}, 'Photo details'),
+    h('p.small.muted', {}, 'Where the date, place, people and comments of a photo are shown. On a phone they always have their own page.'),
+    h('.layouts', { role: 'group', 'aria-label': 'Where photo details are shown' }, LAYOUTS.map(([value, name, detail]) => h('button', { type: 'button', 'aria-pressed': String(state.user.layout === value), onclick: () => attempt(async () => {
+      await api('PATCH', '/me', { layout: value });
+      await reloadUser();
+      $('.app').classList.toggle('below', value === 'below');
+      draw();
+      section.querySelector('[aria-pressed=true]').focus();
+    }) }, h(`span.sketch.${value}-sketch`, { 'aria-hidden': 'true' }, h('span'), h('span'), h('span')), h('strong', {}, name), h('span.small.muted', {}, detail)))));
+  draw();
+  return section;
+}
+
 function profileSettings() {
   const { user } = state, fields = profileFields(user);
   const secret = (id, autocomplete, minLength) => h('input.field', { id, type: 'password', autocomplete, required: true, minLength, maxLength: 200 });
   const current = secret('current', 'current-password', 1), next = secret('next', 'new-password', 8);
-  return [pictureSection(),
+  return [layoutSection(), pictureSection(),
     h('section.card', {}, h('h3', {}, 'Your details'), h('p.small.muted', {}, `You sign in as ${user.username}. Your comments and suggestions show your first and last name, or your username while those are empty. ${isOwner() ? 'Relatives cannot see your middle name, email or picture.' : 'Only you and the owner can see your middle name, email and picture.'}`),
       settingsForm(async () => { await api('PATCH', '/me', fields.value()); await reloadUser(); }, 'Save details', fields.node)),
     h('section.card', {}, h('h3', {}, 'Password'), settingsForm(async (form) => { await api('POST', '/password', { current: current.value, new: next.value }); form.reset(); return 'Password changed. Other devices were signed out.'; }, 'Change password',
