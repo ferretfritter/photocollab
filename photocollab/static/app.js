@@ -1647,7 +1647,7 @@ function pictureSection() {
 }
 
 // Where the details of a photo are shown. It is kept with the account, so it is the same on every computer.
-const LAYOUTS = [['right', 'On the right', 'Tall photos get the most room.'], ['below', 'Below the photos', 'The fields are side by side, and wide photos get more room.']];
+const LAYOUTS = [['right', 'On the right', 'Enlarged photos are larger.'], ['below', 'Below the photos', 'The fields are side by side, and more photos fit in a row.']];
 
 function layoutSection() {
   const section = h('section.card'), draw = () => section.replaceChildren(h('h3', {}, 'Photo details'),
