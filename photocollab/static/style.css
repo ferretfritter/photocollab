@@ -95,16 +95,23 @@ main { background: var(--well); padding: 18px 20px 90px; }
 .titlebar select { width: auto; }
 .selection { position: sticky; top: -18px; z-index: 2; margin: 0 -20px 16px; padding: 10px 20px; background: var(--tint); }
 .year { margin: 18px 0 9px; width: 100%; }
-.grid { display: flex; flex-wrap: wrap; gap: 14px 10px; }
+.grid { display: flex; flex-wrap: wrap; gap: 14px 10px; container-type: inline-size; --row: calc(172px * var(--size)); }
 .grid::after { content: ""; flex: 1000 1 0; }
-.tile { position: relative; }
-.tile > button { position: relative; display: block; width: 100%; height: 172px; padding: 0; border: 0; border-radius: 4px; overflow: hidden; background: var(--blank); }
+.tile { position: relative; flex: 1 1 calc(var(--row) * var(--ratio)); max-width: calc(var(--row) * var(--ratio) * 1.25); }
+.tile > button { position: relative; display: block; width: 100%; height: min(var(--row), 100cqw / var(--ratio, 1)); padding: 0; border: 0; border-radius: 4px; overflow: hidden; background: var(--blank); }
 .tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .tile > button[aria-pressed=true] { outline: 4px solid var(--link); outline-offset: 2px; }
 .tile p { margin-top: 5px; font-size: 14px; color: var(--caption); }
 .badge { position: absolute; top: 8px; right: 8px; padding: 2px 9px; border-radius: 12px; background: var(--rust); color: #fff; font-size: 13px; font-weight: 600; }
 .tick { position: absolute; top: 8px; left: 8px; width: 26px; height: 26px; border: 2px solid #fff; border-radius: 50%; background: rgb(0 0 0 / .35); color: #fff; font-weight: 700; line-height: 22px; }
 [aria-pressed=true] .tick { background: var(--blue); }
+/* In the corner of the photos. Without a place in the grid of .app, which would move the panes. */
+.app { position: relative; }
+.sizer { position: absolute; grid-area: 2 / 2 / 3 / 3; right: 20px; bottom: 14px; z-index: 3; display: flex; align-items: center; gap: 8px; padding: 7px 12px; border: 1px solid var(--rim); border-radius: 18px; background: var(--paper); box-shadow: 0 2px 8px #0002; }
+.sizer input { width: 110px; height: 20px; margin: 0; accent-color: var(--link); cursor: pointer; }
+.sizer span { width: 9px; height: 9px; border: 2px solid var(--muted); border-radius: 2px; }
+.sizer .large-photo { width: 16px; height: 16px; }
+.app:has(main :is(.big, .settings, .empty)) .sizer { display: none; }
 .empty { padding: 70px 20px; text-align: center; }
 .empty strong { font-size: 20px; }
 .waiting { max-width: 260px; margin: 0 auto; }
@@ -171,7 +178,7 @@ form .avatar { width: 64px; height: 64px; }
 .face.target, .spot { border: 3px solid #ffd23f; }
 .tag.target { background: #ffd23f; color: #1b1c1e; font-weight: 600; }
 .spot { position: absolute; border-radius: 8px; box-shadow: 0 0 0 1px rgb(0 0 0 / .5), 0 0 0 2000px rgb(0 0 0 / .4); }
-.tile .closeup { position: absolute; right: 8px; bottom: 8px; width: 72px; height: 72px; border: 3px solid #ffd23f; border-radius: 50%; }
+.tile .closeup { position: absolute; right: 8px; bottom: 8px; width: calc(72px * var(--size)); height: calc(72px * var(--size)); border: 3px solid #ffd23f; border-radius: 50%; }
 .tile .closeup.left-side { right: auto; left: 8px; }
 .answers { display: inline-flex; gap: 6px; }
 .answers .answer, .person .answers .answer, .faces .answers .answer { display: grid; place-items: center; width: 32px; height: 32px; min-height: 0; padding: 0; border: 2px solid; border-radius: 50%; background: var(--paper); font-weight: 700; line-height: 1; }
@@ -183,20 +190,20 @@ form .avatar { width: 64px; height: 64px; }
 .asked { position: relative; }
 .faces .asked > button { width: 100%; height: 100%; padding-bottom: 54px; }
 .asked .answers { position: absolute; bottom: 12px; left: 0; right: 0; justify-content: center; gap: 12px; }
-.faces { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 14px; }
+.faces { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 132px * var(--size)), 1fr)); gap: 14px; }
 .faces button { display: flex; flex-direction: column; align-items: center; padding: 14px 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); overflow-wrap: anywhere; }
 .faces button:hover { background: var(--tint); }
-.faces img { width: 96px; height: 96px; margin-bottom: 8px; border-radius: 50%; object-fit: cover; background: var(--blank); }
-.faces .initial { display: grid; place-items: center; width: 96px; height: 96px; margin-bottom: 8px; border-radius: 50%; background: var(--tint); color: var(--deep); font-size: 36px; font-weight: 600; }
-.places { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+.faces img { width: calc(96px * var(--size)); height: calc(96px * var(--size)); margin-bottom: 8px; border-radius: 50%; object-fit: cover; background: var(--blank); }
+.faces .initial { display: grid; place-items: center; width: calc(96px * var(--size)); height: calc(96px * var(--size)); margin-bottom: 8px; border-radius: 50%; background: var(--tint); color: var(--deep); font-size: calc(36px * var(--size)); font-weight: 600; }
+.places { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px * var(--size)), 1fr)); gap: 14px; }
 .places button { display: flex; flex-direction: column; gap: 2px; padding: 0 0 12px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--paper); text-align: left; overflow-wrap: anywhere; }
 .places button:hover { background: var(--tint); }
 .places button > :not(.map, .peek) { padding: 0 14px; }
-.events { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+.events { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px * var(--size)), 1fr)); gap: 14px; }
 .events button { display: flex; flex-direction: column; gap: 2px; padding: 0 0 12px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--paper); text-align: left; overflow-wrap: anywhere; }
 .events button:hover { background: var(--tint); }
 .events button > :not(.pair) { padding: 0 14px; }
-.pair { display: flex; gap: 2px; width: 100%; height: 150px; margin-bottom: 9px; background: var(--blank); }
+.pair { display: flex; gap: 2px; width: 100%; height: calc(150px * var(--size)); margin-bottom: 9px; background: var(--blank); }
 .pair img { flex: 1 1 0; width: 0; height: 100%; object-fit: cover; }
 .tile .from { margin-top: 0; font-size: 13px; overflow-wrap: anywhere; }
 .map { display: grid; place-items: center; width: 100%; aspect-ratio: 28 / 15; margin-bottom: 9px; border-bottom: 1px solid var(--line); background: var(--well); }
@@ -252,13 +259,14 @@ dialog ul { margin: 0; padding: 0; list-style: none; }
   .phone { display: inline-block; }
   .app, .app:is(.wide, .plain) { grid-template-columns: minmax(0, 1fr); }
   .left, .right { display: none; }
+  .sizer { grid-column: 1 / 2; }
   .left.open { display: flex; }
   .right.open { display: block; }
   .left.open, .right.open { position: fixed; inset: 0; z-index: 5; background: var(--paper); }
   .lists > .phone { margin-bottom: 10px; }
   .right .photo > .phone { margin-bottom: 10px; }
 }
-@media (max-width: 520px) { .tile > button { height: 214px; } header .search { order: 1; flex-basis: 100%; max-width: none; } }
+@media (max-width: 520px) { .grid { --row: calc(214px * var(--size)); } header .search { order: 1; flex-basis: 100%; max-width: none; } }
 .menu { position: fixed; inset: auto; margin: 0; padding: 4px; border: 1px solid var(--edge); border-radius: 8px; background: var(--paper); box-shadow: 0 6px 20px #0003; }
 .menu .link { padding: 8px 14px; border-radius: 6px; }
 .menu .link:hover, .menu .link:focus-visible { background: var(--tint); text-decoration: none; }
@@ -287,3 +295,33 @@ dialog ul { margin: 0; padding: 0; list-style: none; }
 fieldset { margin: 0; padding: 0; border: 0; }
 legend { padding: 0; font-size: 17px; font-weight: 600; }
 .check { display: flex; align-items: center; gap: 8px; min-height: 40px; font-size: 15px; }
+
+.column, .fields { display: contents; }
+/* The details of a photo below the photos, for those who chose that in their settings. On a phone they have their own page. */
+@media (min-width: 821px) {
+  .app.below { --details: clamp(250px, 42dvh, 460px); grid-template: auto minmax(0, 1fr) var(--details) / 236px minmax(0, 1fr); }
+  .app.below:is(.wide, .plain) { grid-template: auto minmax(0, 1fr) / 236px minmax(0, 1fr); }
+  .below .left { grid-row: 2 / -1; }
+  .below .right { display: grid; grid-template-columns: minmax(170px, 270px) minmax(0, 1fr); align-items: start; padding-bottom: 0; border: 0; border-top: 1px solid var(--line); }
+  .below .right .photo { position: sticky; top: 0; padding: 14px 0 14px 20px; }
+  .below .right .photo img { max-height: calc(var(--details) - 140px); }
+  .below:has(.big) .right { grid-template-columns: 190px minmax(0, 1fr); }
+  .below:has(.big) .right .framed { display: none; } /* the photo itself is right above */
+  .below .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); align-items: start; }
+  .below .column { display: block; }
+  .below .right section { gap: 8px; padding: 12px 18px; border: 0; }
+  .below .fields h3 { line-height: 33px; }
+  .below .right section.review { margin: 12px 0 0 18px; padding: 0 10px 10px; border-radius: 8px; }
+  .below .big img { max-height: calc(100dvh - var(--details) - 200px); }
+}
+@media (min-width: 821px) and (max-width: 1080px) { .app.below, .app.below:is(.wide, .plain) { grid-template-columns: 200px minmax(0, 1fr); } }
+
+.layouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.layouts button { display: flex; flex-direction: column; gap: 4px; padding: 14px; border: 1px solid var(--rim); border-radius: 10px; background: var(--paper); text-align: left; }
+.layouts button:hover { background: var(--soft); }
+.layouts button[aria-pressed=true] { border-color: var(--link); box-shadow: inset 0 0 0 1px var(--link); background: var(--tint); }
+.sketch { display: grid; gap: 4px; width: 100%; height: 84px; margin-bottom: 6px; grid-template: 1fr / 1fr 3fr 1.6fr; }
+.below-sketch { grid-template: 1.5fr 1fr / 1fr 4.6fr; }
+.below-sketch :first-child { grid-row: 1 / -1; }
+.sketch span { border-radius: 4px; background: var(--blank); }
+.sketch span:last-child { background: var(--blue); }

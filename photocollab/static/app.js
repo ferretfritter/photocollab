@@ -67,6 +67,7 @@ const state = {
   stale: false, // whether a task changed what is shown while the screen could not be drawn again
   loading: '', // 'wait' while a page is being fetched, 'failed' if that did not work
   find: '', // what is typed in the search box of the People or Places page
+  size: 1, // how large the thumbnails are, set with the slider
 };
 const sortedBy = () => (state.q ? state.searchSort : state.sort); // a search starts with the best matches
 const isOwner = () => state.user.role === 'owner';
@@ -188,6 +189,7 @@ async function reload() {
     await loadPhoto(state.photos.some((p) => p.id === state.photo?.id) ? state.photo.id : null);
     render();
     $('main').scrollTop = 0;
+    maybeMore();
   } catch (error) {
     toast(error.message);
     if (one !== reloads || !state.user) return;
@@ -250,6 +252,7 @@ function title() {
 function render() {
   if (!$('.app')) buildShell();
   $('.app').classList.toggle('wide', onSettings());
+  $('.app').classList.toggle('below', state.user.layout === 'below');
   renderNav();
   renderMain();
   renderDetails();
@@ -264,8 +267,37 @@ function buildShell() {
   $('#root').replaceChildren(h('.app', {},
     h('header', {}, button('Browse', () => $('.left').classList.add('open'), 'button.phone'), h('h1', {}, 'PhotoCollab'), h('.search', {}, search),
       h('div', { id: 'account' })),
-    h('.left', {}, h('nav.pane.lists', { 'aria-label': 'Library' }), isOwner() && h('section', { id: 'tasks', 'aria-label': 'What PhotoCollab is doing' })), h('main.pane', { onscroll: maybeMore, onclick: letGo }), h('aside.pane.right', { 'aria-label': 'Photo details' })));
+    h('.left', {}, h('nav.pane.lists', { 'aria-label': 'Library' }), isOwner() && h('section', { id: 'tasks', 'aria-label': 'What PhotoCollab is doing' })), h('main.pane', { onscroll: maybeMore, onclick: letGo }), h('aside.pane.right', { 'aria-label': 'Photo details' }), sizeSlider()));
   drawAccount();
+}
+
+// ---- the size of the thumbnails -------------------------------------------
+
+const SIZES = { min: .6, max: 2, step: .05 };
+// The usual thumbnail gets blurry when it is shown larger, on screens with small pixels.
+const pictureOf = (id) => `/api/photos/${id}/image${state.size > 1 && state.size * devicePixelRatio > 2.2 ? '?size=medium' : ''}`;
+
+// Remembered in this browser, since it depends on the screen.
+function sizeSlider() {
+  const saved = parseFloat(localStorage.getItem('thumbnail size'));
+  const apply = (size) => { state.size = size; $('#root').style.setProperty('--size', size); };
+  apply(saved >= SIZES.min && saved <= SIZES.max ? saved : 1);
+  let held; // what stays in place while everything around it changes size
+  const slider = h('input', { type: 'range', ...SIZES, value: state.size, title: 'Thumbnail size', 'aria-label': 'Thumbnail size', oninput: () => {
+    held = held?.isConnected ? held : inView();
+    const top = held?.getBoundingClientRect().top, before = pictureOf(0);
+    apply(+slider.value);
+    if (held) $('main').scrollTop += held.getBoundingClientRect().top - top;
+    if (pictureOf(0) !== before) for (const image of document.querySelectorAll('main img[data-photo]')) image.src = pictureOf(image.dataset.photo);
+  }, onchange: () => { held = null; localStorage.setItem('thumbnail size', state.size); maybeMore(); } });
+  return h('.sizer', {}, h('span.small-photo', { 'aria-hidden': 'true' }), slider, h('span.large-photo', { 'aria-hidden': 'true' }));
+}
+
+// The chosen photo if it can be seen, and otherwise the first one that can.
+function inView() {
+  const { top, bottom } = $('main').getBoundingClientRect(), seen = (node) => { const box = node.getBoundingClientRect(); return box.height > 0 && box.top < bottom && box.bottom > top; };
+  const chosen = !state.selecting && document.querySelector('.tile [aria-pressed=true]')?.parentNode;
+  return chosen && seen(chosen) ? chosen : [...document.querySelectorAll('main :is(.tile, .faces > *, .places > *, .events > *)')].find(seen);
 }
 
 // Which lists in the left pane are open is remembered in this browser.
@@ -498,7 +530,7 @@ function placesView() {
   return sifted(finderBar('Places', plural(places.length, 'place'), left > 0 && button(`Photos without a place (${left.toLocaleString()})`, () => attempt(() => showPlaceless(localStorage.getItem('without a place') === 'together')))),
     places.length ? h('.places', {}, places.map((p) => card(p.name, p.count, placePicture(p), () => go('place', p.name), [p.address !== p.name && p.address, pinText(p), p.also.length && `Also ${p.also.join(', ')}`].filter(Boolean).join('. ')))) : h('p.muted', {}, maySuggest() ? 'No places yet. Open a photo and set its place.' : 'No places yet.'),
     left > 0 ? h('section', { id: 'to-place' }, h('.spread', {}, h('h3', {}, 'Photos without a place'), placelessTools()), h('p.muted', {}, isOwner() ? 'Grouped by the folder they came from. Open one to set the place of all its photos, or of some.' : 'Do you know where these were taken? Open a photo and suggest a place. The owner approves each one.'),
-      h('.places', {}, unplaced.map((g) => card(groupName(g.key), g.count, h('img.map', { src: `/api/photos/${g.photo}/image`, alt: '', loading: 'lazy' }), () => go('unplaced', g.key))))) : '');
+      h('.places', {}, unplaced.map((g) => card(groupName(g.key), g.count, h('img.map', { src: pictureOf(g.photo), 'data-photo': g.photo, alt: '', loading: 'lazy' }), () => go('unplaced', g.key))))) : '');
 }
 
 // Names a face in its own photo, or its whole group with `all`. A relative suggests it.
@@ -789,7 +821,7 @@ function eventTools() {
 function eventsView() {
   const { events, library } = state, busy = library.contents?.left > 0, shown = events.slice(0, 200);
   const dated = (event) => [...event.dates.slice(0, 3), event.dates.length > 3 && `${event.dates.length - 3} more`, event.undated > 0 && `${event.undated.toLocaleString()} without a date`].filter(Boolean).join(', ');
-  const picture = (id) => h('img', { src: `/api/photos/${id}/image`, alt: '', loading: 'lazy' });
+  const picture = (id) => h('img', { src: pictureOf(id), 'data-photo': id, alt: '', loading: 'lazy' });
   return h('div', {}, h('.titlebar', {}, h('div', {}, h('h2', {}, 'Events'), h('p.muted', {}, plural(events.length, 'group')),
     h('p.small.muted', {}, 'Photos from different boxes that look like one event. These are guesses, so some will be wrong. Nothing changes until you open a group and save something.'))),
   events.length ? h('.events', {}, shown.map((event) => h('button', { type: 'button', onclick: () => attempt(() => openEvent(event.ids)) },
@@ -886,9 +918,9 @@ function tile(photo) {
   const whole = photo.face && photo.width / photo.height; // the whole photo is shown, so that the face is never cut off
   const ratio = Math.min(2.4, Math.max(.6, photo.width / photo.height)), on = state.selecting ? state.selected.has(photo.id) : photo.id === state.photo?.id;
   const alt = `${photo.date_label || 'No date yet'}, ${photo.name}`;
-  return h('.tile', { style: whole ? `flex: none; width: min(100%, ${Math.round(230 * whole)}px)` : `flex: ${ratio} 1 ${Math.round(172 * ratio)}px; max-width: ${Math.round(215 * ratio)}px`, 'data-id': photo.id },
-    h('button', { type: 'button', style: whole ? `height: auto; aspect-ratio: ${whole}` : null, 'aria-pressed': String(on), 'aria-label': alt, onclick: (e) => choose(photo.id, e), ondblclick: () => !state.selecting && showBig(photo.id), oncontextmenu: (e) => photoMenu(e, photo.id) },
-      h('img', { src: `/api/photos/${photo.id}/image`, alt: '', loading: 'lazy', decoding: 'async' }), photo.face && pointOut(photo.face),
+  return h('.tile', { style: whole ? `flex: none; width: min(100%, ${Math.round(230 * whole)}px * var(--size))` : `--ratio: ${ratio}; flex-grow: ${ratio}`, 'data-id': photo.id },
+    h('button', { type: 'button', style: whole ? `height: auto; aspect-ratio: ${whole}` : null, 'aria-pressed': String(on), 'aria-label': alt, onclick: (e) => choose(photo.id, e), ondblclick: (e) => !state.selecting && !picking(e) && showBig(photo.id), oncontextmenu: (e) => photoMenu(e, photo.id) },
+      h('img', { src: pictureOf(photo.id), 'data-photo': photo.id, alt: '', loading: 'lazy', decoding: 'async' }), photo.face && pointOut(photo.face),
       photo.pending > 0 && h('span.badge', {}, plural(photo.pending, 'change')), state.selecting && h('span.tick', { 'aria-hidden': 'true' }, on ? '✓' : '')),
     h('p', {}, photo.date_label || 'No date yet', photo.age && `, ${photo.age}`), onSimilar() && photo.box && h('p.small.muted.from', {}, photo.box));
 }
@@ -912,11 +944,17 @@ function grid() {
 }
 
 let loadingMore = false;
+const nearEnd = () => { const main = $('main'); return !state.big && !state.loading && state.photos.length > 0 && state.photos.length < state.total && main.scrollTop + main.clientHeight >= main.scrollHeight - 1200; };
 async function maybeMore() {
-  const main = $('main');
-  if (loadingMore || state.big || state.photos.length >= state.total || !state.photos.length || main.scrollTop + main.clientHeight < main.scrollHeight - 1200) return;
+  if (loadingMore || !nearEnd()) return;
   loadingMore = true;
-  await attempt(async () => { if (await loadPhotos({ more: true })) renderMain(); });
+  await attempt(async () => {
+    for (let before = -1; nearEnd() && state.photos.length > before;) { // small thumbnails can need more than one page
+      before = state.photos.length;
+      if (!await loadPhotos({ more: true })) return;
+      renderMain();
+    }
+  });
   loadingMore = false;
 }
 
@@ -936,11 +974,32 @@ function letGo(event) {
   if (tile) $('main').scrollTop += tile.getBoundingClientRect().top - top; // the grid got wider, so keep the place
 }
 
+// Command on a Mac, where Ctrl and a click open the right-click menu, and Ctrl elsewhere.
+const onMac = /Mac|iPhone|iPad/.test(navigator.platform);
+const picking = (event) => isOwner() && (onMac ? event.metaKey : event.ctrlKey);
+
+// Draws the photos again with this one staying where it is, since the bar above them comes or goes.
+function renderAround(id) {
+  const top = () => document.querySelector(`.tile[data-id="${id}"]`)?.getBoundingClientRect().top, before = top();
+  renderMain();
+  $('main').scrollTop += top() - before || 0;
+}
+
 async function choose(id, event) {
   if (onUnnamed() || onPeople()) return attempt(() => goThrough(id));
+  if (!state.selecting && picking(event)) { // the photo that was already chosen is part of it
+    const chosen = state.photos.some((p) => p.id === state.photo?.id) ? state.photo.id : null;
+    state.selecting = true;
+    state.selected = new Set(chosen === id ? [] : [chosen].filter(Boolean));
+    state.anchor = chosen;
+  }
   if (!state.selecting) {
     await loadPhoto(id);
     markChosen();
+    if ($('.app.below.plain') && event.detail) { // the pane can cover this photo, so leave time for a double click on it
+      await new Promise((done) => setTimeout(done, 300));
+      if (state.big || state.photo?.id !== id) return;
+    }
     renderDetails();
     $('.right').scrollTop = 0;
     return $('.right').classList.add('open');
@@ -950,7 +1009,8 @@ async function choose(id, event) {
   if (event.shiftKey && state.anchor) { const [a, b] = [ids.indexOf(state.anchor), ids.indexOf(id)].sort((x, y) => x - y); range = ids.slice(a, b + 1); }
   range.forEach((x) => (adding ? state.selected.add(x) : state.selected.delete(x)));
   state.anchor = id;
-  renderMain();
+  if (!state.selected.size && picking(event)) state.selecting = false; // the last one was let go
+  renderAround(id);
 }
 
 // Deleted photos wait in Recently deleted, so this does not ask first.
@@ -1272,7 +1332,7 @@ function placeSection(photo, pending) {
     : act(async () => api('POST', `/photos/${photo.id}/suggestions/location`, { value: await editor.value() }), 'Sent to the owner for approval.'));
   const remove = () => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], clear_location: true }), 'The place was removed.')
     : act(() => api('POST', `/photos/${photo.id}/suggestions/location`, { value: null }), 'Sent to the owner for approval.'));
-  return h('section', {}, h('.spread', {}, h('h3', {}, 'Place'), !editing && maySuggest() && h('span.row', { style: 'gap: 14px' }, button(isOwner() ? (place ? 'Change' : 'Set place') : 'Suggest a place', () => edit({ place: true }), 'link'),
+  return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Place'), !editing && maySuggest() && h('span.row', { style: 'gap: 14px' }, button(isOwner() ? (place ? 'Change' : 'Set place') : 'Suggest a place', () => edit({ place: true }), 'link'),
     isOwner() && place && button('Remove', remove, 'link', { 'aria-label': 'Remove place' }))),
     place ? h('div', {}, h('p.value.wrap', {}, place.label), placeDetail(place), mapLink(place), !isOwner() && !editing && maySuggest() && !pending.some((s) => s.mine && s.kind === 'location' && !s.value) && h('div', {}, button('Suggest removing this place', remove, 'link'))) : h('p.value', {}, 'No place yet'),
     !isOwner() && pending.filter((s) => s.kind === 'location').map((s) => h('.row.pending', {}, `${s.mine ? 'You' : s.by} suggested ${s.value ? s.label : 'removing the place'}, pending.`, withdraw(s))),
@@ -1283,6 +1343,7 @@ function placeSection(photo, pending) {
 
 function renderDetails() {
   const pane = $('.right'), photo = state.photo, top = pane.scrollTop, draft = $('#comment')?.dataset.photo === String(photo?.id) ? $('#comment').value : '';
+  const opened = photo && $('.app').classList.contains('plain');
   $('.app').classList.toggle('plain', !photo); // without a photo, the grid gets the room of this pane
   if (!photo) { pane.classList.remove('open'); return pane.replaceChildren(); }
   const pending = photo.suggestions.filter((s) => s.status === 'pending');
@@ -1292,8 +1353,9 @@ function renderDetails() {
       h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), button('Enlarge', () => showBig(photo.id), 'link')),
       !photo.deleted && h('.row', { style: 'gap: 0 18px' }, !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'))),
     ...(photo.deleted ? [deletedSection(photo)] : [
-    isOwner() && pending.length ? reviewSection(photo, pending) : '', dateSection(photo, pending), placeSection(photo, pending), peopleSection(photo, pending), commentSection(photo, draft), fileSection(photo)]));
+    h('.fields', {}, isOwner() && pending.length > 0 && reviewSection(photo, pending), h('.column', {}, dateSection(photo, pending), placeSection(photo, pending)), peopleSection(photo, pending), h('.column', {}, commentSection(photo, draft), fileSection(photo)))]));
   pane.scrollTop = top;
+  if (opened && $('.app.below')) document.querySelector('.tile [aria-pressed=true]')?.parentNode.scrollIntoView({ block: 'nearest' }); // the pane may have covered it
 }
 
 function deletedSection(photo) {
@@ -1302,7 +1364,11 @@ function deletedSection(photo) {
     h('.row', {}, button('Restore', () => attempt(async () => done(await restorePhotos([photo.id]))), 'button.primary'), button('Delete for good', () => eraseDialog([photo.id]), 'button.danger')));
 }
 
-const edit = (value) => { state.edit = value; renderDetails(); };
+const edit = (value) => {
+  state.edit = value;
+  renderDetails();
+  if ($('.app.below')) $('.right .editing')?.scrollIntoView({ block: 'nearest' }); // another form that closed may have moved it
+};
 const act = (action, text) => attempt(async () => { const result = await action(); await refresh(); if (result?.task) return follow(result.task); toast(typeof text === 'function' ? text(result) : text, result?.changes ?? (result?.change ? [result.change] : undefined)); });
 const wouldFile = (photo) => async (value) => 'Files as ' + (await api('POST', `/photos/${photo.id}/path`, { value })).path;
 
@@ -1334,7 +1400,7 @@ function dateSection(photo, pending) {
   const editor = editing && dateEditor(photo.date, isOwner() ? wouldFile(photo) : null);
   const save = () => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], date: editor.value() }), (r) => `Saved as ${r.path}.`)
     : act(() => api('POST', `/photos/${photo.id}/suggestions/date`, { value: editor.value() }), 'Sent to the owner for approval.'));
-  return h('section', {}, h('.spread', {}, h('h3', {}, 'Date taken'), !editing && maySuggest() && button(isOwner() ? (photo.date ? 'Change' : 'Set date') : 'Suggest a date', () => edit({ date: true }), 'link')),
+  return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Date taken'), !editing && maySuggest() && button(isOwner() ? (photo.date ? 'Change' : 'Set date') : 'Suggest a date', () => edit({ date: true }), 'link')),
     h('p.value', {}, photo.date_label || 'No date yet'),
     !isOwner() && pending.filter((s) => s.kind === 'date').map((s) => h('.row.pending', {}, `${s.mine ? 'You' : s.by} suggested ${s.label}, pending.`, withdraw(s))),
     editing && editor.node, editing && h('.row', {}, button(isOwner() ? 'Save to photo' : 'Send suggestion', save, 'button.primary'), button('Cancel', () => edit(null)),
@@ -1580,11 +1646,28 @@ function pictureSection() {
   return section;
 }
 
+// Where the details of a photo are shown. It is kept with the account, so it is the same on every computer.
+const LAYOUTS = [['right', 'On the right', 'Enlarged photos are larger.'], ['below', 'Below the photos', 'The fields are side by side, and more photos fit in a row.']];
+
+function layoutSection() {
+  const section = h('section.card'), draw = () => section.replaceChildren(h('h3', {}, 'Photo details'),
+    h('p.small.muted', {}, 'Where the date, place, people and comments of a photo are shown. On a phone they always have their own page.'),
+    h('.layouts', { role: 'group', 'aria-label': 'Where photo details are shown' }, LAYOUTS.map(([value, name, detail]) => h('button', { type: 'button', 'aria-pressed': String(state.user.layout === value), onclick: () => attempt(async () => {
+      await api('PATCH', '/me', { layout: value });
+      await reloadUser();
+      $('.app').classList.toggle('below', value === 'below');
+      draw();
+      section.querySelector('[aria-pressed=true]').focus();
+    }) }, h(`span.sketch.${value}-sketch`, { 'aria-hidden': 'true' }, h('span'), h('span'), h('span')), h('strong', {}, name), h('span.small.muted', {}, detail)))));
+  draw();
+  return section;
+}
+
 function profileSettings() {
   const { user } = state, fields = profileFields(user);
   const secret = (id, autocomplete, minLength) => h('input.field', { id, type: 'password', autocomplete, required: true, minLength, maxLength: 200 });
   const current = secret('current', 'current-password', 1), next = secret('next', 'new-password', 8);
-  return [pictureSection(),
+  return [layoutSection(), pictureSection(),
     h('section.card', {}, h('h3', {}, 'Your details'), h('p.small.muted', {}, `You sign in as ${user.username}. Your comments and suggestions show your first and last name, or your username while those are empty. ${isOwner() ? 'Relatives cannot see your middle name, email or picture.' : 'Only you and the owner can see your middle name, email and picture.'}`),
       settingsForm(async () => { await api('PATCH', '/me', fields.value()); await reloadUser(); }, 'Save details', fields.node)),
     h('section.card', {}, h('h3', {}, 'Password'), settingsForm(async (form) => { await api('POST', '/password', { current: current.value, new: next.value }); form.reset(); return 'Password changed. Other devices were signed out.'; }, 'Change password',

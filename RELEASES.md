@@ -2,6 +2,21 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.18 (2026-12-27)
+
+### New
+- The details of a photo can be shown below the photos instead of on the right, with the date, place, people and comments
+  side by side. Choose it under **Settings > Your profile**. Everyone chooses for themselves, and starts with the details
+  on the right as before.
+- Hold Command on a Mac, or Ctrl on Windows, and click to choose several photos, without pressing **Select** first. The
+  photo that was already chosen is included. Shift and a click then chooses everything in between.
+- A slider at the bottom right of the photos makes the thumbnails smaller or larger, also on the People, Places and Events
+  pages. Each browser remembers its size.
+
+### Changed
+- Large thumbnails use a sharper picture on high-resolution screens. It is made the first time it is needed, so photos can
+  take a moment to appear then.
+
 ## 0.9.17 (2026-12-27)
 
 ### New

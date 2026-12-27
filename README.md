@@ -59,6 +59,9 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
   Exact duplicates are skipped.
 - Relatives see only albums shared with them. Use **Select** to put photos into an album,
   then **Album settings** to choose who sees it.
+- To choose several photos, hold Command on a Mac, or Ctrl on Windows and Linux, and click them. With Shift, a click
+  chooses everything in between. **Select** does the same without a key.
+- The slider at the bottom right of the photos makes the thumbnails smaller or larger. Each browser remembers its size.
 - **Changes to review** holds every photo with a suggestion. Each change can be undone
   from the message that follows it.
 
@@ -83,6 +86,9 @@ always. PhotoCollab remembers it, so it is not copied in again, also not under a
 Your round picture at the top right opens a menu with dark or light mode, your settings and **Sign out**.
 In the settings everyone can set their names, email address, picture and password. Pictures are cut to a small
 square, and nothing else in the uploaded file is kept.
+
+**Photo details** there chooses where the date, place, people and comments of a photo are shown: to the right of the
+photos, or below them with the fields side by side. Everyone chooses this for themselves.
 
 The owner also gets **Relatives** there, to add people and choose for each one which albums they see, whether
 they can suggest dates, places and names, and whether they can comment. Others see someone's first and last
