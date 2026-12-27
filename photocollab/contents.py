@@ -115,7 +115,7 @@ class ContentFinder(Job):
     def _look_at(self, photo) -> np.ndarray:
         return self.engine.picture(self.library.picture(photo["id"], photo["path"], "thumb"))
 
-    def _looks(self) -> tuple[np.ndarray, np.ndarray]:
+    def looks(self) -> tuple[np.ndarray, np.ndarray]:
         """The photos that were looked at and their vectors, read again only when there are more."""
         with self.lock, self.db.read() as con:
             size = con.execute("SELECT count(*), max(photo_id) FROM contents WHERE model = ? AND look IS NOT NULL",
@@ -130,7 +130,7 @@ class ContentFinder(Job):
     def search(self, words: str, among: list[int]) -> dict[int, float]:
         """The photos out of `among` that show this, with how well each one fits."""
         words = re.sub(r"\s+", " ", words).strip().lower()
-        photos, looks = self._looks()
+        photos, looks = self.looks()
         seen = np.isin(photos, among)
         if not seen.any() or not re.search(r"[^\W\d_]{2}", words) or re.search(r"\d", words):  # a date or filename
             return {}

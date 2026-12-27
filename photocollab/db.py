@@ -72,6 +72,11 @@ CREATE TABLE IF NOT EXISTS face_scans (
   photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE, problem TEXT);
 CREATE TABLE IF NOT EXISTS contents (
   photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE, model TEXT NOT NULL, look BLOB, problem TEXT);
+-- Pairs of photos that the owner has seen together on the Events page, the lower number first.
+CREATE TABLE IF NOT EXISTS event_answers (
+  photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE, other_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
+  PRIMARY KEY (photo_id, other_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS event_answers_other ON event_answers (other_id);
 CREATE TABLE IF NOT EXISTS faces (
   id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE, group_id INTEGER NOT NULL,
   person_id INTEGER REFERENCES people ON DELETE SET NULL, x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,

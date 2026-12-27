@@ -61,6 +61,7 @@ const state = {
   fromPeople: false, // whether going through them was started there, to return there
   queue: null, // the photos to go through in Faces to confirm, in a fixed order, so that answers do not move them
   again: [], // photos where faces are being looked for again, or were a moment ago
+  events: [], // groups of photos that are probably of one event, on the Events page
   unplaced: [], // groups of photos without a place, on the Places page
   following: new Map(), // the tasks that were not finished yet, and what this page does after each
   stale: false, // whether a task changed what is shown while the screen could not be drawn again
@@ -76,6 +77,9 @@ const onPeople = () => state.view === 'people' && !state.q;
 const onUnnamed = () => state.view === 'unnamed' && !state.q;
 const onDeleted = () => state.view === 'deleted' && !state.q;
 const onPlaces = () => state.view === 'places' && !state.q;
+const onEvents = () => state.view === 'events' && !state.q;
+const onEvent = () => state.view === 'event' && !state.q;
+const onSimilar = () => state.view === 'similar' && !state.q;
 let listRequest = 0;
 
 // Loads the list, keeping as many photos as are shown now. `more` adds a page, `until` keeps going to that photo,
@@ -83,6 +87,7 @@ let listRequest = 0;
 async function loadPhotos({ more, until, all } = {}) {
   if (onPeople()) return loadFaces();
   if (onPlaces()) return loadUnplaced();
+  if (onEvents()) return loadEvents();
   if (onSettings()) { Object.assign(state, { photos: [], total: 0, loading: '' }); return true; }
   const request = ++listRequest, want = all ? Infinity : more ? state.photos.length + 200 : Math.max(200, state.photos.length);
   let photos = more ? state.photos : [], total, guessed, before;
@@ -111,6 +116,13 @@ async function loadUnplaced() {
   const request = ++listRequest, unplaced = maySuggest() ? await api('GET', '/places/missing') : [];
   if (request !== listRequest) return false;
   Object.assign(state, { unplaced, photos: [], total: 0, loading: '' });
+  return true;
+}
+
+async function loadEvents() {
+  const request = ++listRequest, events = await api('GET', '/events');
+  if (request !== listRequest) return false;
+  Object.assign(state, { events, photos: [], total: 0, loading: '' });
   return true;
 }
 
@@ -224,7 +236,7 @@ async function boot() {
 
 // ---- layout ---------------------------------------------------------------
 
-const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', unnamed: 'Faces to confirm', deleted: 'Recently deleted', people: 'People', places: 'Places', settings: 'Settings', face: state.face?.name ?? 'Who is this?' });
+const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', unnamed: 'Faces to confirm', deleted: 'Recently deleted', people: 'People', places: 'Places', events: 'Events', event: 'Same event?', similar: 'Similar photos', settings: 'Settings', face: state.face?.name ?? 'Who is this?' });
 
 function title() {
   if (state.q) return `Results for "${state.q}"`;
@@ -276,7 +288,7 @@ function renderNav() {
   for (const y of lib.years) { const name = `${Math.floor(y.year / 10)}0s`; decades.set(name, [...(decades.get(name) || []), y]); }
   nav.replaceChildren(button('Close', () => $('.left').classList.remove('open'), 'button.phone'),
     h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), isOwner() && (lib.deleted > 0 || state.view === 'deleted') && item(TITLES().deleted, lib.deleted, 'deleted')),
-    h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face', 'unnamed']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced'])),
+    h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face', 'unnamed']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced']), isOwner() && lib.events !== null && page('Events', lib.events, 'events', ['events', 'event'])),
     section('Albums', lib.albums.map((a) => item(a.name, a.count, 'album', a.id)), isOwner() && button('New album', newAlbum, 'link')) || '',
     lib.years.length ? h('section', {}, fold('heading', 'Years', 0, [...decades].map(([name, years]) => h('.decade', {},
       fold('nav', name, years.reduce((sum, y) => sum + y.count, 0), years.map((y) => item(String(y.year), y.count, 'year', y.year))))), 'yes')) : '');
@@ -297,6 +309,7 @@ function renderMain() {
   }
   if (state.big && state.photo) return main.replaceChildren(bigView());
   if (onSettings()) return main.replaceChildren(settingsView());
+  if (onEvents()) { main.replaceChildren(eventsView()); main.scrollTop = top; return; }
   if (onPeople() || onPlaces()) {
     const typing = document.activeElement?.id === 'find';
     main.replaceChildren(onPeople() ? peopleView() : placesView());
@@ -304,10 +317,12 @@ function renderMain() {
     main.scrollTop = top;
     return;
   }
-  const count = plural(state.total, 'photo'), born = !state.q && state.view === 'person' && state.library.people.find((p) => p.id === +state.value)?.born_label;
+  const count = plural(onSimilar() ? Math.max(0, state.total - 1) : state.total, 'photo'), born = !state.q && state.view === 'person' && state.library.people.find((p) => p.id === +state.value)?.born_label;
   const sort = h('select.field', { id: 'sort', onchange: (e) => { state[state.q ? 'searchSort' : 'sort'] = e.target.value; reload(); } }, [...(state.q ? [['match', 'Best match']] : []), ['taken', 'Date taken'], ['added', 'Date added'], ['modified', 'Date modified'], ['name', 'Filename']].map(([value, text]) => h('option', { value, selected: value === sortedBy() }, text)));
   main.replaceChildren(
     h('.titlebar', {}, h('div', {}, h('h2', {}, title()), h('p.muted', {}, album && isOwner() ? `${count}, ${sharedWith(album)}` : born ? `${count}, born ${born}` : !state.q && state.view === 'unplaced' ? `${count} without a place` : count),
+      onEvent() && h('p.small.muted', {}, 'Tick the photos that belong together, then set their date or place, or add them to an album. Done takes this group off the Events page, also if it was not one event.'),
+      onSimilar() && h('p.small.muted', {}, similarNote()),
       onDeleted() && h('p.small.muted', {}, 'They stay here until you restore them or delete them for good. Restoring brings back their names, dates, comments and albums.'),
       state.q && state.guessed > 0 && h('p.small.muted', {}, `${state.guessed === state.total ? 'These were' : `${state.guessed.toLocaleString()} of these ${state.guessed === 1 ? 'was' : 'were'}`} picked by what the photo seems to show, so some may be wrong.`)),
       album && isOwner() && button('Album settings', () => albumDialog(album)),
@@ -315,8 +330,8 @@ function renderMain() {
       !state.q && state.view === 'unplaced' && isOwner() && state.total > 0 && !state.selecting && button(state.total === 1 ? 'Set place' : `Set the place of all ${state.total.toLocaleString()}`, placeGroup, 'button.primary'),
       !state.q && state.view === 'place' && isOwner() && state.total > 0 && !state.selecting && button('Edit place', editPlace),
       isOwner() && state.total > 0 && !onUnnamed() && button(state.selecting ? 'Cancel selection' : 'Select', () => { state.selecting = !state.selecting; state.selected.clear(); state.anchor = null; renderMain(); }),
-      onUnnamed() ? unnamedTools() : h('label.row', {}, 'Sort by', sort),
-      !onUnnamed() && sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
+      onUnnamed() ? unnamedTools() : onEvent() ? eventTools() : onSimilar() ? similarTools() : h('label.row', {}, 'Sort by', sort),
+      !onUnnamed() && !onEvent() && !onSimilar() && sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
     !state.q && state.view === 'face' && state.face && !state.face.name ? h('.whois', {}, faceForm(state.face, { everyone: true })) : '',
     state.selecting ? selectionBar() : '', state.photos.length ? grid() : emptyView());
   main.scrollTop = top;
@@ -728,6 +743,58 @@ function placeLabels(framed, image, labels) {
   framed.style.marginBottom = `${Math.max(0, ...placed.map((at) => at.y + at.h - height))}px`; // room for labels below the photo
 }
 
+// ---- photos of the same event ----------------------------------------------
+
+const everySimilar = () => !isOwner() || state.value.endsWith('-all');
+const similarNote = () => (everySimilar() ? 'Those most like the first photo, whatever their date.' : 'From other boxes or folders than the first photo, and only if the dates can be the same. The most alike come first.');
+const similarTools = () => isOwner() && h('.choices', { role: 'group', 'aria-label': 'Which photos' }, [['', 'From other boxes'], ['-all', 'All']].map(([end, text]) => button(text, () => go('similar', parseInt(state.value, 10) + end), '', { 'aria-pressed': String(everySimilar() === !!end) })));
+const findSimilar = (id) => go('similar', id);
+
+// Opens a group with all its photos ticked, ready to be dated together.
+async function openEvent(ids) {
+  await go('event', ids.join(','));
+  if (!onEvent() || !state.photos.length) return;
+  state.selecting = true;
+  state.photos.forEach((p) => state.selected.add(p.id));
+  renderMain();
+}
+
+// Opens the group after the one that is shown, or the Events page after the last one.
+async function nextEvent(ids) {
+  const at = state.events.findIndex((event) => event.ids.join() === ids.join()), next = at < 0 ? null : state.events[at + 1];
+  if (next) await openEvent(next.ids); else await go('events');
+}
+
+function eventTools() {
+  const ids = state.value.split(',').map(Number), once = (action) => (event) => { event.target.disabled = true; return attempt(action).finally(() => { event.target.disabled = false; }); };
+  return [button('Skip', once(() => nextEvent(ids))), button('Done', once(async () => {
+    await api('POST', '/events/done', { ids });
+    state.library = await api('GET', '/library');
+    await nextEvent(ids);
+    toast('That group is off the Events page.', () => api('POST', '/events/again', { ids }));
+  }), 'button.primary')];
+}
+
+function eventsView() {
+  const { events, library } = state, busy = library.contents?.left > 0, shown = events.slice(0, 200);
+  const dated = (event) => [...event.dates.slice(0, 3), event.dates.length > 3 && `${event.dates.length - 3} more`, event.undated > 0 && `${event.undated.toLocaleString()} without a date`].filter(Boolean).join(', ');
+  const picture = (id) => h('img', { src: `/api/photos/${id}/image`, alt: '', loading: 'lazy' });
+  return h('div', {}, h('.titlebar', {}, h('div', {}, h('h2', {}, 'Events'), h('p.muted', {}, plural(events.length, 'group')),
+    h('p.small.muted', {}, 'Photos from different boxes that look like one event. These are guesses, so some will be wrong. Nothing changes until you open a group and save something.'))),
+  events.length ? h('.events', {}, shown.map((event) => h('button', { type: 'button', onclick: () => attempt(() => openEvent(event.ids)) },
+    h('span.pair', {}, event.best.map(picture)), h('strong', {}, `${plural(event.ids.length, 'photo')} from ${plural(event.boxes, 'box', 'boxes')}`), h('span.small.muted', {}, dated(event)))))
+    : h('.empty', {}, h('strong', {}, busy ? 'Still looking at the photos' : 'No events to look at'), h('p.muted', {}, busy ? 'Groups show up here when every photo has been looked at.' : 'New groups show up here when more photos are copied in.')),
+  events.length > shown.length && h('p.muted', { style: 'margin-top: 18px' }, `And ${(events.length - shown.length).toLocaleString()} more, which show up as you finish these.`));
+}
+
+// The most exact date among the chosen photos, to start from when the others get the same one.
+function bestDate(ids) {
+  if (!onEvent() && !onSimilar()) return null;
+  const order = ['day', 'month', 'season', 'year', 'range', 'about'];
+  const found = state.photos.filter((p) => p.date && ids.includes(p.id)).sort((a, b) => order.indexOf(a.date.k) - order.indexOf(b.date.k))[0];
+  return found && { ...found.date, t: '', label: found.date_label };
+}
+
 // ---- going through the faces to confirm -----------------------------------
 
 const onlyGuesses = () => state.value === 'guesses';
@@ -774,25 +841,27 @@ function emptyView() {
     : state.view === 'review' ? ['All caught up', isOwner() ? 'New suggestions from relatives will show up here.' : 'Nothing is waiting for the owner.']
       : state.view === 'album' && isOwner() ? ['This album is empty', 'Open All photos, choose Select, and add photos to it.']
         : state.view === 'unnamed' ? [onlyGuesses() ? 'No suggested names to confirm' : 'No faces to confirm', state.library.finder?.running ? 'Photos are still being looked at.' : '']
+        : state.view === 'event' ? ['These photos are gone', '']
         : state.view === 'deleted' ? ['Nothing is deleted', 'Photos you delete wait here, so that you can restore them.']
         : state.view === 'unplaced' ? ['Every photo here has a place', '']
           : !state.library.all ? (isOwner() ? ['No photos yet', 'Photos are copied in from the folder you connected. This starts by itself.'] : ['Nothing is shared with you yet', 'Ask the owner to share an album.']) : ['No photos here', ''];
   return h('.empty', {}, h('strong', {}, head), h('p.muted', {}, text));
 }
 
-// The right-click menu of a photo. All photos has nothing to offer in it, so the browser's own menu stays there.
+// The right-click menu of a photo. Where it has nothing to offer, the browser's own menu stays.
 function photoMenu(event, id) {
-  if (inAllPhotos() || onDeleted() || state.selecting) return;
+  if ((inAllPhotos() && !state.library.similar) || onDeleted() || state.selecting) return;
   event.preventDefault();
   $('.menu')?.remove();
-  const item = button('Show in all photos', () => { menu.remove(); showInAll(id); }, 'link'), menu = h('.menu', { popover: 'auto' }, item);
+  const items = [!inAllPhotos() && button('Show in all photos', () => { menu.remove(); showInAll(id); }, 'link'), state.library.similar && button('Find similar photos', () => { menu.remove(); findSimilar(id); }, 'link')].filter(Boolean);
+  const menu = h('.menu', { popover: 'auto' }, items);
   menu.addEventListener('toggle', (e) => e.newState === 'closed' && menu.remove());
   document.body.append(menu);
   menu.showPopover();
   const box = event.target.getBoundingClientRect(), x = event.clientX || box.left + 20, y = event.clientY || box.top + 20;
   menu.style.left = Math.min(x, innerWidth - menu.offsetWidth - 8) + 'px';
   menu.style.top = Math.min(y, innerHeight - menu.offsetHeight - 8) + 'px';
-  item.focus();
+  items[0].focus();
 }
 
 const place = (face) => `left: ${face.x * 100}%; top: ${face.y * 100}%; width: ${face.w * 100}%; height: ${face.h * 100}%`;
@@ -809,14 +878,16 @@ function tile(photo) {
     h('button', { type: 'button', style: whole ? `height: auto; aspect-ratio: ${whole}` : null, 'aria-pressed': String(on), 'aria-label': alt, onclick: (e) => choose(photo.id, e), ondblclick: () => !state.selecting && showBig(photo.id), oncontextmenu: (e) => photoMenu(e, photo.id) },
       h('img', { src: `/api/photos/${photo.id}/image`, alt: '', loading: 'lazy', decoding: 'async' }), photo.face && pointOut(photo.face),
       photo.pending > 0 && h('span.badge', {}, plural(photo.pending, 'change')), state.selecting && h('span.tick', { 'aria-hidden': 'true' }, on ? '✓' : '')),
-    h('p', {}, photo.date_label || 'No date yet', photo.age && `, ${photo.age}`));
+    h('p', {}, photo.date_label || 'No date yet', photo.age && `, ${photo.age}`), onSimilar() && photo.box && h('p.small.muted.from', {}, photo.box));
 }
 
 function grid() {
-  const byYear = !onUnnamed() && sortedBy() === 'taken' && !['year', 'undated'].includes(state.view), wrap = h('div');
+  const heading = (photo) => (onUnnamed() ? (photo.guess ? 'With a suggested name' : 'Without a suggestion') : onEvent() ? photo.box
+    : onSimilar() ? (photo.id === parseInt(state.value, 10) ? 'This photo' : photo.likely ? (everySimilar() ? 'Very alike' : 'Probably the same event') : 'Somewhat alike') : '');
+  const byYear = !onUnnamed() && !onEvent() && !onSimilar() && sortedBy() === 'taken' && !['year', 'undated'].includes(state.view), wrap = h('div');
   let last, row;
   for (const photo of state.photos) {
-    const group = byYear ? photo.year ?? 'Undated' : onUnnamed() ? (photo.guess ? 'With a suggested name' : 'Without a suggestion') : '';
+    const group = byYear ? photo.year ?? 'Undated' : heading(photo);
     if (!row || group !== last) {
       if (group) wrap.append(h('h3.year', {}, String(group)));
       wrap.append(row = h('.grid'));
@@ -824,6 +895,7 @@ function grid() {
     }
     row.append(tile(photo));
   }
+  if (onSimilar() && state.total === 1) wrap.append(h('p.muted', { style: 'margin-top: 18px' }, !state.photos[0].seen ? 'This photo has not been looked at yet. Try again in a while.' : everySimilar() ? 'No other photo is like this one.' : 'No photo from another box is like this one. All also shows those from the same box and from other years.'));
   return wrap;
 }
 
@@ -1122,7 +1194,7 @@ function renderDetails() {
     h('.photo', {}, button('Back to photos', () => pane.classList.remove('open'), 'button.phone'),
       withFaces(photo, h('img', { src: `/api/photos/${photo.id}/image`, width: photo.width, height: photo.height, style: 'width: auto; height: auto', alt: photo.description || photo.name })),
       h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), button('Enlarge', () => showBig(photo.id), 'link')),
-      inAllPhotos() || photo.deleted ? '' : button('Show in all photos', () => showInAll(photo.id), 'link')),
+      !photo.deleted && h('.row', { style: 'gap: 0 18px' }, !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'))),
     ...(photo.deleted ? [deletedSection(photo)] : [
     isOwner() && pending.length ? reviewSection(photo, pending) : '', dateSection(photo, pending), placeSection(photo, pending), peopleSection(photo, pending), commentSection(photo, draft), fileSection(photo)]));
   pane.scrollTop = top;
@@ -1306,8 +1378,8 @@ const newAlbum = () => ask('New album', 'Name', '', 'Create album', async (name)
 const renamePerson = () => ask('Rename person', "Name. This changes it in all their photos, and using another person's name joins the two. To correct one photo, click the face in that photo.", title(), 'Rename everywhere', async (name) => { const { id, task } = await api('PATCH', '/people/' + state.value, { name }); state.library = await api('GET', '/library'); await loadPhoto(state.photo?.id); await go('person', id); if (task) await follow(task); });
 
 function bulkDate(ids, given) {
-  const editor = dateEditor({ k: 'year' }), error = h('p.error', { role: 'alert' });
-  const box = dialog(`Set the date of ${plural(ids.length, 'photo')}`, editor.node, h('p.small.muted', {}, 'Photos with the same date are filed a second apart, in the order shown.'), error, button('Save to photos', async (e) => {
+  const best = bestDate(ids), editor = dateEditor(best ?? { k: 'year' }), error = h('p.error', { role: 'alert' });
+  const box = dialog(`Set the date of ${plural(ids.length, 'photo')}`, editor.node, best && h('p.small.muted', {}, `This starts with ${best.label}, the most exact date among these photos.`), h('p.small.muted', {}, 'Photos with the same date are filed a second apart, in the order shown.'), error, button('Save to photos', async (e) => {
     e.target.disabled = true;
     const order = state.photos.map((p) => p.id).filter((id) => ids.includes(id));
     try { await startTask('change', { ids: order, date: editor.value() }); box.close(); given(); } catch (x) { error.textContent = x.message; e.target.disabled = false; }

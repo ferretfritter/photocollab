@@ -2,6 +2,16 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.15 (2026-12-27)
+
+### New
+- **Events** in the left pane shows groups of photos from different boxes that look like one event. Open a group, tick the
+  photos that belong together, and set their date or place or add them to an album in one go. **Set date** starts with the
+  most exact date among them. **Done** takes the group off the page, and **Skip** leaves it for another time.
+- **Find similar photos**, below the photo in the right pane and in the right-click menu, shows the photos most like it.
+  It starts with those from other boxes that can be of the same date. **All** also shows the same box and other years.
+- Photos are compared by what they show and who is in them. This happens on your server and changes nothing in the photos.
+
 ## 0.9.14 (2026-12-27)
 
 ### Changed
