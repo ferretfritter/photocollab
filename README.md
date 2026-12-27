@@ -107,8 +107,9 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed, but 
   Faces that are there already, or that you removed, stay as they are. Both go ahead of the work on other photos.
 - A name you gave or confirmed never changes by itself, not when faces are looked for again and not when someone else
   is named. Only you change it. The same goes for a face you removed.
-- **Faces to confirm** goes through the photos with unnamed faces one by one, those with a suggested name first.
-  **Next** skips a photo until another time, and **Leave unnamed** is for strangers, who are not asked about again.
+- **Faces to confirm**, at the bottom of the **People** page, goes through the photos with unnamed faces one by one,
+  those with a suggested name first. **Next** skips a photo until another time, and **Leave unnamed** is for strangers,
+  who are not asked about again.
 - Naming or changing a face inside a photo changes only that photo, and the app never uses that face to
   tag others. **Name in all photos instead** names it everywhere. Removing a person with **✕** is also for
   that photo only, and that face is not given the name again.

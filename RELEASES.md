@@ -6,6 +6,7 @@ The newest release is first. The version that is running is shown at the bottom 
 
 ### Changed
 - A click in the left pane shows at once which page you chose, and a page that takes a moment says that it is loading.
+- **Faces to confirm** moved from the left pane to the bottom of the **People** page. A button at the top jumps to it.
 - **Not in an album** is gone from the left pane.
 
 ### Fixed

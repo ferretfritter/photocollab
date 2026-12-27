@@ -57,6 +57,8 @@ const state = {
   user: null, library: null, view: 'all', value: '', q: '', sort: 'taken', down: false, searchSort: 'match', guessed: 0,
   photos: [], total: 0, photo: null, big: false, selecting: false, selected: new Set(), anchor: null, edit: null,
   before: null, faces: [], face: null, // the faces to name on the People page, and the one whose photos are shown
+  waiting: { photos: [], total: 0 }, // the first photos with faces to confirm, on the People page
+  fromPeople: false, // whether going through them was started there, to return there
   queue: null, // the photos to go through in Faces to confirm, in a fixed order, so that answers do not move them
   again: [], // photos where faces are being looked for again, or were a moment ago
   unplaced: [], // groups of photos without a place, on the Places page
@@ -99,9 +101,9 @@ async function loadPhotos({ more, until, all } = {}) {
 
 async function loadFaces(more) {
   const request = ++listRequest, limit = Math.min(500, Math.max(60, state.faces.length + (more ? 60 : 0)));
-  const result = await api('GET', `/faces?limit=${limit}`);
+  const [result, waiting] = await Promise.all([api('GET', `/faces?limit=${limit}`), maySuggest() ? api('GET', '/photos?view=unnamed&limit=12') : { photos: [], total: 0 }]);
   if (request !== listRequest) return false;
-  Object.assign(state, { faces: result.faces, facesTotal: result.total, photos: [], total: 0, loading: '' });
+  Object.assign(state, { waiting, faces: result.faces, facesTotal: result.total, photos: [], total: 0, loading: '' });
   return true;
 }
 
@@ -261,7 +263,6 @@ function renderNav() {
   const lib = state.library, nav = $('.lists'), top = nav.scrollTop;
   const item = (text, count, view, value = '', hot, face) => h('button.nav', { type: 'button', 'aria-current': String(!state.q && state.view === view && state.value === String(value)), onclick: () => go(view, value) },
     face && faceImage(face), h('span.name', {}, text), h('span.count' + (hot && count ? '.hot' : ''), {}, count.toLocaleString()));
-  const unnamedItem = () => { const node = item(TITLES().unnamed, lib.unnamed, 'unnamed'); if (onUnnamed()) node.setAttribute('aria-current', 'true'); return node; };
   const section = (heading, items, extra) => (items.length || extra) && h('section', {}, h('.heading', {}, heading, extra), items);
   const page = (text, count, view, inside) => { const node = item(text, count, view); if (!state.q && inside.includes(state.view)) node.setAttribute('aria-current', 'true'); return node; };
   // A list that opens and closes. Closed, it still shows the entry being looked at.
@@ -274,8 +275,8 @@ function renderNav() {
   const decades = new Map();
   for (const y of lib.years) { const name = `${Math.floor(y.year / 10)}0s`; decades.set(name, [...(decades.get(name) || []), y]); }
   nav.replaceChildren(button('Close', () => $('.left').classList.remove('open'), 'button.phone'),
-    h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), maySuggest() && (lib.unnamed > 0 || state.view === 'unnamed') && unnamedItem(), isOwner() && (lib.deleted > 0 || state.view === 'deleted') && item(TITLES().deleted, lib.deleted, 'deleted')),
-    h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced'])),
+    h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), isOwner() && (lib.deleted > 0 || state.view === 'deleted') && item(TITLES().deleted, lib.deleted, 'deleted')),
+    h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face', 'unnamed']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced'])),
     section('Albums', lib.albums.map((a) => item(a.name, a.count, 'album', a.id)), isOwner() && button('New album', newAlbum, 'link')) || '',
     lib.years.length ? h('section', {}, fold('heading', 'Years', 0, [...decades].map(([name, years]) => h('.decade', {},
       fold('nav', name, years.reduce((sum, y) => sum + y.count, 0), years.map((y) => item(String(y.year), y.count, 'year', y.year))))), 'yes')) : '');
@@ -342,14 +343,18 @@ const sifted = (...parts) => { const page = h('div', {}, ...parts, h('p.muted', 
 const card = (name, count, picture, onclick, more) => h('button', { type: 'button', 'data-name': [name, more].filter(Boolean).join(' '), onclick }, picture, h('strong', {}, name), more && h('span.small', {}, more), h('span.small.muted', {}, plural(count, 'photo')));
 
 function peopleView() {
-  const { people, finder } = state.library, faces = maySuggest() ? state.library.faces : 0, more = state.faces.length < Math.min(500, state.facesTotal);
+  const { people, finder } = state.library, { waiting } = state, faces = maySuggest() ? state.library.faces : 0, more = state.faces.length < Math.min(500, state.facesTotal);
   const portrait = (id, name) => (id ? h('img', { src: `/api/faces/${id}/image`, alt: '', loading: 'lazy' }) : h('span.initial', { 'aria-hidden': 'true' }, [...name][0]));
-  return sifted(finderBar('People', plural(people.length, 'person', 'people'), faces > 0 && button(`Faces to name (${faces.toLocaleString()})`, () => $('#to-name').scrollIntoView())),
+  return sifted(finderBar('People', plural(people.length, 'person', 'people'), faces > 0 && button(`Faces to name (${faces.toLocaleString()})`, () => $('#to-name').scrollIntoView()),
+    waiting.total > 0 && button(`Faces to confirm (${waiting.total.toLocaleString()})`, () => $('#to-confirm').scrollIntoView())),
     people.length ? h('.faces', {}, people.map((p) => card(p.name, p.count, portrait(p.face, p.name), () => go('person', p.id))))
       : h('p.muted', {}, maySuggest() ? 'No one is named yet. Name a face, or open a photo and add a person.' : 'No one is named yet.'),
     faces > 0 || (finder?.running && maySuggest()) ? h('section', { id: 'to-name' }, h('h3', {}, 'Faces to name'), h('p.muted', {}, !state.faces.length ? 'Photos are still being looked at.' : isOwner() ? 'Name a face once and it is named in every photo where it is recognized.' : 'Do you know who this is? The owner approves each name.'),
       h('.faces', {}, state.faces.map((f) => { const node = card(f.guess ? `${f.guess}?` : 'Who is this?', f.photos, portrait(f.id), () => go('face', f.id)); if (!f.guess) { node.dataset.name = ''; return node; } delete node.dataset.name; return h('.asked', { 'data-name': f.guess }, node, yesOrNo(f, true)); })),
-      more && button('Show more', () => attempt(async () => { if (await loadFaces(true)) renderMain(); }), 'button', { style: 'margin-top: 18px' })) : '');
+      more && button('Show more', () => attempt(async () => { if (await loadFaces(true)) renderMain(); }), 'button', { style: 'margin-top: 18px' })) : '',
+    waiting.total > 0 ? h('section', { id: 'to-confirm' }, h('.titlebar', {}, h('div', {}, h('h3', {}, 'Faces to confirm'), h('p.muted', {}, `${plural(waiting.total, 'photo has', 'photos have')} faces without a name. Go through them one photo at a time, those with a suggested name first.`)),
+      waiting.total > waiting.photos.length && button(`See all ${waiting.total.toLocaleString()} photos`, () => go('unnamed')), button('Start', () => attempt(() => goThrough(waiting.photos[0].id)), 'button.primary')),
+    h('.grid', {}, waiting.photos.map(tile))) : '');
 }
 
 // The little map of a place. Its colors are in style.css, so it follows dark and light mode.
@@ -732,9 +737,17 @@ const unnamedTools = () => [h('.choices', { role: 'group', 'aria-label': 'Which 
 const waitingPhotos = async () => (await api('GET', `/faces/photos?guesses=${onlyGuesses()}`)).ids;
 
 async function goThrough(id) {
-  state.queue = await waitingPhotos();
+  const queue = await waitingPhotos();
+  Object.assign(state, { queue, fromPeople: onPeople(), view: 'unnamed' });
   if (!state.queue.includes(id)) state.queue.unshift(id);
   await showBig(id);
+}
+
+// Goes back to where going through the photos was started.
+async function stopGoing() {
+  if (!state.fromPeople) return go('unnamed', state.value);
+  await go('people');
+  $('#to-confirm')?.scrollIntoView();
 }
 
 // The next photo that still needs an answer. Photos that were skipped stay in the list for another time.
@@ -743,7 +756,7 @@ async function nextUnnamed() {
   state.queue.push(...waiting.filter((id) => !known.has(id)));
   const next = state.queue.slice(state.queue.indexOf(state.photo.id) + 1).find((id) => now.has(id));
   if (next) return open(next);
-  await go('unnamed', state.value);
+  await stopGoing();
   toast(waiting.length ? `That was the last one. ${plural(waiting.length, 'photo still has', 'photos still have')} faces to confirm.` : 'All faces are done.');
 }
 
@@ -840,7 +853,7 @@ function letGo(event) {
 }
 
 async function choose(id, event) {
-  if (onUnnamed()) return attempt(() => goThrough(id));
+  if (onUnnamed() || onPeople()) return attempt(() => goThrough(id));
   if (!state.selecting) {
     await loadPhoto(id);
     markChosen();
@@ -915,7 +928,7 @@ function bigView() {
   if (onUnnamed() && state.queue) {
     const place = state.queue.indexOf(state.photo.id), left = state.photo.faces.filter((f) => !f.name).length;
     const once = (action) => (event) => { event.target.disabled = true; return attempt(action).finally(() => { event.target.disabled = false; }); };
-    return h('.big', {}, h('.row', {}, button('Back to photos', () => go('unnamed', state.value)), h('span.muted.grow', {}, `${(place + 1).toLocaleString()} of ${state.queue.length.toLocaleString()}`),
+    return h('.big', {}, h('.row', {}, button(state.fromPeople ? 'Back to People' : 'Back to photos', stopGoing), h('span.muted.grow', {}, `${(place + 1).toLocaleString()} of ${state.queue.length.toLocaleString()}`),
       button('Details', () => $('.right').classList.add('open'), 'button.phone'), isOwner() && left > 0 && button(left < state.photo.faces.length ? 'Leave the rest unnamed' : left > 1 ? 'Leave all unnamed' : 'Leave unnamed', once(leaveRest)),
       button('Previous', once(() => open(state.queue[place - 1])), 'button', { disabled: place < 1 }), button('Next', once(nextUnnamed), 'button.primary')), picture(), missingFaces(state.photo));
   }
