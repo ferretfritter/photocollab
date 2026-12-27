@@ -201,6 +201,23 @@ Set `ADDRESS_LOOKUP` to `off` to look nothing up online, or to the address of an
 OpenStreetMap's. OpenStreetMap allows one request a second, so the app waits between them. Its data is
 available under the [Open Database License](https://opendatacommons.org/licenses/odbl/).
 
+**Find it on a map** opens a map to move around, for when nobody knows the address. Click the spot, or drag the pin.
+An address that the place already has can stay with it, so this also puts right a pin that is not quite on the house.
+
+With a key in `GOOGLE_MAPS_KEY` it is Google Maps, which also has satellite pictures. To get one:
+
+1. In the [Google Cloud console](https://console.cloud.google.com/google/maps-apis), make a project and link a billing
+   account to it. Google asks for a payment card. See [its prices](https://developers.google.com/maps/billing/pricing).
+2. Enable the **Maps JavaScript API**, then choose **Keys & Credentials**, **Create credentials** and **API key**.
+3. Limit the key to that API, and to **Websites** with every address at which people open PhotoCollab, such as
+   `https://photos.example.org` and `http://nas.local:8080`. The key can be seen by everyone who signs in, so do not skip this.
+4. Under **Quotas**, set a limit of map loads a day, so that it stays within what is free. A budget only sends a warning.
+
+Without a key the map is from [OpenStreetMap](https://www.openstreetmap.org/copyright), with streets but no satellite
+pictures. Either map comes straight to the browser, so Google or OpenStreetMap sees the internet address of whoever opens
+it, the address of your PhotoCollab, and which part of the map they look at, but nothing about the photos. Set `MAP_TILES` to `off` to leave both maps out, or to the address of other tiles made
+from OpenStreetMap, such as `https://tiles.example.org/{z}/{x}/{y}.png`.
+
 **Remove** next to a photo's place takes it off again, and **Select** then **Remove place** does that for many photos.
 It also takes the coordinates and place names out of the app's copy, and later checks for photos do not bring them back.
 Relatives can suggest removing a place. The original keeps what it had.
@@ -282,6 +299,9 @@ the White House.
 Photos are compared with words by [SigLIP 2](https://huggingface.co/google/siglip2-base-patch16-256) from
 Google (Apache 2.0), in the [ONNX version](https://huggingface.co/onnx-community/siglip2-base-patch16-256-ONNX)
 by the ONNX Community.
+
+The map to put pins on is shown with [Leaflet](https://leafletjs.com) (BSD 2-Clause), which is in
+`photocollab/static/leaflet`.
 
 ## Development
 

@@ -12,6 +12,7 @@ services:
       DEFAULT_SOURCE: sc
       SCAN_MINUTES: "60"
       TRUST_EXIF_DATES: "false"
+      # GOOGLE_MAPS_KEY: ""                 # for Google Maps when putting a pin on a map, see the README
     volumes:
       - /mnt/POOL/photos:/photos:ro         # your originals, read-only
       - /mnt/POOL/apps/photocollab:/data    # PhotoCollab's copies and database

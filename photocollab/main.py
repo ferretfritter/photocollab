@@ -25,6 +25,15 @@ from .tasks import Item, Tasks
 
 COOKIE = "photocollab"
 STATIC = Path(__file__).parent / "static"
+# What Google says its map needs: https://developers.google.com/maps/documentation/javascript/content-security-policy
+# Only the page with that map in it gets this.
+GOOGLE_MAP = (
+    "default-src 'self'; frame-ancestors 'self'; frame-src *.google.com; worker-src blob:; font-src https://fonts.gstatic.com; "
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://*.googleapis.com https://*.gstatic.com *.google.com https://*.ggpht.com"
+    " *.googleusercontent.com blob:; "
+    "img-src 'self' https://*.googleapis.com https://*.gstatic.com *.google.com *.googleusercontent.com data: blob:; "
+    "connect-src 'self' https://*.googleapis.com *.google.com https://*.gstatic.com data: blob:; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com")
 SORTS = {"taken": "p.taken IS NULL, p.taken {0}, p.name {0}", "added": "p.added_at {0}, p.id {0}",
          "modified": "p.modified_at {0}, p.id {0}", "name": "p.name COLLATE NOCASE {0}, p.id {0}"}
 
@@ -200,6 +209,14 @@ def create_app(config: Config | None = None) -> FastAPI:
     if config.find_contents:
         jobs.append(events)  # after the others, because it compares what they found
     writer = DetailsWriter(db, library)
+    tiles = "" if config.map_tiles.lower() in ("off", "false", "no", "0") else config.map_tiles
+    tile_site = re.match(r"https?://[\w.:-]+", tiles)  # the only other site that the pages may show pictures from
+    if tiles and not tile_site:
+        raise ValueError("MAP_TILES has to start with https://, or be off.")
+    if not re.fullmatch(r"[\w-]*", config.google_maps_key):
+        raise ValueError("GOOGLE_MAPS_KEY is not a key.")
+    pin_map = {"google": config.google_maps_key} if tiles and config.google_maps_key else {"tiles": tiles} if tiles else None
+    pictures = f"img-src 'self' blob: data:{' ' + tile_site[0] if pin_map and 'tiles' in pin_map else ''}"
     lookup = addresses.Lookup("" if config.address_lookup.lower() in ("off", "false", "no", "0") else config.address_lookup)
     by_address, by_name = auth.Throttle(10), auth.Throttle(50)
     stopping = threading.Event()
@@ -238,7 +255,11 @@ def create_app(config: Config | None = None) -> FastAPI:
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "same-origin"
-        response.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'"
+        response.headers["Content-Security-Policy"] = f"default-src 'self'; {pictures}; frame-ancestors 'none'"
+        if request.url.path == "/google-map.html" and pin_map and "google" in pin_map:
+            response.headers["X-Frame-Options"] = "SAMEORIGIN"
+            response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"  # Google checks which site uses the key
+            response.headers["Content-Security-Policy"] = GOOGLE_MAP
         if request.url.path.startswith("/api/") and "cache-control" not in response.headers:
             response.headers["Cache-Control"] = "no-store"
         elif "cache-control" not in response.headers:
@@ -458,7 +479,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             spots = [{key: part for key, part in spot.items() if key != "stored"}
                      | {"pin": places.pin_label(spot), "central": bool(places.town_at(spot))} for spot in used_places(con, user)]
             result = {"albums": albums, "people": people, "years": years, "places": spots, "all": count(),
-                      "lookup": bool(lookup.service),
+                      "lookup": bool(lookup.service), "map": pin_map,
                       "undated": count("p.date IS NULL"), "similar": config.find_contents,
                       "unnamed": count(f"p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"), "review": count(PENDING),
                       "faces": con.execute(f"SELECT count(DISTINCT group_id) FROM faces WHERE {UNNAMED} AND "

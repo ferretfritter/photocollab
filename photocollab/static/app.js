@@ -485,7 +485,7 @@ function editPlace() {
 function placesView() {
   const { places } = state.library, { unplaced } = state, left = unplaced.reduce((sum, g) => sum + g.count, 0);
   return sifted(finderBar('Places', plural(places.length, 'place'), left > 0 && button(`Photos without a place (${left.toLocaleString()})`, () => $('#to-place').scrollIntoView())),
-    places.length ? h('.places', {}, places.map((p) => card(p.name, p.count, placePicture(p), () => go('place', p.name), [p.address !== p.name && p.address, p.name !== p.pin && pinText(p), p.also.length && `Also ${p.also.join(', ')}`].filter(Boolean).join('. ')))) : h('p.muted', {}, maySuggest() ? 'No places yet. Open a photo and set its place.' : 'No places yet.'),
+    places.length ? h('.places', {}, places.map((p) => card(p.name, p.count, placePicture(p), () => go('place', p.name), [p.address !== p.name && p.address, pinText(p), p.also.length && `Also ${p.also.join(', ')}`].filter(Boolean).join('. ')))) : h('p.muted', {}, maySuggest() ? 'No places yet. Open a photo and set its place.' : 'No places yet.'),
     left > 0 ? h('section', { id: 'to-place' }, h('h3', {}, 'Photos without a place'), h('p.muted', {}, isOwner() ? 'Grouped by the folder they came from. Open one to set the place of all its photos, or of some.' : 'Do you know where these were taken? Open a photo and suggest a place. The owner approves each one.'),
       h('.places', {}, unplaced.map((g) => card(groupName(g.key), g.count, h('img.map', { src: `/api/photos/${g.photo}/image`, alt: '', loading: 'lazy' }), () => go('unplaced', g.key))))) : '');
 }
@@ -1061,24 +1061,93 @@ function coordinates(text) {
 // Whether text is an address, with a number or a street, and not just a name.
 const isAddress = (text) => /\p{L}/u.test(text) && (/\d/.test(text) || /\b(street|ave|avenue|rd|road|ln|lane|dr|drive|blvd|boulevard|hwy|highway|court|ct|circle)\b|\bst\b\.?\s*(,|$)/i.test(text));
 
+let leaflet;
+// The library that shows a map to move around, which is only fetched when somebody opens one.
+const loadLeaflet = () => (leaflet ??= new Promise((ready, failed) => {
+  const script = h('script', { src: 'leaflet/leaflet.js', onload: () => ready(window.L), onerror: () => { leaflet = null; script.remove(); failed(new Error('The map could not be loaded.')); } });
+  document.head.append(h('link', { rel: 'stylesheet', href: 'leaflet/leaflet.css' }), script);
+}));
+
+// The two kinds of map to put a pin on. Both give the same few functions, call `moved` when there is a pin or it moves,
+// and `failed` with what went wrong.
+async function openStreetMap(view, { lat, lon, zoom, moved, failed }) {
+  const L = await loadLeaflet(), map = L.map(view, { worldCopyJump: true }).setView([lat, lon], zoom);
+  let marker = null;
+  const plain = (at) => { const { lat, lng } = at.wrap(); return { lat, lon: lng }; };
+  const put = (place) => {
+    if (marker) marker.setLatLng([place.lat, place.lon]);
+    else marker = L.marker([place.lat, place.lon], { draggable: true, autoPan: true, title: 'The pin', alt: 'The pin', icon: L.divIcon({ className: 'map-pin', iconSize: [30, 42], iconAnchor: [15, 41], html: '<svg viewBox="-10 -24 20 25" aria-hidden="true"><path d="M0 0C-3-6-8-9-8-14A8 8 0 1 1 8-14C8-9 3-6 0 0Z"/><circle cy="-14" r="2.8"/></svg>' }) }).addTo(map);
+    moved();
+  };
+  // OpenStreetMap wants to know which site shows its map.
+  L.tileLayer(state.library.map.tiles, { maxZoom: 19, referrerPolicy: 'strict-origin-when-cross-origin', attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors' })
+    .on('tileerror', () => failed('Parts of the map could not be loaded. Check the internet connection.')).addTo(map);
+  map.on('click', (event) => put(plain(event.latlng)));
+  return { show: (place, near) => map.setView([place.lat, place.lon], near), put, middle: () => plain(map.getCenter()), pin: () => marker && plain(marker.getLatLng()), close: () => map.remove() };
+}
+
+async function googleMap(view, options) {
+  const frame = h('iframe', { src: 'google-map.html', title: 'Map' });
+  await new Promise((loaded) => { frame.addEventListener('load', loaded, { once: true }); view.append(frame); });
+  return frame.contentWindow.openMap({ ...options, key: state.library.map.google });
+}
+
+// A map to put a pin on. `start` is the pin so far, and `address` the address that it can keep. Gives the new pin and
+// whether to keep the address, or null if the box was closed.
+function pinOnMap(start, address) {
+  return new Promise((done) => {
+    const box = h('dialog.pin-map', { 'aria-label': 'Put a pin on the map' }), view = h('div.canvas'), hint = h('p.small.muted.wrap', { 'aria-live': 'polite' }, 'Opening the map…');
+    const find = h('input.field', { type: 'search', maxLength: 100, autocomplete: 'off', placeholder: 'Go to a town or place', 'aria-label': 'Go to a town or place' }), results = h('.results');
+    const keep = address && h('label.check', {}, h('input', { type: 'checkbox', checked: true }), `Keep the address “${address}”`);
+    let map = null, result = null, timer, turn = 0;
+    const use = button('Use this pin', () => { const { lat, lon } = map.pin(); result = { lat: +lat.toFixed(6), lon: +lon.toFixed(6), keep: Boolean(keep && keep.firstChild.checked) }; box.close(); }, 'button.primary', { disabled: true });
+    const middle = button('Pin the middle of the map', () => map.put(map.middle()), 'button', { disabled: true });
+    const moved = () => { hint.textContent = 'Drag the pin, or click another spot, to move it.'; use.disabled = false; }, failed = (text) => { hint.textContent = text; };
+    box.append(h('.stack', {}, h('.spread', {}, h('h2', {}, 'Put a pin on the map'), button('Close', () => box.close(), 'link')), h('.goto', {}, find, results), view, hint, keep || '', h('.row', {}, use, middle)));
+    find.addEventListener('input', () => {
+      const mine = ++turn, q = find.value.trim();
+      clearTimeout(timer);
+      if (q.length < 2) return results.replaceChildren();
+      timer = setTimeout(async () => {
+        const found = await api('GET', '/places?' + new URLSearchParams({ q })).catch((error) => { failed(error.message); return null; });
+        if (mine !== turn || !found) return;
+        const go = (p) => { find.value = ''; results.replaceChildren(); map?.show(p, p.used ? 16 : 13); }, spots = found.filter((p) => p.lat !== null).slice(0, 6);
+        results.replaceChildren(...(spots.length ? spots.map((p) => h('button', { type: 'button', onclick: () => go(p) }, p.label)) : [h('p.small.muted', {}, 'No town or place with that name')]));
+      }, 200);
+    });
+    find.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); results.querySelector('button')?.click(); } });
+    box.addEventListener('close', () => { clearTimeout(timer); turn = -1; map?.close(); box.remove(); done(result); });
+    document.body.append(box);
+    box.showModal();
+    const most = state.library.places.filter((p) => p.lat !== null).sort((a, b) => b.count - a.count)[0];
+    const from = start ? { ...start, zoom: 16 } : most ? { lat: most.lat, lon: most.lon, zoom: 9 } : { lat: 39, lon: -96, zoom: 4 };
+    (state.library.map.google ? googleMap : openStreetMap)(view, { ...from, moved, failed }).then((opened) => {
+      if (!box.isConnected) return opened.close();
+      map = opened;
+      middle.disabled = false;
+      if (start) map.put(start);
+      else hint.textContent = 'Move the map to where the photo was taken and click the spot.';
+    }).catch((error) => failed(error.message));
+  });
+}
+
 // A place editor: a pin, from an address, a town or coordinates, and a name, or both from a place used before. `value()`
 // returns the place, after looking up an address that nobody chose yet, and `said()` what was found for it. The address
 // is kept beside the name, which is only what people call the place.
 function placeEditor(start) {
   let pin = start && start.lat !== null ? { lat: start.lat, lon: start.lon } : null, timer, turn = 0;
-  let area = start?.area, shown = {}, address = start?.address || '', addressed = address || null, said = ''; // the list, the address of the pin, what was looked up, and what was found
+  // Places from before the address was kept apart have it as their name.
+  const HOUSE = /^\d+\w?\s/, old = !start?.address && HOUSE.test(start?.name || '');
+  let area = start?.area, shown = {}, address = (old ? start.name : start?.address) || '', addressed = address || null, said = ''; // the list, the address of the pin, what was looked up, and what was found
   const results = h('.results'), note = h('p.small.muted.wrap', { 'aria-live': 'polite' });
-  const where = h('input.field', { id: 'place-where', value: address || start?.pin || '', maxLength: 200, autocomplete: 'off', placeholder: '412 Maple St, Dayton, Ohio' });
-  const name = h('input.field', { id: 'place-name', value: start?.name || '', maxLength: 200, autocomplete: 'off', placeholder: "Grandma's house" });
-  // A name that is an address, as places had before the address was kept apart, is wrong when the pin moves.
-  const clearOld = () => { if (name.value === start?.name && /^\d+\w?\s/.test(name.value)) name.value = ''; };
+  const where = h('input.field', { id: 'place-where', value: address || (!start?.pin || start.pin.startsWith('Near ') ? '' : start.pin), maxLength: 200, autocomplete: 'off', placeholder: '412 Maple St, Dayton, Ohio' });
+  const name = h('input.field', { id: 'place-name', value: (!old && start?.name) || '', maxLength: 200, autocomplete: 'off', placeholder: "Grandma's house" });
   const pick = (place) => {
     pin = place.lat === null ? null : { lat: place.lat, lon: place.lon };
     address = place.address || '';
     area = place.area;
-    where.value = addressed = address || place.pin;
+    where.value = addressed = address || (place.pin.startsWith('Near ') ? `${place.lat}, ${place.lon}` : place.pin);
     if (place.used) name.value = place.name;
-    else clearOld();
     said = '';
     results.replaceChildren();
     note.textContent = '';
@@ -1091,16 +1160,15 @@ function placeEditor(start) {
     const used = found.filter((p) => p.used && (q || p.name !== start?.name || p.pin !== start?.pin)), towns = found.filter((p) => !p.used);
     if (q) shown = { q, used, towns };
     const group = (heading, list) => (list.length ? [h('p.small.muted', {}, heading), ...list.map((p) => h('button', { type: 'button', onclick: () => pick(p) }, p.label,
-      p.used && h('span.small.muted', {}, [p.name && p.address, p.label !== p.pin && p.pin, plural(p.used, 'photo')].filter(Boolean).join(', '))))] : []);
+      p.used && h('span.small.muted', {}, [p.name && p.address, pinText(p), plural(p.used, 'photo')].filter(Boolean).join(', '))))] : []);
     results.replaceChildren(...group('Used before', used), ...group('Towns', towns),
       ...(q.length > 3 && /\p{L}/u.test(q) ? [h('p.small.muted', {}, 'Address'), h('button', { type: 'button', onclick: () => attempt(() => lookUp(q)) }, `Look up “${q}”`, state.library.lookup && h('span.small.muted', {}, 'Asks OpenStreetMap and the U.S. Census Bureau'))] : []));
-    note.textContent = '';
+    note.textContent = pin && !where.value ? `The pin is at ${pin.lat}, ${pin.lon}. Enter an address to move it there.` : '';
   };
   // Takes an address with the pin that was found for it.
   const HOW = { house: 'The pin is on this address', estimated: 'The pin is about where this number is on the street', street: 'The pin is on the street, because the house was not found', place: 'The pin is on', town: 'The pin is in the middle of' };
   const take = (choice, problem) => {
     pin = choice.lat === null ? null : { lat: choice.lat, lon: choice.lon };
-    clearOld();
     // Without a pin, words that are not an address are just what the place is called.
     const called = choice.how === 'none' && !name.value.trim() && !isAddress(choice.name);
     address = called ? '' : choice.name;
@@ -1161,14 +1229,30 @@ function placeEditor(start) {
     if (!pin && !address && !name.value.trim()) throw new Error('Enter an address, a town or a name.');
     return { name: name.value, address, area, lat: pin?.lat ?? null, lon: pin?.lon ?? null };
   };
+  const byMap = state.library.map && button('Find it on a map', () => attempt(async () => {
+    const typed = where.value.trim(), known = address || (isAddress(typed) && !coordinates(typed) ? typed : ''), spot = await pinOnMap(pin, known);
+    if (!spot) return;
+    clearTimeout(timer);
+    turn += 1;
+    pin = { lat: spot.lat, lon: spot.lon };
+    if (spot.keep && known !== address) area = null; // it was never looked up
+    address = spot.keep ? known : '';
+    if (!spot.keep) area = null;
+    where.value = addressed = address || `${pin.lat}, ${pin.lon}`;
+    said = '';
+    results.replaceChildren();
+    note.textContent = 'Using the pin that you put on the map. Save to keep it.';
+  }), 'button', { style: 'align-self: flex-start' });
   look(turn, '');
-  const node = h('.stack', {}, labelled('Address, town or place used before, or coordinates', where), results, note, labelled('Name, if you want one', name));
+  const node = h('.stack', {}, labelled('Address, town or place used before, or coordinates', where), byMap || '', results, note, labelled('Name, if you want one', name));
   return { node, value, said: () => said };
 }
 
 const mapLink = (place) => place.lat !== null && h('a.link', { href: `https://www.openstreetmap.org/?mlat=${place.lat}&mlon=${place.lon}#map=13/${place.lat}/${place.lon}`, target: '_blank', rel: 'noreferrer' }, 'Open map');
-const pinText = (place) => (place.central ? `Pin in the middle of ${place.pin}` : place.pin);
-const placeDetail = (place) => place.label !== place.pin && [place.name && place.address, place.pin && pinText(place)].filter(Boolean).map((text) => h('p.small.muted.wrap', {}, text));
+// What to say about a pin. With an exact address there is nothing to add, and without one only the closest town is known.
+const onlyNear = (place) => !place.address && place.pin.startsWith('Near ') && (place.label ?? place.name) === place.pin;
+const pinText = (place) => (onlyNear(place) ? 'No address yet, so this is the closest town' : place.central && (place.label ?? place.name) !== place.pin ? `Pin in the middle of ${place.pin}` : '');
+const placeDetail = (place) => [place.name && place.address, pinText(place)].filter(Boolean).map((text) => h('p.small.muted.wrap', {}, text));
 
 function placeSection(photo, pending) {
   const editing = state.edit?.place, place = photo.location, editor = editing && placeEditor(place);
