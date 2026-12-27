@@ -62,6 +62,13 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
 - **Changes to review** holds every photo with a suggestion. Each change can be undone
   from the message that follows it.
 
+### Changes to many photos
+
+Setting the place, date or person of many photos, editing a place, renaming a person, naming a face everywhere and
+deleting for good are done by the server. You can go on or close the page, and it also goes on after a restart. The lower
+left shows how far it is, with **Stop**, and then what was done, with **Undo** where that is possible. If something goes
+wrong with a photo, the others are still done, and **Why?** says which photo it was and lets you try again.
+
 ### Deleting photos
 
 The owner can delete a photo with **Delete photo** below its details, or many with **Select** and **Delete**. They go to
@@ -90,8 +97,8 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed, but 
 - **Faces to name** lists people without a name, those in the most photos first. Naming a face names
   that person in every photo where they are recognized, and in new photos later. Undo takes it all back.
 - If it is less sure, it asks, for example **Mary?**, and nothing is written until you agree. The green
-  check says yes. The red x says no, and that name is not suggested for that face again.
-  After a second no, no more names are suggested for that face, and you can still type one.
+  check says yes. The red x says no. No other name is suggested for that face then, and you can still
+  type one.
 - In an enlarged photo, click a name on a frame to type another one, or to remove the name when you do not know yet who
   it is. The small **✕** on the corner of a frame removes a
   face that is not one, or that does not matter. The picture itself is not changed.
@@ -100,8 +107,9 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed, but 
   Faces that are there already, or that you removed, stay as they are. Both go ahead of the work on other photos.
 - A name you gave or confirmed never changes by itself, not when faces are looked for again and not when someone else
   is named. Only you change it. The same goes for a face you removed.
-- **Faces to confirm** goes through the photos with unnamed faces one by one, those with a suggested name first.
-  **Next** skips a photo until another time, and **Leave unnamed** is for strangers, who are not asked about again.
+- **Faces to confirm**, at the bottom of the **People** page, goes through the photos with unnamed faces one by one,
+  those with a suggested name first. **Next** skips a photo until another time, and **Leave unnamed** is for strangers,
+  who are not asked about again.
 - Naming or changing a face inside a photo changes only that photo, and the app never uses that face to
   tag others. **Name in all photos instead** names it everywhere. Removing a person with **✕** is also for
   that photo only, and that face is not given the name again.

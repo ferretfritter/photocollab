@@ -43,18 +43,13 @@ function toast(text, undo) {
   clearTimeout(toastTimer);
   const clear = () => $('#toast').replaceChildren();
   $('#toast').replaceChildren(h('span', {}, text),
-    undo ? button('Undo', () => attempt(async () => { clear(); if (typeof undo === 'function') await undo(); else await undoAll(undo); toast('Undone.'); await refresh(); }), 'undo') : '',
+    undo ? button('Undo', () => attempt(async () => { clear(); if (await (typeof undo === 'function' ? undo() : undoAll(undo)) === LATER) return; toast('Undone.'); await refresh(); }), 'undo') : '',
     button('Close', clear, 'close'));
   toastTimer = setTimeout(clear, undo ? 20000 : 8000);
 }
 
-// The newest changes go first, a few at a time because each writes a file.
-async function undoAll(ids) {
-  for (let end = ids.length; end > 0; end -= 25) {
-    if (ids.length > 25) toast(`Undoing: ${plural(end, 'photo')} left.`);
-    await api('POST', '/undo', { ids: ids.slice(Math.max(0, end - 25), end) });
-  }
-}
+const undoAll = (ids) => api('POST', '/undo', { ids });
+const LATER = 'later'; // what an undo returns if it is a task, which says itself when it is done
 
 // ---- state ----------------------------------------------------------------
 
@@ -62,9 +57,14 @@ const state = {
   user: null, library: null, view: 'all', value: '', q: '', sort: 'taken', down: false, searchSort: 'match', guessed: 0,
   photos: [], total: 0, photo: null, big: false, selecting: false, selected: new Set(), anchor: null, edit: null,
   before: null, faces: [], face: null, // the faces to name on the People page, and the one whose photos are shown
+  waiting: { photos: [], total: 0 }, // the first photos with faces to confirm, on the People page
+  fromPeople: false, // whether going through them was started there, to return there
   queue: null, // the photos to go through in Faces to confirm, in a fixed order, so that answers do not move them
   again: [], // photos where faces are being looked for again, or were a moment ago
   unplaced: [], // groups of photos without a place, on the Places page
+  following: new Map(), // the tasks that were not finished yet, and what this page does after each
+  stale: false, // whether a task changed what is shown while the screen could not be drawn again
+  loading: '', // 'wait' while a page is being fetched, 'failed' if that did not work
   find: '', // what is typed in the search box of the People or Places page
 };
 const sortedBy = () => (state.q ? state.searchSort : state.sort); // a search starts with the best matches
@@ -83,7 +83,7 @@ let listRequest = 0;
 async function loadPhotos({ more, until, all } = {}) {
   if (onPeople()) return loadFaces();
   if (onPlaces()) return loadUnplaced();
-  if (onSettings()) { Object.assign(state, { photos: [], total: 0 }); return true; }
+  if (onSettings()) { Object.assign(state, { photos: [], total: 0, loading: '' }); return true; }
   const request = ++listRequest, want = all ? Infinity : more ? state.photos.length + 200 : Math.max(200, state.photos.length);
   let photos = more ? state.photos : [], total, guessed, before;
   do {
@@ -95,22 +95,22 @@ async function loadPhotos({ more, until, all } = {}) {
     photos = photos.concat(result.photos.filter((p) => !known.has(p.id)));
     ({ total, guessed } = result);
   } while (photos.length > before && photos.length < total && (until ? !photos.some((p) => p.id === until) : photos.length < want));
-  Object.assign(state, { photos, total, guessed });
+  Object.assign(state, { photos, total, guessed, loading: '' });
   return true;
 }
 
 async function loadFaces(more) {
   const request = ++listRequest, limit = Math.min(500, Math.max(60, state.faces.length + (more ? 60 : 0)));
-  const result = await api('GET', `/faces?limit=${limit}`);
+  const [result, waiting] = await Promise.all([api('GET', `/faces?limit=${limit}`), maySuggest() ? api('GET', '/photos?view=unnamed&limit=12') : { photos: [], total: 0 }]);
   if (request !== listRequest) return false;
-  Object.assign(state, { faces: result.faces, facesTotal: result.total, photos: [], total: 0 });
+  Object.assign(state, { waiting, faces: result.faces, facesTotal: result.total, photos: [], total: 0, loading: '' });
   return true;
 }
 
 async function loadUnplaced() {
   const request = ++listRequest, unplaced = maySuggest() ? await api('GET', '/places/missing') : [];
   if (request !== listRequest) return false;
-  Object.assign(state, { unplaced, photos: [], total: 0 });
+  Object.assign(state, { unplaced, photos: [], total: 0, loading: '' });
   return true;
 }
 
@@ -139,7 +139,7 @@ async function refresh() {
 const clearSearch = () => { if ($('#search')) $('#search').value = ''; };
 
 async function go(view, value = '') {
-  Object.assign(state, { view, value: String(value), q: '', find: '', big: false, selecting: false, photos: [], photo: null, queue: null });
+  Object.assign(state, { view, value: String(value), q: '', find: '', big: false, selecting: false, photos: [], photo: null, face: null, queue: null });
   state.selected.clear();
   clearSearch();
   $('.left')?.classList.remove('open');
@@ -163,13 +163,25 @@ function showInAll(id) {
   });
 }
 
+// Fetches the page that was chosen. The left pane shows the choice at once, and if it takes a moment, the page says so.
+let reloads = 0;
 async function reload() {
-  await attempt(async () => {
+  const one = ++reloads, shell = $('.app');
+  state.loading = 'wait';
+  if (shell) renderNav();
+  const slow = setTimeout(() => { if (shell && one === reloads && state.loading) render(); }, 150);
+  try {
     if (!await loadPhotos()) return;
+    clearTimeout(slow);
     await loadPhoto(state.photos.some((p) => p.id === state.photo?.id) ? state.photo.id : null);
     render();
     $('main').scrollTop = 0;
-  });
+  } catch (error) {
+    toast(error.message);
+    if (one !== reloads || !state.user) return;
+    state.loading = 'failed';
+    render();
+  } finally { clearTimeout(slow); }
 }
 
 async function open(id) {
@@ -212,7 +224,7 @@ async function boot() {
 
 // ---- layout ---------------------------------------------------------------
 
-const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', unnamed: 'Faces to confirm', loose: 'Not in an album', deleted: 'Recently deleted', people: 'People', places: 'Places', settings: 'Settings', face: state.face?.name ?? 'Who is this?' });
+const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', unnamed: 'Faces to confirm', deleted: 'Recently deleted', people: 'People', places: 'Places', settings: 'Settings', face: state.face?.name ?? 'Who is this?' });
 
 function title() {
   if (state.q) return `Results for "${state.q}"`;
@@ -251,7 +263,6 @@ function renderNav() {
   const lib = state.library, nav = $('.lists'), top = nav.scrollTop;
   const item = (text, count, view, value = '', hot, face) => h('button.nav', { type: 'button', 'aria-current': String(!state.q && state.view === view && state.value === String(value)), onclick: () => go(view, value) },
     face && faceImage(face), h('span.name', {}, text), h('span.count' + (hot && count ? '.hot' : ''), {}, count.toLocaleString()));
-  const unnamedItem = () => { const node = item(TITLES().unnamed, lib.unnamed, 'unnamed'); if (onUnnamed()) node.setAttribute('aria-current', 'true'); return node; };
   const section = (heading, items, extra) => (items.length || extra) && h('section', {}, h('.heading', {}, heading, extra), items);
   const page = (text, count, view, inside) => { const node = item(text, count, view); if (!state.q && inside.includes(state.view)) node.setAttribute('aria-current', 'true'); return node; };
   // A list that opens and closes. Closed, it still shows the entry being looked at.
@@ -264,8 +275,8 @@ function renderNav() {
   const decades = new Map();
   for (const y of lib.years) { const name = `${Math.floor(y.year / 10)}0s`; decades.set(name, [...(decades.get(name) || []), y]); }
   nav.replaceChildren(button('Close', () => $('.left').classList.remove('open'), 'button.phone'),
-    h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), maySuggest() && (lib.unnamed > 0 || state.view === 'unnamed') && unnamedItem(), isOwner() && item('Not in an album', lib.loose, 'loose'), isOwner() && (lib.deleted > 0 || state.view === 'deleted') && item(TITLES().deleted, lib.deleted, 'deleted')),
-    h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced'])),
+    h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), isOwner() && (lib.deleted > 0 || state.view === 'deleted') && item(TITLES().deleted, lib.deleted, 'deleted')),
+    h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face', 'unnamed']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced'])),
     section('Albums', lib.albums.map((a) => item(a.name, a.count, 'album', a.id)), isOwner() && button('New album', newAlbum, 'link')) || '',
     lib.years.length ? h('section', {}, fold('heading', 'Years', 0, [...decades].map(([name, years]) => h('.decade', {},
       fold('nav', name, years.reduce((sum, y) => sum + y.count, 0), years.map((y) => item(String(y.year), y.count, 'year', y.year))))), 'yes')) : '');
@@ -280,6 +291,10 @@ function sharedWith(album) {
 
 function renderMain() {
   const main = $('main'), top = main.scrollTop, album = !state.q && state.view === 'album' && state.library.albums.find((a) => a.id === +state.value);
+  if (state.loading) {
+    return main.replaceChildren(h('.titlebar', {}, h('h2', {}, title())), h('.empty', { role: 'status' }, state.loading === 'wait'
+      ? h('.stack.waiting', {}, h('strong', {}, 'Loading...'), h('progress', { 'aria-hidden': 'true' })) : h('.stack.waiting', {}, h('strong', {}, 'This page could not be loaded'), button('Try again', reload))));
+  }
   if (state.big && state.photo) return main.replaceChildren(bigView());
   if (onSettings()) return main.replaceChildren(settingsView());
   if (onPeople() || onPlaces()) {
@@ -328,14 +343,18 @@ const sifted = (...parts) => { const page = h('div', {}, ...parts, h('p.muted', 
 const card = (name, count, picture, onclick, more) => h('button', { type: 'button', 'data-name': [name, more].filter(Boolean).join(' '), onclick }, picture, h('strong', {}, name), more && h('span.small', {}, more), h('span.small.muted', {}, plural(count, 'photo')));
 
 function peopleView() {
-  const { people, finder } = state.library, faces = maySuggest() ? state.library.faces : 0, more = state.faces.length < Math.min(500, state.facesTotal);
+  const { people, finder } = state.library, { waiting } = state, faces = maySuggest() ? state.library.faces : 0, more = state.faces.length < Math.min(500, state.facesTotal);
   const portrait = (id, name) => (id ? h('img', { src: `/api/faces/${id}/image`, alt: '', loading: 'lazy' }) : h('span.initial', { 'aria-hidden': 'true' }, [...name][0]));
-  return sifted(finderBar('People', plural(people.length, 'person', 'people'), faces > 0 && button(`Faces to name (${faces.toLocaleString()})`, () => $('#to-name').scrollIntoView())),
+  return sifted(finderBar('People', plural(people.length, 'person', 'people'), faces > 0 && button(`Faces to name (${faces.toLocaleString()})`, () => $('#to-name').scrollIntoView()),
+    waiting.total > 0 && button(`Faces to confirm (${waiting.total.toLocaleString()})`, () => $('#to-confirm').scrollIntoView())),
     people.length ? h('.faces', {}, people.map((p) => card(p.name, p.count, portrait(p.face, p.name), () => go('person', p.id))))
       : h('p.muted', {}, maySuggest() ? 'No one is named yet. Name a face, or open a photo and add a person.' : 'No one is named yet.'),
     faces > 0 || (finder?.running && maySuggest()) ? h('section', { id: 'to-name' }, h('h3', {}, 'Faces to name'), h('p.muted', {}, !state.faces.length ? 'Photos are still being looked at.' : isOwner() ? 'Name a face once and it is named in every photo where it is recognized.' : 'Do you know who this is? The owner approves each name.'),
       h('.faces', {}, state.faces.map((f) => { const node = card(f.guess ? `${f.guess}?` : 'Who is this?', f.photos, portrait(f.id), () => go('face', f.id)); if (!f.guess) { node.dataset.name = ''; return node; } delete node.dataset.name; return h('.asked', { 'data-name': f.guess }, node, yesOrNo(f, true)); })),
-      more && button('Show more', () => attempt(async () => { if (await loadFaces(true)) renderMain(); }), 'button', { style: 'margin-top: 18px' })) : '');
+      more && button('Show more', () => attempt(async () => { if (await loadFaces(true)) renderMain(); }), 'button', { style: 'margin-top: 18px' })) : '',
+    waiting.total > 0 ? h('section', { id: 'to-confirm' }, h('.titlebar', {}, h('div', {}, h('h3', {}, 'Faces to confirm'), h('p.muted', {}, `${plural(waiting.total, 'photo has', 'photos have')} faces without a name. Go through them one photo at a time, those with a suggested name first.`)),
+      waiting.total > waiting.photos.length && button(`See all ${waiting.total.toLocaleString()} photos`, () => go('unnamed')), button('Start', () => attempt(() => goThrough(waiting.photos[0].id)), 'button.primary')),
+    h('.grid', {}, waiting.photos.map(tile))) : '');
 }
 
 // The little map of a place. Its colors are in style.css, so it follows dark and light mode.
@@ -417,7 +436,8 @@ const groupName = (key) => (isOwner() ? key.replace(/\/$/, '').replaceAll('/', '
 
 const placeGroup = () => attempt(async () => {
   if (!await loadPhotos({ all: true })) return;
-  bulkPlace(state.photos.map((p) => p.id), async (text, undo) => { state.library = await api('GET', '/library'); await go('places'); toast(text, undo); });
+  const folder = state.value;
+  bulkPlace(state.photos.map((p) => p.id), () => {}, async () => { if (state.view !== 'unplaced' || state.q || state.value !== folder || !free()) return false; await go('places'); return true; });
 });
 
 // Changes the name and the location of a place in all its photos. With the name or the location of another place it
@@ -436,14 +456,12 @@ function editPlace() {
       const location = other ? { name: other.title, address: other.address, area: other.area, lat: other.lat, lon: other.lon } : now;
       // Pins that are not exactly the same, such as all those near a town, only change when the location does.
       const change = moved || other?.lat || other?.address ? { location } : { place_name: location.name };
-      const ids = await api('GET', '/places/photos?' + new URLSearchParams({ name: place.name }));
-      const changes = (await inBatches(ids, async (batch) => { const done = await api('POST', '/photos/change', { ids: batch, ...change }); if (ids.length > 25) submit.textContent = `Saved ${Math.min(ids.length, ids.indexOf(batch[0]) + 25).toLocaleString()} of ${ids.length.toLocaleString()}`; return done; })).flatMap((r) => r.changes);
+      const name = location.name.trim() || location.address, here = (at) => state.view === 'place' && !state.q && state.value === at;
+      // To the place as it is called now, for someone who is still looking at it.
+      const move = (from, to) => async () => { if (!here(from) || !free()) return false; await (to ? go('place', to) : go('places')); return true; };
+      await startTask('change', { place: place.name, ...change }, { also: editor.said(), after: move(state.value, name), undone: name && move(name, place.name) });
       box.close();
-      state.library = await api('GET', '/library');
-      const name = location.name.trim() || location.address;
-      await (name ? go('place', name) : go('places'));
-      toast(`Saved the place of ${plural(changes.length, 'photo')}. ${editor.said()}`.trim(), async () => { await undoAll(changes); state.library = await api('GET', '/library'); if (name) state.value = place.name; });
-    } catch (x) { error.textContent = x.message; submit.disabled = false; submit.textContent = 'Save'; }
+    } catch (x) { error.textContent = x.message; submit.disabled = false; }
   };
   const submit = h('button.button.primary', { type: 'submit', style: 'align-self: flex-start' }, 'Save');
   const box = dialog('Edit place', h('form.stack', { onsubmit: save }, editor.node, h('p.small.muted', {}, `This is saved in ${place.count === 1 ? 'the photo' : `all ${plural(place.count, 'photo')}`} of this place. A new location moves the pin in ${place.count === 1 ? 'it' : 'each of them'}.`), error, submit));
@@ -457,18 +475,6 @@ function placesView() {
       h('.places', {}, unplaced.map((g) => card(groupName(g.key), g.count, h('img.map', { src: `/api/photos/${g.photo}/image`, alt: '', loading: 'lazy' }), () => go('unplaced', g.key))))) : '');
 }
 
-// Names a face here and in every other photo with it, a few photos at a time.
-async function nameEverywhere(id, name) {
-  const changes = [];
-  for (let left = 1; left;) {
-    const result = await api('POST', `/faces/${id}/name`, { name });
-    changes.push(...result.changes);
-    left = result.changes.length ? result.left : 0;
-    if (left) toast(`Naming ${name}: ${plural(left, 'photo')} left.`);
-  }
-  return changes;
-}
-
 // Names a face in its own photo, or its whole group with `all`. A relative suggests it.
 async function giveName(face, name, all) {
   if (!isOwner()) {
@@ -476,23 +482,23 @@ async function giveName(face, name, all) {
     await refresh();
     return toast('Sent to the owner for approval.');
   }
-  const changes = all ? await nameEverywhere(face.id, name) : (await api('POST', `/faces/${face.id}/name`, { name, only: true })).changes;
+  const { changes, task } = await api('POST', `/faces/${face.id}/name`, { name, only: !all });
   if (state.view === 'face' && !all && +state.value === face.id) { // this page is about the others now
     const other = state.photos.find((p) => p.face && p.face.id !== face.id);
     await (other ? go('face', other.face.id) : go('people'));
   } else if (state.view === 'face' && all) { state.library = await api('GET', '/library'); const person = state.library.people.find((p) => p.name.toLowerCase() === name.toLowerCase()); if (person) await go('person', person.id); } else await refresh();
   if (state.big) $('.right').classList.remove('open'); // on a phone, back to the photo
-  toast(all ? `${name} is named in ${plural(changes.length, 'photo')}.` : `Saved as ${name}, in this photo only.`, changes.length ? changes : undefined);
+  if (task) await follow(task);
+  else toast(all ? `${name} is named in ${plural(changes.length, 'photo')}.` : `Saved as ${name}, in this photo only.`, changes.length ? changes : undefined);
 }
 
 // Says that a face is not who the app thinks, and then asks who it is, on the frame itself if the answer was given there.
 async function notThem(face, all, onFrame) {
-  const name = face.guess, { ids, enough } = await api('POST', `/faces/${face.id}/reject`, { name, everyone: all });
+  const name = face.guess, { ids } = await api('POST', `/faces/${face.id}/reject`, { name, everyone: all });
   await refresh();
-  toast(enough ? 'No more names will be suggested for this face.' : `You will not be asked again whether this is ${name}.`, () => api('POST', '/faces/unreject', { name, ids }));
-  if (onFrame) { // another guess gets its own answer
-    if (!state.photo?.faces.find((f) => f.id === face.id)?.guess) typeNameOf(face.id);
-  } else if (!all && state.photo?.id === face.photo) edit({ face: face.id });
+  toast('No more names will be suggested for this face.', () => api('POST', '/faces/unreject', { name, ids }));
+  if (onFrame) typeNameOf(face.id);
+  else if (!all && state.photo?.id === face.photo) edit({ face: face.id });
   if (all && state.view === 'face') $('#group-name')?.focus();
 }
 
@@ -731,9 +737,17 @@ const unnamedTools = () => [h('.choices', { role: 'group', 'aria-label': 'Which 
 const waitingPhotos = async () => (await api('GET', `/faces/photos?guesses=${onlyGuesses()}`)).ids;
 
 async function goThrough(id) {
-  state.queue = await waitingPhotos();
+  const queue = await waitingPhotos();
+  Object.assign(state, { queue, fromPeople: onPeople(), view: 'unnamed' });
   if (!state.queue.includes(id)) state.queue.unshift(id);
   await showBig(id);
+}
+
+// Goes back to where going through the photos was started.
+async function stopGoing() {
+  if (!state.fromPeople) return go('unnamed', state.value);
+  await go('people');
+  $('#to-confirm')?.scrollIntoView();
 }
 
 // The next photo that still needs an answer. Photos that were skipped stay in the list for another time.
@@ -742,7 +756,7 @@ async function nextUnnamed() {
   state.queue.push(...waiting.filter((id) => !known.has(id)));
   const next = state.queue.slice(state.queue.indexOf(state.photo.id) + 1).find((id) => now.has(id));
   if (next) return open(next);
-  await go('unnamed', state.value);
+  await stopGoing();
   toast(waiting.length ? `That was the last one. ${plural(waiting.length, 'photo still has', 'photos still have')} faces to confirm.` : 'All faces are done.');
 }
 
@@ -839,7 +853,7 @@ function letGo(event) {
 }
 
 async function choose(id, event) {
-  if (onUnnamed()) return attempt(() => goThrough(id));
+  if (onUnnamed() || onPeople()) return attempt(() => goThrough(id));
   if (!state.selecting) {
     await loadPhoto(id);
     markChosen();
@@ -857,8 +871,7 @@ async function choose(id, event) {
 
 // Deleted photos wait in Recently deleted, so this does not ask first.
 async function deletePhotos(ids) {
-  const gone = (await inBatches(ids, (batch) => api('POST', '/photos/delete', { ids: batch }), 500)).flatMap((r) => r.ids);
-  const undo = async () => { await inBatches(gone, (batch) => api('POST', '/photos/restore', { ids: batch }), 500); };
+  const { ids: gone } = await api('POST', '/photos/delete', { ids }), undo = () => api('POST', '/photos/restore', { ids: gone });
   return [`${gone.length === 1 ? 'The photo was' : `${plural(gone.length, 'photo')} were`} moved to Recently deleted.`, undo];
 }
 
@@ -869,21 +882,20 @@ async function deleteOne(photo) {
 }
 
 async function restorePhotos(ids) {
-  await inBatches(ids, (batch) => api('POST', '/photos/restore', { ids: batch }), 500);
+  await api('POST', '/photos/restore', { ids });
   return `${ids.length === 1 ? 'The photo is' : `${plural(ids.length, 'photo')} are`} back.`;
 }
 
-function eraseDialog(ids, done) {
+function eraseDialog(ids, given) {
   const many = ids.length > 1, error = h('p.error', { role: 'alert' });
   const sure = button(`Delete ${many ? plural(ids.length, 'photo') : 'it'} for good`, async () => {
     sure.disabled = true;
     try {
-      await inBatches(ids, async (batch) => { const { erased } = await api('POST', '/photos/erase', { ids: batch }); count += erased; if (many) sure.textContent = `Deleted ${count.toLocaleString()} of ${ids.length.toLocaleString()}`; });
+      await startTask('erase', { ids });
       box.close();
-      await attempt(() => done(`${plural(count, 'photo')} deleted for good.`));
+      given?.();
     } catch (x) { error.textContent = x.message; sure.disabled = false; }
   }, 'button.danger');
-  let count = 0;
   const box = dialog('Delete for good?', h('p', {}, `${many ? `These ${plural(ids.length, 'photo')}` : 'This photo'} and all names, dates and comments on ${many ? 'them' : 'it'} will be removed from PhotoCollab. This cannot be undone.`),
     h('p.muted', {}, `The original${many ? 's stay' : ' stays'} in your photo folder, and will not be copied in again.`), error, h('.row', {}, sure, button('Cancel', () => box.close())));
 }
@@ -892,26 +904,21 @@ function selectionBar() {
   const ids = [...state.selected], none = !ids.length, album = !state.q && state.view === 'album' && +state.value;
   const add = h('select.field', { id: 'add-to-album', style: 'width: auto', disabled: none, 'aria-label': 'Add to album', onchange: () => attempt(async () => {
     const chosen = state.library.albums.find((a) => a.id === +add.value);
-    await inBatches(ids, (batch) => api('PATCH', '/albums/' + chosen.id, { add: batch }));
+    await api('PATCH', '/albums/' + chosen.id, { add: ids });
     done(`Added ${plural(ids.length, 'photo')} to ${chosen.name}.`);
   }) }, h('option', { value: '' }, 'Add to album'), state.library.albums.map((a) => h('option', { value: a.id }, a.name)));
   const done = async (text, undo) => { state.selecting = false; state.selected.clear(); await refresh(); toast(text, undo); };
+  const given = () => { state.selecting = false; state.selected.clear(); renderMain(); }; // the rest is a task
   const start = [h('strong', {}, `${ids.length.toLocaleString()} selected`),
     button(`Select all ${state.total.toLocaleString()}`, () => attempt(async () => { if (!await loadPhotos({ all: true })) return; state.photos.forEach((p) => state.selected.add(p.id)); renderMain(); }))];
   if (onDeleted()) {
     return h('.selection.row', {}, start, button('Restore', () => attempt(async () => done(await restorePhotos(ids))), 'button', { disabled: none }),
-      button('Delete for good', () => eraseDialog(ids, done), 'button.danger', { disabled: none }));
+      button('Delete for good', () => eraseDialog(ids, given), 'button.danger', { disabled: none }));
   }
   return h('.selection.row', {}, start, add,
-    button('Set date', () => bulkDate(ids, done), 'button', { disabled: none }), button('Set place', () => bulkPlace(ids, done), 'button', { disabled: none }), button('Remove place', (e) => removePlaces(ids, done, e.target), 'button', { disabled: none }), button('Tag person', () => bulkPerson(ids, done), 'button', { disabled: none }),
-    album && button('Remove from album', () => attempt(async () => { await inBatches(ids, (batch) => api('PATCH', '/albums/' + album, { remove: batch })); await done(`Removed ${plural(ids.length, 'photo')} from the album.`); }), 'button', { disabled: none }),
+    button('Set date', () => bulkDate(ids, given), 'button', { disabled: none }), button('Set place', () => bulkPlace(ids, given), 'button', { disabled: none }), button('Remove place', (e) => removePlaces(ids, given, e.target), 'button', { disabled: none }), button('Tag person', () => bulkPerson(ids, given), 'button', { disabled: none }),
+    album && button('Remove from album', () => attempt(async () => { await api('PATCH', '/albums/' + album, { remove: ids }); await done(`Removed ${plural(ids.length, 'photo')} from the album.`); }), 'button', { disabled: none }),
     button('Delete', () => attempt(async () => done(...await deletePhotos(ids))), 'button.danger', { disabled: none }));
-}
-
-async function inBatches(ids, action, size = 25) {
-  const results = [];
-  for (let i = 0; i < ids.length; i += size) results.push(await action(ids.slice(i, i + size)));
-  return results;
 }
 
 async function showBig(id) { if (id !== state.photo?.id) await loadPhoto(id); state.big = true; $('.right').classList.remove('open'); render(); }
@@ -921,7 +928,7 @@ function bigView() {
   if (onUnnamed() && state.queue) {
     const place = state.queue.indexOf(state.photo.id), left = state.photo.faces.filter((f) => !f.name).length;
     const once = (action) => (event) => { event.target.disabled = true; return attempt(action).finally(() => { event.target.disabled = false; }); };
-    return h('.big', {}, h('.row', {}, button('Back to photos', () => go('unnamed', state.value)), h('span.muted.grow', {}, `${(place + 1).toLocaleString()} of ${state.queue.length.toLocaleString()}`),
+    return h('.big', {}, h('.row', {}, button(state.fromPeople ? 'Back to People' : 'Back to photos', stopGoing), h('span.muted.grow', {}, `${(place + 1).toLocaleString()} of ${state.queue.length.toLocaleString()}`),
       button('Details', () => $('.right').classList.add('open'), 'button.phone'), isOwner() && left > 0 && button(left < state.photo.faces.length ? 'Leave the rest unnamed' : left > 1 ? 'Leave all unnamed' : 'Leave unnamed', once(leaveRest)),
       button('Previous', once(() => open(state.queue[place - 1])), 'button', { disabled: place < 1 }), button('Next', once(nextUnnamed), 'button.primary')), picture(), missingFaces(state.photo));
   }
@@ -1124,19 +1131,17 @@ function renderDetails() {
 function deletedSection(photo) {
   const done = async (text) => { await refresh(); toast(text); };
   return h('section', {}, h('h3', {}, 'Deleted'), h('p.muted', {}, [photo.date_label || 'No date yet', ...photo.people].join(', ')),
-    h('.row', {}, button('Restore', () => attempt(async () => done(await restorePhotos([photo.id]))), 'button.primary'), button('Delete for good', () => eraseDialog([photo.id], done), 'button.danger')));
+    h('.row', {}, button('Restore', () => attempt(async () => done(await restorePhotos([photo.id]))), 'button.primary'), button('Delete for good', () => eraseDialog([photo.id]), 'button.danger')));
 }
 
 const edit = (value) => { state.edit = value; renderDetails(); };
-const act = (action, text) => attempt(async () => { const result = await action(); await refresh(); toast(typeof text === 'function' ? text(result) : text, result?.changes ?? (result?.change ? [result.change] : undefined)); });
+const act = (action, text) => attempt(async () => { const result = await action(); await refresh(); if (result?.task) return follow(result.task); toast(typeof text === 'function' ? text(result) : text, result?.changes ?? (result?.change ? [result.change] : undefined)); });
 const wouldFile = (photo) => async (value) => 'Files as ' + (await api('POST', `/photos/${photo.id}/path`, { value })).path;
 
 function reviewSection(photo, pending) {
   const others = (s) => (photo.faces.find((f) => f.id === s.face && !f.name)?.photos ?? 1) - 1;
-  // Approving a face's name also names it in its other photos.
-  const spread = async (result) => { for (const f of result.faces || []) result.changes = [...(result.changes || [result.change]), ...await nameEverywhere(f.id, f.name)]; return result; };
-  const decide = (s, approve, value) => act(async () => spread(await api('POST', `/suggestions/${s.id}/decide`, { approve, value })), (r) => (approve
-    ? s.kind === 'date' || s.kind === 'age' ? `Approved. Saved as ${r.path}.` : s.kind === 'location' ? (value ?? s.value ? 'Approved. The place is saved to the photo.' : 'Approved. The place was removed.') : s.kind === 'person' ? `Approved. The person is tagged in ${plural(r.changes?.length || 1, 'photo')}.` : 'Approved. Added to the photo description.'
+  const decide = (s, approve, value) => act(() => api('POST', `/suggestions/${s.id}/decide`, { approve, value }), (r) => (approve
+    ? s.kind === 'date' || s.kind === 'age' ? `Approved. Saved as ${r.path}.` : s.kind === 'location' ? (value ?? s.value ? 'Approved. The place is saved to the photo.' : 'Approved. The place was removed.') : s.kind === 'person' ? 'Approved. The person is tagged in the photo.' : 'Approved. Added to the photo description.'
     : s.kind === 'comment' ? 'Disapproved. The comment stays in the conversation but is not written to the photo.' : 'Disapproved. The photo was not changed.'));
   const card = (s) => {
     const head = h('p.small.muted.row', {}, s.face && faceImage(s.face), `${s.by} ${{ date: 'suggests a date', age: 'says how old someone is', location: s.value ? 'suggests a place' : 'suggests removing the place', person: 'tagged a person', comment: 'left a comment' }[s.kind]}`);
@@ -1151,7 +1156,7 @@ function reviewSection(photo, pending) {
   };
   const several = pending.length > 1 && !state.edit && !pending.some((s) => s.problem) && [['date', 'age'], ['location']].every((kinds) => pending.filter((s) => kinds.includes(s.kind)).length < 2);
   return h('section.review', {}, h('h3', {}, 'Suggested changes'), pending.map(card),
-    several && button(`Approve all ${pending.length}`, () => act(async () => spread(await api('POST', `/photos/${photo.id}/approve`, { ids: pending.map((s) => s.id) })), `Approved ${pending.length} changes.`)));
+    several && button(`Approve all ${pending.length}`, () => act(() => api('POST', `/photos/${photo.id}/approve`, { ids: pending.map((s) => s.id) }), `Approved ${pending.length} changes.`)));
 }
 
 const withdraw = (s) => s.mine && button('Withdraw', () => act(() => api('DELETE', '/suggestions/' + s.id), 'Withdrawn.'), 'link');
@@ -1298,36 +1303,31 @@ function ask(heading, text, start, label, action) {
 }
 
 const newAlbum = () => ask('New album', 'Name', '', 'Create album', async (name) => { const { id } = await api('POST', '/albums', { name }); state.library = await api('GET', '/library'); await go('album', id); });
-const renamePerson = () => ask('Rename person', "Name. This changes it in all their photos, and using another person's name joins the two. To correct one photo, click the face in that photo.", title(), 'Rename everywhere', async (name) => { const { id } = await api('PATCH', '/people/' + state.value, { name }); state.library = await api('GET', '/library'); await loadPhoto(state.photo?.id); await go('person', id); });
+const renamePerson = () => ask('Rename person', "Name. This changes it in all their photos, and using another person's name joins the two. To correct one photo, click the face in that photo.", title(), 'Rename everywhere', async (name) => { const { id, task } = await api('PATCH', '/people/' + state.value, { name }); state.library = await api('GET', '/library'); await loadPhoto(state.photo?.id); await go('person', id); if (task) await follow(task); });
 
-function bulkDate(ids, done) {
+function bulkDate(ids, given) {
   const editor = dateEditor({ k: 'year' }), error = h('p.error', { role: 'alert' });
   const box = dialog(`Set the date of ${plural(ids.length, 'photo')}`, editor.node, h('p.small.muted', {}, 'Photos with the same date are filed a second apart, in the order shown.'), error, button('Save to photos', async (e) => {
     e.target.disabled = true;
     const order = state.photos.map((p) => p.id).filter((id) => ids.includes(id));
-    try { const results = await inBatches(order, (batch) => api('POST', '/photos/change', { ids: batch, date: editor.value() })); box.close(); await done(`Dated ${plural(ids.length, 'photo')}.`, results.flatMap((r) => r.changes)); } catch (x) { error.textContent = x.message; e.target.disabled = false; }
+    try { await startTask('change', { ids: order, date: editor.value() }); box.close(); given(); } catch (x) { error.textContent = x.message; e.target.disabled = false; }
   }, 'button.primary', { style: 'align-self: flex-start' }));
 }
 
-function bulkPlace(ids, done) {
+function bulkPlace(ids, given, after) {
   const editor = placeEditor(null), error = h('p.error', { role: 'alert' });
   const box = dialog(`Set the place of ${plural(ids.length, 'photo')}`, editor.node, h('p.small.muted', {}, 'This replaces any place these photos already have.'), error, button('Save to photos', async (e) => {
     e.target.disabled = true;
-    try { const location = await editor.value(), results = await inBatches(ids, (batch) => api('POST', '/photos/change', { ids: batch, location })); box.close(); await done(`Set the place of ${plural(ids.length, 'photo')}.`, results.flatMap((r) => r.changes)); } catch (x) { error.textContent = x.message; e.target.disabled = false; }
+    try { await startTask('change', { ids, location: await editor.value() }, { also: editor.said(), after }); box.close(); given(); } catch (x) { error.textContent = x.message; e.target.disabled = false; }
   }, 'button.primary', { style: 'align-self: flex-start' }));
 }
 
-// Photos without a place are left as they are, so only those that had one are counted.
-function removePlaces(ids, done, pressed) {
+function removePlaces(ids, given, pressed) {
   pressed.disabled = true;
-  return attempt(async () => {
-    const changes = (await inBatches(ids, (batch) => api('POST', '/photos/change', { ids: batch, clear_location: true }))).flatMap((r) => r.changes);
-    if (!changes.length) return toast(ids.length === 1 ? 'This photo has no place.' : 'None of these photos has a place.');
-    await done(`Removed the place from ${plural(changes.length, 'photo')}.`, changes);
-  }).finally(() => { pressed.disabled = false; });
+  return attempt(async () => { await startTask('change', { ids, clear_location: true }); given(); }).finally(() => { pressed.disabled = false; });
 }
 
-const bulkPerson = (ids, done) => ask(`Tag someone in ${plural(ids.length, 'photo')}`, 'Name', '', 'Save to photos', async (name) => { const results = await inBatches(ids, (batch) => api('POST', '/photos/change', { ids: batch, add_person: name })); await done(`Tagged ${name} in ${plural(ids.length, 'photo')}.`, results.flatMap((r) => r.changes)); });
+const bulkPerson = (ids, given) => ask(`Tag someone in ${plural(ids.length, 'photo')}`, 'Name', '', 'Save to photos', async (name) => { await startTask('change', { ids, add_person: name }); given(); });
 
 async function loadNames() {
   const users = await api('GET', '/users');
@@ -1492,6 +1492,59 @@ function settingsView() {
     isOwner() && h('p.small.muted', {}, `PhotoCollab ${state.library.version}. `, h('a', { href: 'https://github.com/ferretfritter/photocollab/blob/main/RELEASES.md', target: '_blank', rel: 'noopener' }, "What's new")));
 }
 
+// ---- tasks ----------------------------------------------------------------
+
+// Work on many photos is a task: PhotoCollab does it by itself, also after this page is closed.
+async function startTask(kind, body, then) {
+  const { task } = await api('POST', '/tasks/' + kind, body);
+  await follow(task, then);
+}
+
+// Watches a task without keeping the user from going on. `also` is said with what it did. `after` runs then instead of
+// `refresh`, unless it returns false, and `undone` does so after undoing it.
+async function follow(id, then = {}) {
+  state.following.set(id, then);
+  state.library = await api('GET', '/library');
+  const task = state.library.tasks.find((one) => one.id === id);
+  if (task && !task.said) toast(`${task.doing}. This goes on if you close the page.`);
+  renderNav();
+  wake?.();
+}
+
+// Whether the screen can be drawn again without taking away something half done.
+const free = () => !state.edit && !state.selecting && !onSettings() && !$('#dialog').open && !(document.activeElement?.matches('input, textarea, select') && !['search', 'find', 'sort'].includes(document.activeElement.id))
+  && ![...document.querySelectorAll('.right textarea, .right input.field')].some((field) => field.value);
+
+const undoTask = (id, then) => async () => { const { task } = await api('POST', `/tasks/${id}/undo`); await follow(task, { after: then?.undone }); return LATER; };
+
+// Shows what the tasks that ended just now did.
+async function endTasks() {
+  const { tasks: all } = state.library, then = state.following, ended = all.filter((task) => task.said && then.has(task.id));
+  state.following = new Map([...then].filter(([id]) => !ended.some((task) => task.id === id))); // also one given since the list was fetched
+  for (const task of all) if (!task.said && !then.has(task.id)) state.following.set(task.id); // given on another page, or before this one was opened
+  for (const task of ended) if (!await then.get(task.id)?.after?.()) state.stale = true;
+  if (state.stale && free()) { state.stale = false; await refresh(); }
+  if (!ended.length) return;
+  const last = ended.at(-1);
+  toast([last.said, last.failed && `${plural(last.failed, 'photo')} could not be changed. See the lower left for why.`, then.get(last.id)?.also].filter(Boolean).join(' '), last.can_undo && undoTask(last.id, then.get(last.id)));
+}
+
+const givenTasks = (full) => [state.library.tasks_error && h('p.error', {}, state.library.tasks_error), ...state.library.tasks.map((task) => givenTask(task, full))].filter(Boolean);
+
+// One task with its progress, or with what it did. With `full` also which photos something went wrong with.
+function givenTask(task, full) {
+  const press = (key, text, action) => button(text, (event) => { event.target.disabled = true; return attempt(action).finally(() => { event.target.disabled = false; }); }, 'link', { id: `task-${key}-${task.id}${full ? '-full' : ''}` });
+  const tend = (action, text) => press(action, text, async () => { await api('POST', `/tasks/${task.id}/${action}`); state.library = await api('GET', '/library'); renderTasks(); wake?.(); });
+  return h(full ? 'section.card.given' : '.given', {}, h('.task', {}, h('span.name.wrap', {}, task.said ?? task.doing),
+    !task.said && [h('span.muted', {}, task.done ? `${task.done.toLocaleString()} of ${task.total.toLocaleString()}` : 'Waiting'), bar({ part: task.done / task.total, name: task.doing })]),
+  full && task.file && h('p.small.wrap', {}, h('strong', {}, 'Now: '), task.file),
+  task.failed > 0 && h('p.small.error', {}, `${plural(task.failed, 'photo')} could not be changed.`),
+  full && task.problems.map((one) => h('p.small.wrap', {}, h('strong', {}, one.file), h('br'), one.why)),
+  full && task.failed > task.problems.length && h('p.small.muted', {}, `And ${(task.failed - task.problems.length).toLocaleString()} more.`),
+  h('.row', {}, task.can_stop && tend('stop', 'Stop'), task.can_undo && press('undo', 'Undo', undoTask(task.id)),
+    task.said && task.failed > 0 && [tend('retry', 'Try again'), !full && button('Why?', tasksDialog, 'link', { id: 'task-why-' + task.id })], task.said && tend('close', 'Close')));
+}
+
 // ---- importing ------------------------------------------------------------
 
 // What a job runs its models on, known once it has started. The reason is only there when a GPU was expected.
@@ -1524,7 +1577,7 @@ function renderTasks() {
   const box = $('#tasks');
   if (!box || !state.library.scan) return;
   const list = tasks(), open = list.filter((task) => task.state !== 'Done' || task.result), typing = box.contains(document.activeElement) ? document.activeElement.id : '';
-  box.replaceChildren(h('button.summary', { type: 'button', id: 'tasks-open', 'aria-haspopup': 'dialog', onclick: tasksDialog },
+  box.replaceChildren(...givenTasks(), h('button.summary', { type: 'button', id: 'tasks-open', 'aria-haspopup': 'dialog', onclick: tasksDialog },
     open.length ? open.map((task) => h('span.task', {}, h('span.name', {}, task.job.running ? task.now : task.name), h('span' + (task.state === 'Stopped' ? '.error' : '.muted'), {}, task.state === 'Working' ? percent(task) : task.state), task.photo && h('span.small.muted.file', {}, task.photo), task.result && h('span.file', {}, task.result), task.state === 'Working' && bar(task)))
       : h('span.task', {}, h('span.name', {}, 'Up to date'), h('span.muted', {}, 'Details')),
     state.library.failed.count > 0 && h('span.task', {}, h('span.name.error', {}, `${plural(state.library.failed.count, 'problem')} with files`))),
@@ -1532,7 +1585,11 @@ function renderTasks() {
   if (typing) document.getElementById(typing)?.focus();
   $('#system')?.replaceChildren(...systemDetails().flat().filter(Boolean));
   const details = $('#task-details');
-  if (details && $('#dialog').open) details.replaceChildren(...taskDetails(list));
+  if (details && $('#dialog').open) {
+    const at = details.contains(document.activeElement) ? document.activeElement.id : '';
+    details.replaceChildren(...taskDetails(list));
+    if (at) document.getElementById(at)?.focus();
+  }
 }
 
 const checkForPhotos = () => attempt(async () => { await api('POST', '/scan'); Object.assign(state.library.scan, { running: true, step: 'Looking for new photos', done: 0, total: 0, added: 0, problems: 0, note: null, error: null }); renderTasks(); wake?.(); });
@@ -1547,7 +1604,7 @@ function failedDetails() {
 }
 
 function taskDetails(list) {
-  return [...failedDetails(), ...list.map((task) => h('section.card', {}, h('.spread', {}, h('strong', {}, task.name), h('span', {}, task.state === 'Working' ? percent(task) || 'Working' : task.state === 'Waiting' ? `Waiting, ${percent(task)}` : task.state)),
+  return [...givenTasks(true), ...failedDetails(), ...list.map((task) => h('section.card', {}, h('.spread', {}, h('strong', {}, task.name), h('span', {}, task.state === 'Working' ? percent(task) || 'Working' : task.state === 'Waiting' ? `Waiting, ${percent(task)}` : task.state)),
     task.state === 'Done' ? '' : bar(task), task.job.error && h('p.error', {}, task.job.error),
     task.job.running && h('p.small.wrap', {}, h('strong', {}, task.now === task.name ? 'Now: ' : `${task.now}: `), task.job.file || 'starting'),
     task.detail.filter(Boolean).map((line) => h('p.small.muted', {}, line))))];
@@ -1559,16 +1616,17 @@ async function watchScan() {
   if (watching || !isOwner()) return;
   watching = true;
   loadNames().then(() => { if (!onSettings()) renderMain(); }).catch(() => {});
-  const lists = () => JSON.stringify({ ...state.library, scan: 0, finder: 0, contents: 0, writer: 0 });
+  const lists = () => JSON.stringify({ ...state.library, scan: 0, finder: 0, contents: 0, writer: 0, tasks: 0 });
   while (state.user) {
     const busy = tasks().some((task) => task.state === 'Working' || task.state === 'Waiting');
-    await new Promise((resolve) => { wake = resolve; setTimeout(resolve, $('#task-details') && $('#dialog').open ? 1000 : state.library.scan.running ? 2000 : busy ? 5000 : 30000); });
+    await new Promise((resolve) => { wake = resolve; setTimeout(resolve, $('#task-details') && $('#dialog').open || state.library.tasks.some((task) => !task.said) ? 1000 : state.library.scan.running ? 2000 : busy ? 5000 : 30000); });
     if (!state.user) break;
     if (document.hidden) continue;
     try {
       const before = state.library.all, old = lists();
       state.library = await api('GET', '/library');
       if (lists() === old) renderTasks(); else renderNav();
+      await endTasks();
       if (state.library.all !== before && state.photos.length < 200 && !state.edit && !state.big && !state.selecting && !state.q && !onSettings()) { await loadPhotos(); renderMain(); }
     } catch { /* the next action reports a lost connection */ }
   }

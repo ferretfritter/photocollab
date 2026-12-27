@@ -29,7 +29,6 @@ log = logging.getLogger("photocollab")
 
 SAME = 0.5  # how alike a face and a group must be to count as one person; strangers rarely pass 0.35
 MAYBE = 0.38  # alike enough to ask "is this Mary?"
-ENOUGH = 2  # after this many names that were wrong, no more names are suggested for a face
 SURE = 0.75  # how certain the finder must be that something is a face
 UNSURE = 0.6  # enough when someone asked to look at a photo again, for faces as upright as the others
 TURNED = 0.85  # and for faces turned another way, because patterns are often taken for those
@@ -252,7 +251,7 @@ def not_these(con) -> dict[int, set[str]]:
 
 
 def guesses(con, groups: list[int]) -> dict[int, list[str]]:
-    """Names of people that unnamed groups look like, likeliest first."""
+    """Names of people that unnamed groups look like, likeliest first. After one that was wrong, a group gets no more."""
     if not groups:
         return {}
     named, known = _averages(con.execute(
@@ -265,12 +264,15 @@ def guesses(con, groups: list[int]) -> dict[int, list[str]]:
         lambda row: row["group_id"])
     if not named or not unnamed:
         return {}
-    result, wrong = {}, not_these(con)
-    for group, alike in zip(unnamed, looks @ known.T):
-        order = [i for i in np.argsort(-alike) if alike[i] >= MAYBE] if len(wrong.get(group, ())) < ENOUGH else []
-        result[group] = [name for name in dict.fromkeys(named[i][0] for i in order)
-                         if name.lower() not in wrong.get(group, ())]
-    return result
+    result, wrong = {group: {} for group in unnamed}, not_these(con)
+    for start in range(0, len(unnamed), 1000):  # few pairs are alike, so only those are looked at one by one
+        alike = looks[start:start + 1000] @ known.T
+        rows, columns = np.nonzero(alike >= MAYBE)
+        for at in np.argsort(-alike[rows, columns], kind="stable").tolist():
+            group = unnamed[start + rows[at]]
+            if group not in wrong:
+                result[group][named[columns[at]][0]] = True  # a name with several groups counts once, where it is likeliest
+    return {group: list(names) for group, names in result.items()}
 
 
 class FaceFinder(Job):
@@ -532,7 +534,7 @@ class FaceFinder(Job):
                     return
                 still = con.execute("SELECT 1 FROM faces JOIN people ON people.id = person_id WHERE group_id = ? AND name = ?",
                                     (face["group_id"], name)).fetchone()
-                wrong = con.execute("SELECT 1 FROM face_rejects WHERE face_id = ? AND name = ?", (face_id, name)).fetchone()
+                wrong = con.execute("SELECT 1 FROM face_rejects WHERE face_id = ?", (face_id,)).fetchone()  # a person decides now
                 there = con.execute("SELECT 1 FROM faces JOIN people ON people.id = person_id WHERE photo_id = ? AND name = ?",
                                     (face["photo_id"], name)).fetchone()  # nobody is in one photo twice
                 # Only a face without a name gets one here. A name that is there may be one that somebody confirmed.

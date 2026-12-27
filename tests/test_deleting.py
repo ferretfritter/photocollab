@@ -36,6 +36,12 @@ def shown(who, **where):
     return {p["id"] for p in who.get("/api/photos", params=where).json()["photos"]}
 
 
+def erase(site, ids):
+    response = site[1].post("/api/tasks/erase", json={"ids": ids})
+    site[0].tasks.look()
+    return response
+
+
 def test_deleted_photos_are_left_out_and_restored_whole(site):
     state, owner, carol, album, _ = site
     owner.post("/api/photos/change", json={"ids": [1, 2], "add_person": "Mary", "location": {"name": "Lake", "lat": 1, "lon": 2}})
@@ -67,8 +73,8 @@ def test_deleted_photos_are_left_out_and_restored_whole(site):
 
 def test_only_the_owner_deletes(site):
     _, _, carol, _, _ = site
-    for action in ("delete", "restore", "erase"):
-        assert carol.post(f"/api/photos/{action}", json={"ids": [1]}).status_code == 403
+    for path in ("photos/delete", "photos/restore", "tasks/erase", "tasks/change"):
+        assert carol.post(f"/api/{path}", json={"ids": [1]}).status_code == 403
 
 
 def test_deleting_for_good(site):
@@ -76,9 +82,9 @@ def test_deleting_for_good(site):
     owner.post("/api/photos/change", json={"ids": [3], "add_person": "Mary"})
     last_face = max(f["id"] for f in owner.get("/api/photos/3").json()["faces"])
     path = folder / "data/library" / owner.get("/api/photos/3").json()["folder"] / owner.get("/api/photos/3").json()["name"]
-    assert path.exists() and owner.post("/api/photos/erase", json={"ids": [3]}).json() == {"erased": 0}  # not deleted before
+    assert path.exists() and erase(site, [3]).status_code == 404  # not deleted before
     owner.post("/api/photos/delete", json={"ids": [3]})
-    assert owner.post("/api/photos/erase", json={"ids": [3, 99]}).json() == {"erased": 1}
+    assert erase(site, [3, 99]).status_code == 200
     assert not path.exists() and not list((folder / "data/cache").rglob("3-*")) and (folder / "photos/lake.jpg").exists()
     assert owner.get("/api/photos/3").status_code == 404 and owner.get("/api/library").json()["people"] == []
 
@@ -115,7 +121,7 @@ def test_deleted_while_looking_for_faces(site):
         def find(self, path):
             if 4 in shown(owner):
                 owner.post("/api/photos/delete", json={"ids": [4]})
-                owner.post("/api/photos/erase", json={"ids": [4]})
+                erase(site, [4])
             return [Face(.1, .2, .2, .3, 100, np.eye(8, dtype=np.float32)[0])]
 
     state.finder.engine = Slow()

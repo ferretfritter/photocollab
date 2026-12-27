@@ -2,6 +2,36 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.14 (2026-12-27)
+
+### Changed
+- A click in the left pane shows at once which page you chose, and a page that takes a moment says that it is loading.
+- **Faces to confirm** moved from the left pane to the bottom of the **People** page. A button at the top jumps to it.
+- **Not in an album** is gone from the left pane.
+
+### Fixed
+- **Faces to confirm** opens much faster in a large library, and so does going to the next photo there.
+
+## 0.9.13 (2026-12-26)
+
+### Changed
+- After one **✕** on "Is this ...?", no other name is suggested for that face. You can type the name, or leave the face
+  without one.
+
+## 0.9.12 (2026-12-26)
+
+### New
+- Changes to many photos are now done by the server, so they finish when you close the page, and go on after a restart.
+  This goes for editing a place, setting or removing places, setting dates, tagging and renaming people, naming a face in
+  all its photos, deleting for good and undoing any of these.
+- The lower left shows how far each change is. **Stop** leaves the rest of the photos as they are. A finished change
+  stays there for a day with its **Undo**, also when you open the page again.
+
+### Changed
+- You no longer wait for a change to many photos. The box closes at once, and you can go on meanwhile.
+- If one photo cannot be changed, the others still are. The lower left says how many could not, why, and lets you try
+  those again.
+
 ## 0.9.11 (2026-12-26)
 
 ### New

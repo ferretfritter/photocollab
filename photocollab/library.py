@@ -64,6 +64,7 @@ def _why(problem: str) -> str:
     """An error in words that help the owner."""
     for sign, text in (("cannot identify image", "The file is damaged or is not really a photo."),
                        ("truncated", "The file is damaged: its end is missing."),
+                       ("[Errno 2]", "The file is missing."),
                        ("[Errno 13]", "PhotoCollab is not allowed to read the file."),
                        ("[Errno 28]", "The disk is full.")):
         if sign in problem:
