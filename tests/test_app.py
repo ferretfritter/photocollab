@@ -781,6 +781,28 @@ def test_a_place_has_an_address_beside_its_name(site):
     assert put(name="", address="x" * 201, lat=1, lon=1).status_code == 400
 
 
+def test_the_map_to_put_pins_on(site):
+    def shown(**settings):
+        client = TestClient(create_app(Config(source=site.source, data=site.data, scan_minutes=0, **settings)), headers=HEADERS)
+        client.post("/api/login", json={"username": "Owner", "password": "long enough"})
+        return client.get("/api/library").json()["map"], client.get("/").headers["content-security-policy"]
+    map_, policy = shown()
+    assert map_ == {"tiles": "https://tile.openstreetmap.org/{z}/{x}/{y}.png"} and "blob: data: https://tile.openstreetmap.org;" in policy
+    assert shown(map_tiles="http://maps.lan:81/{z}/{x}/{y}.png")[1].count("http://maps.lan:81;") == 1
+    plain = "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'"
+    assert shown(map_tiles="off", google_maps_key="abc-1_2") == (None, plain)
+    assert shown(google_maps_key="abc-1_2") == ({"google": "abc-1_2"}, plain)  # only the page with the map lets Google in
+    google = TestClient(create_app(Config(source=site.source, data=site.data, scan_minutes=0, google_maps_key="abc-1_2")))
+    page = google.get("/google-map.html").headers
+    assert "https://*.googleapis.com" in page["content-security-policy"] and "frame-ancestors 'self'" in page["content-security-policy"]
+    assert page["x-frame-options"] == "SAMEORIGIN" and google.get("/").headers["x-frame-options"] == "DENY"
+    assert site.owner.get("/google-map.html").headers["x-frame-options"] == "DENY"  # without a key
+    for wrong in ({"map_tiles": "tiles; script-src *"}, {"google_maps_key": "a b"}):
+        with pytest.raises(ValueError):
+            create_app(Config(source=site.source, data=site.data, scan_minutes=0, **wrong))
+    assert site.owner.get("/leaflet/leaflet.js").status_code == 200
+
+
 def test_a_name_goes_before_an_address():
     used = [({"name": "", "address": "12 Elm St", "lat": 39.7, "lon": -84.2}, 9), ({"name": "Home", "lat": 39.7, "lon": -84.2}, 1)]
     [place] = places.together([(json.dumps(one), places.label(one), count) for one, count in used])

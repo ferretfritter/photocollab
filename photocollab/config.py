@@ -20,6 +20,13 @@ class Config:
     address_lookup: str = field(default_factory=lambda: os.environ.get("ADDRESS_LOOKUP", "").strip()
                                 or "https://nominatim.openstreetmap.org/search")
 
+    # The map to put pins on, as the address of its tiles, or "off".
+    map_tiles: str = field(default_factory=lambda: os.environ.get("MAP_TILES", "").strip()
+                           or "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
+
+    # With a key for Google's Maps JavaScript API, that map is used instead.
+    google_maps_key: str = field(default_factory=lambda: os.environ.get("GOOGLE_MAPS_KEY", "").strip())
+
     find_faces: bool = field(default_factory=lambda: _flag("FIND_FACES", "true"))
     find_contents: bool = field(default_factory=lambda: _flag("FIND_CONTENTS", "true"))
     models: Path = field(default_factory=lambda: Path(os.environ.get("MODELS_DIR", Path(__file__).parent.parent / "models")))

@@ -4,6 +4,13 @@ The newest release is first. The version that is running is shown at the bottom 
 
 ## 0.9.16 (2026-12-27)
 
+### New
+- **Find it on a map**, below the address of a place, opens a map that you can move around. Click where the photo was
+  taken, or drag the pin, for one photo, many photos or a whole place. Relatives can use it for their suggestions.
+- A pin that is not quite on the house can be dragged there while the place keeps its address.
+- With a key in the new setting `GOOGLE_MAPS_KEY` this is Google Maps, with satellite pictures. The README says how to
+  get a key. Without one it is OpenStreetMap. `MAP_TILES` set to `off` leaves the map out.
+
 ### Changed
 - A place with an address or a name no longer has "Near" and a town below it. It shows the address that you entered. If
   the address could not be found, it still says which town the pin is in the middle of.
