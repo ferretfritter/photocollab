@@ -148,6 +148,21 @@ some will be missed.
 Each new photo is looked at once, which happens on your server without a graphics card. Nothing is sent
 anywhere or written into the photos. Set `FIND_CONTENTS` to `false` to turn this off.
 
+### Photos of the same event
+
+Photos of one event are often spread over several boxes of scans. **Events** in the left pane shows groups of photos from
+different boxes that look like one event, the surest first. Open a group, tick the photos that belong together, and set
+their date or place or add them to an album. **Done** takes the group off the page, also if it was not one event. It only
+comes back when another photo is found that fits it.
+
+**Find similar photos**, below a photo in the right pane and in its right-click menu, does the same for one photo.
+Relatives have it too, for the photos they may see.
+
+The box is the ScanCafe order in names such as `19591227-120100_s_sc_12abc_d1-2`, here `12abc`. For other names it is
+the folder. Photos are compared by what they show and who is in them, and photos with dates more than a year apart are
+never one event. How alike they must be follows from your own library: photos from different years that look alike show
+how often that happens by chance. These are guesses, so look before you save. `FIND_CONTENTS=false` turns this off too.
+
 ## Files
 
 Copies are in `library/` inside the data folder, as `yyyy/mm/yyyymmdd_hhmmss_source.ext`.

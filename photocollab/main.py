@@ -18,6 +18,7 @@ from . import __version__, addresses, auth, background, dates, maps, places, pro
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
+from .events import LARGEST, EventFinder, box
 from .faces import FaceFinder, guesses
 from .library import SIZES, DetailsWriter, Library, Refused, clean_name, clean_source, clean_text
 from .tasks import Item, Tasks
@@ -146,6 +147,10 @@ class Ids(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=500)
 
 
+class EventIds(BaseModel):
+    ids: list[int] = Field(min_length=2, max_length=2 * LARGEST)
+
+
 class ManyIds(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=100_000)
 
@@ -191,6 +196,9 @@ def create_app(config: Config | None = None) -> FastAPI:
     finder = FaceFinder(config, db, library)
     contents = ContentFinder(config, db, library)
     jobs = [job for job, wanted in ((contents, config.find_contents), (finder, config.find_faces)) if wanted]
+    events = EventFinder(db, contents)
+    if config.find_contents:
+        jobs.append(events)  # after the others, because it compares what they found
     writer = DetailsWriter(db, library)
     lookup = addresses.Lookup("" if config.address_lookup.lower() in ("off", "false", "no", "0") else config.address_lookup)
     by_address, by_name = auth.Throttle(10), auth.Throttle(50)
@@ -213,7 +221,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         stopping.set()
 
     app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.writer = db, library, finder, contents, writer
+    app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.events, app.state.writer = db, library, finder, contents, events, writer
 
     @app.exception_handler(Refused)
     @app.exception_handler(dates.BadDate)
@@ -451,7 +459,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                      | {"pin": places.pin_label(spot), "central": bool(places.town_at(spot))} for spot in used_places(con, user)]
             result = {"albums": albums, "people": people, "years": years, "places": spots, "all": count(),
                       "lookup": bool(lookup.service),
-                      "undated": count("p.date IS NULL"),
+                      "undated": count("p.date IS NULL"), "similar": config.find_contents,
                       "unnamed": count(f"p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"), "review": count(PENDING),
                       "faces": con.execute(f"SELECT count(DISTINCT group_id) FROM faces WHERE {UNNAMED} AND "
                                            + visible(user, "photo_id")[0], args).fetchone()[0]}
@@ -462,6 +470,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 result["gpu_image"] = processor.made_for_gpu()
                 result["tasks"], result["tasks_error"] = tasks.shown(con), tasks.status["error"]
                 result["writer"] = {**writer.status, "left": writer.left(con)}
+                result["events"] = len(events.waiting(con)) if events in jobs else None
                 for name, job in (("finder", finder), ("contents", contents)):
                     result[name] = {**job.status, "left": job.left(con)} if job in jobs else None
         return result
@@ -485,7 +494,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     def photos(view: str = "all", value: str = "", q: str = "", sort: str = "", down: bool = False,
                offset: int = 0, limit: int = 200, user=Depends(signed_in)):
         where, args = visible(user)
-        looks = {}
+        looks, ranked, sure = {}, None, set()  # `ranked` has the photos to show with a number to sort them by
         number = int(value) if value.isdecimal() and len(value) < 10 else 0
         if q.strip():
             like = "%" + q.strip()[:100].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -502,6 +511,21 @@ def create_app(config: Config | None = None) -> FastAPI:
             where, args = f"{where} AND {extra}", args + more
         elif view == "unplaced":
             where, args = f"{where} AND p.location IS NULL AND CAST({unplaced(user)} AS TEXT) = ?", args + [value]
+        elif view == "similar" and config.find_contents:  # the photo itself first, then those most like it
+            source, _, which = value.partition("-")
+            source = int(source) if source.isdecimal() and len(source) < 10 else 0
+            with db.read() as con:
+                find(con, user, source)
+                among = [row[0] for row in con.execute(f"SELECT p.id FROM photos p WHERE {where}", args)]
+            ranked, sure = events.similar(source, among, user["role"] == "owner" and which != "all")
+            ranked[source] = 9
+        elif view == "event" and user["role"] == "owner":
+            ids = [int(part) for part in value.split(",")[:2 * LARGEST] if part.isdecimal() and len(part) < 10]
+            with db.read() as con:
+                rows = con.execute(f"SELECT p.id, p.original FROM photos p WHERE {where} AND p.id IN (SELECT value FROM json_each(?))"
+                                   f" ORDER BY {SORTS['taken'].format('ASC')}", (json.dumps(ids),)).fetchall()
+            rows.sort(key=lambda row: box(row["original"]))
+            ranked = {row["id"]: -at for at, row in enumerate(rows)}
         elif view == "deleted" and user["role"] == "owner":
             where = "p.id IN (SELECT photo_id FROM deleted)"
         elif view == "unnamed":  # photos with faces to name, or with `guesses` only those with a suggested name
@@ -526,6 +550,10 @@ def create_app(config: Config | None = None) -> FastAPI:
                 guessed = con.execute(f"SELECT count(*) FROM photos p WHERE {where} AND p.id IN (SELECT photo_id FROM shown)"
                                       f" AND NOT {texts}", args + words).fetchone()[0]
                 where, args = f"{where} AND ({texts} OR p.id IN (SELECT photo_id FROM shown))", args + words
+            if ranked is not None:
+                con.execute("CREATE TEMP TABLE ranked (photo_id INTEGER PRIMARY KEY, fit REAL NOT NULL)")
+                con.executemany("INSERT INTO ranked VALUES (?, ?)", ranked.items())
+                where, order = f"{where} AND p.id IN (SELECT photo_id FROM ranked)", "(SELECT fit FROM ranked WHERE photo_id = p.id) DESC, p.id"
             hinted = set()
             if view == "unnamed" and not q.strip():
                 hinted = with_guess(con, user)
@@ -536,7 +564,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                     where += " AND p.id IN (SELECT photo_id FROM hinted)"
             total = con.execute(f"SELECT count(*) FROM photos p WHERE {where}", args).fetchone()[0]
             rows = con.execute(
-                "SELECT p.id, p.name, p.width, p.height, p.date, p.date_label, p.year, (SELECT count(*) FROM suggestions s"
+                "SELECT p.id, p.name, p.original, p.width, p.height, p.date, p.date_label, p.year, (SELECT count(*) FROM suggestions s"
                 f" WHERE s.photo_id = p.id AND s.status = 'pending') AS pending FROM photos p WHERE {where}"
                 f" ORDER BY {order} LIMIT ? OFFSET ?", [*args, *order_args, max(1, min(limit, 500)), max(0, offset)])
             found = [dict(row) for row in rows]
@@ -544,7 +572,12 @@ def create_app(config: Config | None = None) -> FastAPI:
             if view == "person" and not q.strip() and user["role"] == "owner":
                 born = con.execute("SELECT born FROM people WHERE id = ?", (number,)).fetchone()
             for item in found:
-                date = item.pop("date")
+                date, original = item.pop("date"), item.pop("original")
+                if ranked is not None and user["role"] == "owner":
+                    item["box"], item["date"] = box(original), json.loads(date) if date else None
+                if view == "similar" and ranked is not None:
+                    item["likely"] = item["id"] in sure
+                    item["seen"] = bool(con.execute("SELECT 1 FROM contents WHERE photo_id = ? AND look IS NOT NULL", (item["id"],)).fetchone())
                 if view == "unnamed":
                     item["guess"] = item["id"] in hinted
                 if born and born["born"] and date:
@@ -556,6 +589,28 @@ def create_app(config: Config | None = None) -> FastAPI:
                 for item in found:
                     item["face"] = where_is.get(item["id"])
             return {"total": total, "guessed": guessed, "photos": found}
+
+    @app.get("/api/events")
+    def found_events(_=Depends(owner)):
+        """Groups of photos from different boxes that are probably of the same event, the surest first."""
+        with db.read() as con:
+            groups = events.waiting(con) if events in jobs else []
+            photos = {row["id"]: row for row in con.execute(
+                "SELECT id, original, date_label FROM photos WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps([i for group in groups for i in group.ids]),))}
+        return [{"ids": group.ids, "best": group.pairs[0], "boxes": len({box(photos[i]["original"]) for i in group.ids}),
+                 "dates": list(dict.fromkeys(photos[i]["date_label"] for i in group.ids if photos[i]["date_label"])),
+                 "undated": sum(not photos[i]["date_label"] for i in group.ids)} for group in groups]
+
+    @app.post("/api/events/done")
+    def event_done(body: EventIds, _=Depends(owner)):
+        with db.write() as con:
+            events.answer(con, body.ids)
+
+    @app.post("/api/events/again")
+    def event_again(body: EventIds, _=Depends(owner)):
+        with db.write() as con:
+            events.ask_again(con, body.ids)
 
     def used_places(con, user: dict) -> list[dict]:
         """The places of the photos this person may see, for the Places page."""
