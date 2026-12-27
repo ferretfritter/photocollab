@@ -152,7 +152,7 @@ def test_relatives_see_only_shared_albums(site):
     hidden = site.ids["19811225_091500_sc.jpg"]
     assert site.carol.get("/api/photos").json()["total"] == 2
     assert site.carol.get("/api/photos", params={"q": "19811225"}).json()["total"] == 0
-    for path in (f"/api/photos/{hidden}", f"/api/photos/{hidden}/image", f"/api/photos/{hidden}/image?size=large"):
+    for path in (f"/api/photos/{hidden}", f"/api/photos/{hidden}/image", f"/api/photos/{hidden}/image?size=medium", f"/api/photos/{hidden}/image?size=large"):
         assert site.carol.get(path).status_code == 404
         assert site.client(None).get(path).status_code == 401
     assert suggest(site.carol, hidden, "comment", "hello").status_code == 404

@@ -59,6 +59,9 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
   Exact duplicates are skipped.
 - Relatives see only albums shared with them. Use **Select** to put photos into an album,
   then **Album settings** to choose who sees it.
+- To choose several photos, hold Command on a Mac, or Ctrl on Windows and Linux, and click them. With Shift, a click
+  chooses everything in between. **Select** does the same without a key.
+- The slider at the bottom right of the photos makes the thumbnails smaller or larger. Each browser remembers its size.
 - **Changes to review** holds every photo with a suggestion. Each change can be undone
   from the message that follows it.
 

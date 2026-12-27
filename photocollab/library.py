@@ -26,7 +26,7 @@ Image.MAX_IMAGE_PIXELS = 400_000_000  # large TIFF scans are expected here
 log = logging.getLogger("photocollab")
 
 FORMATS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".heic", ".heif", ".gif", ".bmp"}
-SIZES = {"thumb": 480, "large": 2000}
+SIZES = {"thumb": 480, "medium": 1000, "large": 2000}
 
 
 class Refused(ValueError):

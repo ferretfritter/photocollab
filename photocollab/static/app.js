@@ -67,6 +67,7 @@ const state = {
   stale: false, // whether a task changed what is shown while the screen could not be drawn again
   loading: '', // 'wait' while a page is being fetched, 'failed' if that did not work
   find: '', // what is typed in the search box of the People or Places page
+  size: 1, // how large the thumbnails are, set with the slider
 };
 const sortedBy = () => (state.q ? state.searchSort : state.sort); // a search starts with the best matches
 const isOwner = () => state.user.role === 'owner';
@@ -188,6 +189,7 @@ async function reload() {
     await loadPhoto(state.photos.some((p) => p.id === state.photo?.id) ? state.photo.id : null);
     render();
     $('main').scrollTop = 0;
+    maybeMore();
   } catch (error) {
     toast(error.message);
     if (one !== reloads || !state.user) return;
@@ -264,8 +266,37 @@ function buildShell() {
   $('#root').replaceChildren(h('.app', {},
     h('header', {}, button('Browse', () => $('.left').classList.add('open'), 'button.phone'), h('h1', {}, 'PhotoCollab'), h('.search', {}, search),
       h('div', { id: 'account' })),
-    h('.left', {}, h('nav.pane.lists', { 'aria-label': 'Library' }), isOwner() && h('section', { id: 'tasks', 'aria-label': 'What PhotoCollab is doing' })), h('main.pane', { onscroll: maybeMore, onclick: letGo }), h('aside.pane.right', { 'aria-label': 'Photo details' })));
+    h('.left', {}, h('nav.pane.lists', { 'aria-label': 'Library' }), isOwner() && h('section', { id: 'tasks', 'aria-label': 'What PhotoCollab is doing' })), h('main.pane', { onscroll: maybeMore, onclick: letGo }), h('aside.pane.right', { 'aria-label': 'Photo details' }), sizeSlider()));
   drawAccount();
+}
+
+// ---- the size of the thumbnails -------------------------------------------
+
+const SIZES = { min: .6, max: 2, step: .05 };
+// The usual thumbnail gets blurry when it is shown larger, on screens with small pixels.
+const pictureOf = (id) => `/api/photos/${id}/image${state.size > 1 && state.size * devicePixelRatio > 2.2 ? '?size=medium' : ''}`;
+
+// Remembered in this browser, since it depends on the screen.
+function sizeSlider() {
+  const saved = parseFloat(localStorage.getItem('thumbnail size'));
+  const apply = (size) => { state.size = size; $('#root').style.setProperty('--size', size); };
+  apply(saved >= SIZES.min && saved <= SIZES.max ? saved : 1);
+  let held; // what stays in place while everything around it changes size
+  const slider = h('input', { type: 'range', ...SIZES, value: state.size, title: 'Thumbnail size', 'aria-label': 'Thumbnail size', oninput: () => {
+    held = held?.isConnected ? held : inView();
+    const top = held?.getBoundingClientRect().top, before = pictureOf(0);
+    apply(+slider.value);
+    if (held) $('main').scrollTop += held.getBoundingClientRect().top - top;
+    if (pictureOf(0) !== before) for (const image of document.querySelectorAll('main img[data-photo]')) image.src = pictureOf(image.dataset.photo);
+  }, onchange: () => { held = null; localStorage.setItem('thumbnail size', state.size); maybeMore(); } });
+  return h('.sizer', {}, h('span.small-photo', { 'aria-hidden': 'true' }), slider, h('span.large-photo', { 'aria-hidden': 'true' }));
+}
+
+// The chosen photo if it can be seen, and otherwise the first one that can.
+function inView() {
+  const { top, bottom } = $('main').getBoundingClientRect(), seen = (node) => { const box = node.getBoundingClientRect(); return box.height > 0 && box.top < bottom && box.bottom > top; };
+  const chosen = !state.selecting && document.querySelector('.tile [aria-pressed=true]')?.parentNode;
+  return chosen && seen(chosen) ? chosen : [...document.querySelectorAll('main :is(.tile, .faces > *, .places > *, .events > *)')].find(seen);
 }
 
 // Which lists in the left pane are open is remembered in this browser.
@@ -498,7 +529,7 @@ function placesView() {
   return sifted(finderBar('Places', plural(places.length, 'place'), left > 0 && button(`Photos without a place (${left.toLocaleString()})`, () => attempt(() => showPlaceless(localStorage.getItem('without a place') === 'together')))),
     places.length ? h('.places', {}, places.map((p) => card(p.name, p.count, placePicture(p), () => go('place', p.name), [p.address !== p.name && p.address, pinText(p), p.also.length && `Also ${p.also.join(', ')}`].filter(Boolean).join('. ')))) : h('p.muted', {}, maySuggest() ? 'No places yet. Open a photo and set its place.' : 'No places yet.'),
     left > 0 ? h('section', { id: 'to-place' }, h('.spread', {}, h('h3', {}, 'Photos without a place'), placelessTools()), h('p.muted', {}, isOwner() ? 'Grouped by the folder they came from. Open one to set the place of all its photos, or of some.' : 'Do you know where these were taken? Open a photo and suggest a place. The owner approves each one.'),
-      h('.places', {}, unplaced.map((g) => card(groupName(g.key), g.count, h('img.map', { src: `/api/photos/${g.photo}/image`, alt: '', loading: 'lazy' }), () => go('unplaced', g.key))))) : '');
+      h('.places', {}, unplaced.map((g) => card(groupName(g.key), g.count, h('img.map', { src: pictureOf(g.photo), 'data-photo': g.photo, alt: '', loading: 'lazy' }), () => go('unplaced', g.key))))) : '');
 }
 
 // Names a face in its own photo, or its whole group with `all`. A relative suggests it.
@@ -789,7 +820,7 @@ function eventTools() {
 function eventsView() {
   const { events, library } = state, busy = library.contents?.left > 0, shown = events.slice(0, 200);
   const dated = (event) => [...event.dates.slice(0, 3), event.dates.length > 3 && `${event.dates.length - 3} more`, event.undated > 0 && `${event.undated.toLocaleString()} without a date`].filter(Boolean).join(', ');
-  const picture = (id) => h('img', { src: `/api/photos/${id}/image`, alt: '', loading: 'lazy' });
+  const picture = (id) => h('img', { src: pictureOf(id), 'data-photo': id, alt: '', loading: 'lazy' });
   return h('div', {}, h('.titlebar', {}, h('div', {}, h('h2', {}, 'Events'), h('p.muted', {}, plural(events.length, 'group')),
     h('p.small.muted', {}, 'Photos from different boxes that look like one event. These are guesses, so some will be wrong. Nothing changes until you open a group and save something.'))),
   events.length ? h('.events', {}, shown.map((event) => h('button', { type: 'button', onclick: () => attempt(() => openEvent(event.ids)) },
@@ -886,9 +917,9 @@ function tile(photo) {
   const whole = photo.face && photo.width / photo.height; // the whole photo is shown, so that the face is never cut off
   const ratio = Math.min(2.4, Math.max(.6, photo.width / photo.height)), on = state.selecting ? state.selected.has(photo.id) : photo.id === state.photo?.id;
   const alt = `${photo.date_label || 'No date yet'}, ${photo.name}`;
-  return h('.tile', { style: whole ? `flex: none; width: min(100%, ${Math.round(230 * whole)}px)` : `flex: ${ratio} 1 ${Math.round(172 * ratio)}px; max-width: ${Math.round(215 * ratio)}px`, 'data-id': photo.id },
-    h('button', { type: 'button', style: whole ? `height: auto; aspect-ratio: ${whole}` : null, 'aria-pressed': String(on), 'aria-label': alt, onclick: (e) => choose(photo.id, e), ondblclick: () => !state.selecting && showBig(photo.id), oncontextmenu: (e) => photoMenu(e, photo.id) },
-      h('img', { src: `/api/photos/${photo.id}/image`, alt: '', loading: 'lazy', decoding: 'async' }), photo.face && pointOut(photo.face),
+  return h('.tile', { style: whole ? `flex: none; width: min(100%, ${Math.round(230 * whole)}px * var(--size))` : `--ratio: ${ratio}; flex-grow: ${ratio}`, 'data-id': photo.id },
+    h('button', { type: 'button', style: whole ? `height: auto; aspect-ratio: ${whole}` : null, 'aria-pressed': String(on), 'aria-label': alt, onclick: (e) => choose(photo.id, e), ondblclick: (e) => !state.selecting && !picking(e) && showBig(photo.id), oncontextmenu: (e) => photoMenu(e, photo.id) },
+      h('img', { src: pictureOf(photo.id), 'data-photo': photo.id, alt: '', loading: 'lazy', decoding: 'async' }), photo.face && pointOut(photo.face),
       photo.pending > 0 && h('span.badge', {}, plural(photo.pending, 'change')), state.selecting && h('span.tick', { 'aria-hidden': 'true' }, on ? '✓' : '')),
     h('p', {}, photo.date_label || 'No date yet', photo.age && `, ${photo.age}`), onSimilar() && photo.box && h('p.small.muted.from', {}, photo.box));
 }
@@ -912,11 +943,17 @@ function grid() {
 }
 
 let loadingMore = false;
+const nearEnd = () => { const main = $('main'); return !state.big && !state.loading && state.photos.length > 0 && state.photos.length < state.total && main.scrollTop + main.clientHeight >= main.scrollHeight - 1200; };
 async function maybeMore() {
-  const main = $('main');
-  if (loadingMore || state.big || state.photos.length >= state.total || !state.photos.length || main.scrollTop + main.clientHeight < main.scrollHeight - 1200) return;
+  if (loadingMore || !nearEnd()) return;
   loadingMore = true;
-  await attempt(async () => { if (await loadPhotos({ more: true })) renderMain(); });
+  await attempt(async () => {
+    for (let before = -1; nearEnd() && state.photos.length > before;) { // small thumbnails can need more than one page
+      before = state.photos.length;
+      if (!await loadPhotos({ more: true })) return;
+      renderMain();
+    }
+  });
   loadingMore = false;
 }
 
@@ -936,8 +973,25 @@ function letGo(event) {
   if (tile) $('main').scrollTop += tile.getBoundingClientRect().top - top; // the grid got wider, so keep the place
 }
 
+// Command on a Mac, where Ctrl and a click open the right-click menu, and Ctrl elsewhere.
+const onMac = /Mac|iPhone|iPad/.test(navigator.platform);
+const picking = (event) => isOwner() && (onMac ? event.metaKey : event.ctrlKey);
+
+// Draws the photos again with this one staying where it is, since the bar above them comes or goes.
+function renderAround(id) {
+  const top = () => document.querySelector(`.tile[data-id="${id}"]`)?.getBoundingClientRect().top, before = top();
+  renderMain();
+  $('main').scrollTop += top() - before || 0;
+}
+
 async function choose(id, event) {
   if (onUnnamed() || onPeople()) return attempt(() => goThrough(id));
+  if (!state.selecting && picking(event)) { // the photo that was already chosen is part of it
+    const chosen = state.photos.some((p) => p.id === state.photo?.id) ? state.photo.id : null;
+    state.selecting = true;
+    state.selected = new Set(chosen === id ? [] : [chosen].filter(Boolean));
+    state.anchor = chosen;
+  }
   if (!state.selecting) {
     await loadPhoto(id);
     markChosen();
@@ -950,7 +1004,8 @@ async function choose(id, event) {
   if (event.shiftKey && state.anchor) { const [a, b] = [ids.indexOf(state.anchor), ids.indexOf(id)].sort((x, y) => x - y); range = ids.slice(a, b + 1); }
   range.forEach((x) => (adding ? state.selected.add(x) : state.selected.delete(x)));
   state.anchor = id;
-  renderMain();
+  if (!state.selected.size && picking(event)) state.selecting = false; // the last one was let go
+  renderAround(id);
 }
 
 // Deleted photos wait in Recently deleted, so this does not ask first.
