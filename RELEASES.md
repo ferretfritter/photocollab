@@ -2,6 +2,15 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.14 (2026-12-27)
+
+### Changed
+- A click in the left pane shows at once which page you chose, and a page that takes a moment says that it is loading.
+- **Not in an album** is gone from the left pane.
+
+### Fixed
+- **Faces to confirm** opens much faster in a large library, and so does going to the next photo there.
+
 ## 0.9.13 (2026-12-26)
 
 ### Changed

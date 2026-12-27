@@ -107,6 +107,7 @@ main { background: var(--well); padding: 18px 20px 90px; }
 [aria-pressed=true] .tick { background: var(--blue); }
 .empty { padding: 70px 20px; text-align: center; }
 .empty strong { font-size: 20px; }
+.waiting { max-width: 260px; margin: 0 auto; }
 .big img { display: block; max-width: 100%; max-height: calc(100dvh - 240px); margin: 12px auto 0; border-radius: 6px; }
 
 .right { border-left: 1px solid var(--line); padding-bottom: 90px; }

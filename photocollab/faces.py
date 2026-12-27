@@ -264,11 +264,15 @@ def guesses(con, groups: list[int]) -> dict[int, list[str]]:
         lambda row: row["group_id"])
     if not named or not unnamed:
         return {}
-    result, wrong = {}, not_these(con)
-    for group, alike in zip(unnamed, looks @ known.T):
-        order = [i for i in np.argsort(-alike) if alike[i] >= MAYBE] if group not in wrong else []
-        result[group] = list(dict.fromkeys(named[i][0] for i in order))
-    return result
+    result, wrong = {group: {} for group in unnamed}, not_these(con)
+    for start in range(0, len(unnamed), 1000):  # few pairs are alike, so only those are looked at one by one
+        alike = looks[start:start + 1000] @ known.T
+        rows, columns = np.nonzero(alike >= MAYBE)
+        for at in np.argsort(-alike[rows, columns], kind="stable").tolist():
+            group = unnamed[start + rows[at]]
+            if group not in wrong:
+                result[group][named[columns[at]][0]] = True  # a name with several groups counts once, where it is likeliest
+    return {group: list(names) for group, names in result.items()}
 
 
 class FaceFinder(Job):

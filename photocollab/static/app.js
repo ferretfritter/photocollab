@@ -62,6 +62,7 @@ const state = {
   unplaced: [], // groups of photos without a place, on the Places page
   following: new Map(), // the tasks that were not finished yet, and what this page does after each
   stale: false, // whether a task changed what is shown while the screen could not be drawn again
+  loading: '', // 'wait' while a page is being fetched, 'failed' if that did not work
   find: '', // what is typed in the search box of the People or Places page
 };
 const sortedBy = () => (state.q ? state.searchSort : state.sort); // a search starts with the best matches
@@ -80,7 +81,7 @@ let listRequest = 0;
 async function loadPhotos({ more, until, all } = {}) {
   if (onPeople()) return loadFaces();
   if (onPlaces()) return loadUnplaced();
-  if (onSettings()) { Object.assign(state, { photos: [], total: 0 }); return true; }
+  if (onSettings()) { Object.assign(state, { photos: [], total: 0, loading: '' }); return true; }
   const request = ++listRequest, want = all ? Infinity : more ? state.photos.length + 200 : Math.max(200, state.photos.length);
   let photos = more ? state.photos : [], total, guessed, before;
   do {
@@ -92,7 +93,7 @@ async function loadPhotos({ more, until, all } = {}) {
     photos = photos.concat(result.photos.filter((p) => !known.has(p.id)));
     ({ total, guessed } = result);
   } while (photos.length > before && photos.length < total && (until ? !photos.some((p) => p.id === until) : photos.length < want));
-  Object.assign(state, { photos, total, guessed });
+  Object.assign(state, { photos, total, guessed, loading: '' });
   return true;
 }
 
@@ -100,14 +101,14 @@ async function loadFaces(more) {
   const request = ++listRequest, limit = Math.min(500, Math.max(60, state.faces.length + (more ? 60 : 0)));
   const result = await api('GET', `/faces?limit=${limit}`);
   if (request !== listRequest) return false;
-  Object.assign(state, { faces: result.faces, facesTotal: result.total, photos: [], total: 0 });
+  Object.assign(state, { faces: result.faces, facesTotal: result.total, photos: [], total: 0, loading: '' });
   return true;
 }
 
 async function loadUnplaced() {
   const request = ++listRequest, unplaced = maySuggest() ? await api('GET', '/places/missing') : [];
   if (request !== listRequest) return false;
-  Object.assign(state, { unplaced, photos: [], total: 0 });
+  Object.assign(state, { unplaced, photos: [], total: 0, loading: '' });
   return true;
 }
 
@@ -136,7 +137,7 @@ async function refresh() {
 const clearSearch = () => { if ($('#search')) $('#search').value = ''; };
 
 async function go(view, value = '') {
-  Object.assign(state, { view, value: String(value), q: '', find: '', big: false, selecting: false, photos: [], photo: null, queue: null });
+  Object.assign(state, { view, value: String(value), q: '', find: '', big: false, selecting: false, photos: [], photo: null, face: null, queue: null });
   state.selected.clear();
   clearSearch();
   $('.left')?.classList.remove('open');
@@ -160,13 +161,25 @@ function showInAll(id) {
   });
 }
 
+// Fetches the page that was chosen. The left pane shows the choice at once, and if it takes a moment, the page says so.
+let reloads = 0;
 async function reload() {
-  await attempt(async () => {
+  const one = ++reloads, shell = $('.app');
+  state.loading = 'wait';
+  if (shell) renderNav();
+  const slow = setTimeout(() => { if (shell && one === reloads && state.loading) render(); }, 150);
+  try {
     if (!await loadPhotos()) return;
+    clearTimeout(slow);
     await loadPhoto(state.photos.some((p) => p.id === state.photo?.id) ? state.photo.id : null);
     render();
     $('main').scrollTop = 0;
-  });
+  } catch (error) {
+    toast(error.message);
+    if (one !== reloads || !state.user) return;
+    state.loading = 'failed';
+    render();
+  } finally { clearTimeout(slow); }
 }
 
 async function open(id) {
@@ -209,7 +222,7 @@ async function boot() {
 
 // ---- layout ---------------------------------------------------------------
 
-const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', unnamed: 'Faces to confirm', loose: 'Not in an album', deleted: 'Recently deleted', people: 'People', places: 'Places', settings: 'Settings', face: state.face?.name ?? 'Who is this?' });
+const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', unnamed: 'Faces to confirm', deleted: 'Recently deleted', people: 'People', places: 'Places', settings: 'Settings', face: state.face?.name ?? 'Who is this?' });
 
 function title() {
   if (state.q) return `Results for "${state.q}"`;
@@ -261,7 +274,7 @@ function renderNav() {
   const decades = new Map();
   for (const y of lib.years) { const name = `${Math.floor(y.year / 10)}0s`; decades.set(name, [...(decades.get(name) || []), y]); }
   nav.replaceChildren(button('Close', () => $('.left').classList.remove('open'), 'button.phone'),
-    h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), maySuggest() && (lib.unnamed > 0 || state.view === 'unnamed') && unnamedItem(), isOwner() && item('Not in an album', lib.loose, 'loose'), isOwner() && (lib.deleted > 0 || state.view === 'deleted') && item(TITLES().deleted, lib.deleted, 'deleted')),
+    h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), maySuggest() && (lib.unnamed > 0 || state.view === 'unnamed') && unnamedItem(), isOwner() && (lib.deleted > 0 || state.view === 'deleted') && item(TITLES().deleted, lib.deleted, 'deleted')),
     h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced'])),
     section('Albums', lib.albums.map((a) => item(a.name, a.count, 'album', a.id)), isOwner() && button('New album', newAlbum, 'link')) || '',
     lib.years.length ? h('section', {}, fold('heading', 'Years', 0, [...decades].map(([name, years]) => h('.decade', {},
@@ -277,6 +290,10 @@ function sharedWith(album) {
 
 function renderMain() {
   const main = $('main'), top = main.scrollTop, album = !state.q && state.view === 'album' && state.library.albums.find((a) => a.id === +state.value);
+  if (state.loading) {
+    return main.replaceChildren(h('.titlebar', {}, h('h2', {}, title())), h('.empty', { role: 'status' }, state.loading === 'wait'
+      ? h('.stack.waiting', {}, h('strong', {}, 'Loading...'), h('progress', { 'aria-hidden': 'true' })) : h('.stack.waiting', {}, h('strong', {}, 'This page could not be loaded'), button('Try again', reload))));
+  }
   if (state.big && state.photo) return main.replaceChildren(bigView());
   if (onSettings()) return main.replaceChildren(settingsView());
   if (onPeople() || onPlaces()) {

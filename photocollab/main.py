@@ -456,7 +456,6 @@ def create_app(config: Config | None = None) -> FastAPI:
                       "faces": con.execute(f"SELECT count(DISTINCT group_id) FROM faces WHERE {UNNAMED} AND "
                                            + visible(user, "photo_id")[0], args).fetchone()[0]}
             if is_owner:
-                result["loose"] = count("p.id NOT IN (SELECT photo_id FROM album_photos)")
                 result["deleted"] = con.execute("SELECT count(*) FROM deleted").fetchone()[0]
                 result["scan"] = library.status
                 result["failed"], result["version"] = library.failed(con), __version__
@@ -509,7 +508,6 @@ def create_app(config: Config | None = None) -> FastAPI:
             where = f"{where} AND p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"
         else:
             extra = {"all": "1", "review": PENDING, "undated": "p.date IS NULL",
-                     "loose": "p.id NOT IN (SELECT photo_id FROM album_photos)",
                      "album": "p.id IN (SELECT photo_id FROM album_photos WHERE album_id = ?)", "year": "p.year = ?",
                      "person": "p.id IN (SELECT photo_id FROM photo_people WHERE person_id = ?)",
                      "face": "p.id IN (SELECT photo_id FROM faces WHERE NOT hidden AND group_id ="
