@@ -2,6 +2,12 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.17 (2026-12-27)
+
+### New
+- Photos without a place can be shown in two ways: **By folder**, as before, or **All photos**, which puts them all in one
+  list that you can sort and select from. The app remembers which one you used last.
+
 ## 0.9.16 (2026-12-27)
 
 ### New

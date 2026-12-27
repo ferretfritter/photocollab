@@ -236,7 +236,7 @@ async function boot() {
 
 // ---- layout ---------------------------------------------------------------
 
-const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', unnamed: 'Faces to confirm', deleted: 'Recently deleted', people: 'People', places: 'Places', events: 'Events', event: 'Same event?', similar: 'Similar photos', settings: 'Settings', face: state.face?.name ?? 'Who is this?' });
+const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', unnamed: 'Faces to confirm', deleted: 'Recently deleted', people: 'People', places: 'Places', placeless: 'Photos without a place', events: 'Events', event: 'Same event?', similar: 'Similar photos', settings: 'Settings', face: state.face?.name ?? 'Who is this?' });
 
 function title() {
   if (state.q) return `Results for "${state.q}"`;
@@ -288,7 +288,7 @@ function renderNav() {
   for (const y of lib.years) { const name = `${Math.floor(y.year / 10)}0s`; decades.set(name, [...(decades.get(name) || []), y]); }
   nav.replaceChildren(button('Close', () => $('.left').classList.remove('open'), 'button.phone'),
     h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), isOwner() && (lib.deleted > 0 || state.view === 'deleted') && item(TITLES().deleted, lib.deleted, 'deleted')),
-    h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face', 'unnamed']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced']), isOwner() && lib.events !== null && page('Events', lib.events, 'events', ['events', 'event'])),
+    h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face', 'unnamed']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced', 'placeless']), isOwner() && lib.events !== null && page('Events', lib.events, 'events', ['events', 'event'])),
     section('Albums', lib.albums.map((a) => item(a.name, a.count, 'album', a.id)), isOwner() && button('New album', newAlbum, 'link')) || '',
     lib.years.length ? h('section', {}, fold('heading', 'Years', 0, [...decades].map(([name, years]) => h('.decade', {},
       fold('nav', name, years.reduce((sum, y) => sum + y.count, 0), years.map((y) => item(String(y.year), y.count, 'year', y.year))))), 'yes')) : '');
@@ -330,7 +330,7 @@ function renderMain() {
       !state.q && state.view === 'unplaced' && isOwner() && state.total > 0 && !state.selecting && button(state.total === 1 ? 'Set place' : `Set the place of all ${state.total.toLocaleString()}`, placeGroup, 'button.primary'),
       !state.q && state.view === 'place' && isOwner() && state.total > 0 && !state.selecting && button('Edit place', editPlace),
       isOwner() && state.total > 0 && !onUnnamed() && button(state.selecting ? 'Cancel selection' : 'Select', () => { state.selecting = !state.selecting; state.selected.clear(); state.anchor = null; renderMain(); }),
-      onUnnamed() ? unnamedTools() : onEvent() ? eventTools() : onSimilar() ? similarTools() : h('label.row', {}, 'Sort by', sort),
+      onUnnamed() ? unnamedTools() : onEvent() ? eventTools() : onSimilar() ? similarTools() : [!state.q && state.view === 'placeless' && placelessTools(), h('label.row', {}, 'Sort by', sort)],
       !onUnnamed() && !onEvent() && !onSimilar() && sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
     !state.q && state.view === 'face' && state.face && !state.face.name ? h('.whois', {}, faceForm(state.face, { everyone: true })) : '',
     state.selecting ? selectionBar() : '', state.photos.length ? grid() : emptyView());
@@ -482,11 +482,22 @@ function editPlace() {
   const box = dialog('Edit place', h('form.stack', { onsubmit: save }, editor.node, h('p.small.muted', {}, `This is saved in ${place.count === 1 ? 'the photo' : `all ${plural(place.count, 'photo')}`} of this place. A new location moves the pin in ${place.count === 1 ? 'it' : 'each of them'}.`), error, submit));
 }
 
+// Photos without a place are shown in their groups on the Places page, or all together. The last choice is where the
+// button at the top of that page goes.
+const showPlaceless = async (together) => {
+  localStorage.setItem('without a place', together ? 'together' : 'groups');
+  if (together) return go('placeless');
+  if (!onPlaces()) await go('places');
+  $('#to-place')?.scrollIntoView();
+};
+const placelessTools = () => h('.choices', { role: 'group', 'aria-label': 'How to show them' }, [[false, isOwner() ? 'By folder' : 'By year'], [true, 'All photos']].map(([together, text]) =>
+  button(text, () => attempt(() => showPlaceless(together)), '', { 'aria-pressed': String(together === (state.view === 'placeless')) })));
+
 function placesView() {
   const { places } = state.library, { unplaced } = state, left = unplaced.reduce((sum, g) => sum + g.count, 0);
-  return sifted(finderBar('Places', plural(places.length, 'place'), left > 0 && button(`Photos without a place (${left.toLocaleString()})`, () => $('#to-place').scrollIntoView())),
+  return sifted(finderBar('Places', plural(places.length, 'place'), left > 0 && button(`Photos without a place (${left.toLocaleString()})`, () => attempt(() => showPlaceless(localStorage.getItem('without a place') === 'together')))),
     places.length ? h('.places', {}, places.map((p) => card(p.name, p.count, placePicture(p), () => go('place', p.name), [p.address !== p.name && p.address, pinText(p), p.also.length && `Also ${p.also.join(', ')}`].filter(Boolean).join('. ')))) : h('p.muted', {}, maySuggest() ? 'No places yet. Open a photo and set its place.' : 'No places yet.'),
-    left > 0 ? h('section', { id: 'to-place' }, h('h3', {}, 'Photos without a place'), h('p.muted', {}, isOwner() ? 'Grouped by the folder they came from. Open one to set the place of all its photos, or of some.' : 'Do you know where these were taken? Open a photo and suggest a place. The owner approves each one.'),
+    left > 0 ? h('section', { id: 'to-place' }, h('.spread', {}, h('h3', {}, 'Photos without a place'), placelessTools()), h('p.muted', {}, isOwner() ? 'Grouped by the folder they came from. Open one to set the place of all its photos, or of some.' : 'Do you know where these were taken? Open a photo and suggest a place. The owner approves each one.'),
       h('.places', {}, unplaced.map((g) => card(groupName(g.key), g.count, h('img.map', { src: `/api/photos/${g.photo}/image`, alt: '', loading: 'lazy' }), () => go('unplaced', g.key))))) : '');
 }
 
@@ -843,6 +854,7 @@ function emptyView() {
         : state.view === 'unnamed' ? [onlyGuesses() ? 'No suggested names to confirm' : 'No faces to confirm', state.library.finder?.running ? 'Photos are still being looked at.' : '']
         : state.view === 'event' ? ['These photos are gone', '']
         : state.view === 'deleted' ? ['Nothing is deleted', 'Photos you delete wait here, so that you can restore them.']
+        : state.view === 'placeless' ? ['Every photo has a place', '']
         : state.view === 'unplaced' ? ['Every photo here has a place', '']
           : !state.library.all ? (isOwner() ? ['No photos yet', 'Photos are copied in from the folder you connected. This starts by itself.'] : ['Nothing is shared with you yet', 'Ask the owner to share an album.']) : ['No photos here', ''];
   return h('.empty', {}, h('strong', {}, head), h('p.muted', {}, text));

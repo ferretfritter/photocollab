@@ -552,7 +552,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         elif view == "unnamed":  # photos with faces to name, or with `guesses` only those with a suggested name
             where = f"{where} AND p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"
         else:
-            extra = {"all": "1", "review": PENDING, "undated": "p.date IS NULL",
+            extra = {"all": "1", "review": PENDING, "undated": "p.date IS NULL", "placeless": "p.location IS NULL",
                      "album": "p.id IN (SELECT photo_id FROM album_photos WHERE album_id = ?)", "year": "p.year = ?",
                      "person": "p.id IN (SELECT photo_id FROM photo_people WHERE person_id = ?)",
                      "face": "p.id IN (SELECT photo_id FROM faces WHERE NOT hidden AND group_id ="
