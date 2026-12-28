@@ -120,13 +120,18 @@ def from_moment(when: datetime) -> dict:
     return clean(value)
 
 
-def clean_birth(value) -> dict:
-    """Return a checked copy of a birth date, which can be before photography but has no time."""
-    born = clean(value, FIRST_BIRTH)
-    born.pop("t", None)
-    if span(born)[0] > date.today():
-        raise BadDate("That birth date is in the future.")
-    return born
+def clean_life(value, what: str = "birth date") -> dict:
+    """Return a checked copy of a birth or death date, which can be before photography but has no time."""
+    day = clean(value, FIRST_BIRTH)
+    day.pop("t", None)
+    if span(day)[0] > date.today():
+        raise BadDate(f"That {what} is in the future.")
+    return day
+
+
+def check_life(born: dict | None, died: dict | None) -> None:
+    if born and died and "about" not in (born["k"], died["k"]) and span(died)[1] < span(born)[0]:
+        raise BadDate(f"The death date, {label(died)}, is before the birth date, {label(born)}.")
 
 
 def span(value: dict) -> tuple[date, date]:
@@ -149,9 +154,11 @@ def _age(born: date, when: date) -> int:
     return when.year - born.year - ((when.month, when.day) < (born.month, born.day))
 
 
-def age_label(born: dict, taken: dict) -> str:
-    """How old someone was in a photo, as exactly as the two dates allow."""
+def age_label(born: dict, taken: dict, died: dict | None = None) -> str:
+    """How old someone was in a photo, as exactly as the dates allow."""
     kinds = {born["k"], taken["k"]}
+    if died and "about" not in (died["k"], taken["k"]) and span(taken)[0] > span(died)[1]:
+        return "after their death"
     (born_first, born_last), (first, last) = span(born), span(taken)
     if "about" in kinds and "range" not in kinds:
         low = high = taken["y"] - born["y"]

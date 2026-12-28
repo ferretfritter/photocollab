@@ -350,16 +350,16 @@ function renderMain() {
     main.scrollTop = top;
     return;
   }
-  const count = plural(onSimilar() ? Math.max(0, state.total - 1) : state.total, 'photo'), born = !state.q && state.view === 'person' && state.library.people.find((p) => p.id === +state.value)?.born_label;
+  const count = plural(onSimilar() ? Math.max(0, state.total - 1) : state.total, 'photo'), shown = !state.q && state.view === 'person' && state.library.people.find((p) => p.id === +state.value), life = shown && [shown.born && `born ${shown.born_label}`, shown.died && `died ${shown.died_label}`].filter(Boolean).join(', ');
   const sort = h('select.field', { id: 'sort', onchange: (e) => { state[state.q ? 'searchSort' : 'sort'] = e.target.value; reload(); } }, [...(state.q ? [['match', 'Best match']] : []), ['taken', 'Date taken'], ['added', 'Date added'], ['modified', 'Date modified'], ['name', 'Filename']].map(([value, text]) => h('option', { value, selected: value === sortedBy() }, text)));
   main.replaceChildren(
-    h('.titlebar', {}, h('div', {}, h('h2', {}, title()), h('p.muted', {}, album && isOwner() ? `${count}, ${sharedWith(album)}` : born ? `${count}, born ${born}` : !state.q && state.view === 'unplaced' ? `${count} without a place` : count),
+    h('.titlebar', {}, h('div', {}, h('h2', {}, title()), h('p.muted', {}, album && isOwner() ? `${count}, ${sharedWith(album)}` : life ? `${count}, ${life}` : !state.q && state.view === 'unplaced' ? `${count} without a place` : count),
       onEvent() && h('p.small.muted', {}, 'Tick the photos that belong together, then set their date or place, or add them to an album. Done takes this group off the Events page, also if it was not one event.'),
       onSimilar() && h('p.small.muted', {}, similarNote()),
       onDeleted() && h('p.small.muted', {}, 'They stay here until you restore them or delete them for good. Restoring brings back their names, dates, comments and albums.'),
       state.q && state.guessed > 0 && h('p.small.muted', {}, `${state.guessed === state.total ? 'These were' : `${state.guessed.toLocaleString()} of these ${state.guessed === 1 ? 'was' : 'were'}`} picked by what the photo seems to show, so some may be wrong.`)),
       album && isOwner() && button('Album settings', () => albumDialog(album)),
-      !state.q && state.view === 'person' && isOwner() && [button('Birth date', () => birthDialog(state.library.people.find((p) => p.id === +state.value))), button('Details', () => detailsDialog(state.library.people.find((p) => p.id === +state.value))), button('Rename', renamePerson)],
+      !state.q && shown && isOwner() && [button('Birth date', () => lifeDialog(shown, 'born')), button('Death date', () => lifeDialog(shown, 'died')), button('Family', () => familyDialog(shown)), button('Notes', () => detailsDialog(shown)), button('Rename', renamePerson)],
       !state.q && state.view === 'unplaced' && isOwner() && state.total > 0 && !state.selecting && button(state.total === 1 ? 'Set place' : `Set the place of all ${state.total.toLocaleString()}`, placeGroup, 'button.primary'),
       !state.q && state.view === 'place' && isOwner() && state.total > 0 && !state.selecting && button('Edit place', editPlace),
       isOwner() && state.total > 0 && !onUnnamed() && button(state.selecting ? 'Cancel selection' : 'Select', () => { state.selecting = !state.selecting; state.selected.clear(); state.anchor = null; renderMain(); }),
@@ -683,7 +683,8 @@ function nameInput(props) {
 }
 
 // Asks for the name of a face as soon as its frame is drawn, while the face is saved and recognized behind it.
-// What was found is offered beside the name box, so that it never gets in the way of typing.
+// What was found is offered beside the name box, so that it never gets in the way of typing. A click anywhere else keeps
+// the face without a name, unless a name is half typed.
 function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
   const input = nameInput({ required: true, placeholder: 'Type a name', 'aria-label': 'Who is this?' });
   const save = h('button.button.primary', { type: 'submit' }, 'Save'), hint = h('span.hint', { role: 'status' }, 'Checking who this could be...');
@@ -696,7 +697,7 @@ function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
     face = { id, photo: photo.id };
     if (cancelled) return attempt(() => api('DELETE', `/faces/${id}`));
     const seen = await api('POST', `/faces/${id}/recognize`).catch(() => null), guess = seen?.name || seen?.guess;
-    if (left && guess && state.big && state.photo?.id === photo.id && !$('.tag.typing')) return refresh(); // shows the suggestion
+    if (left && guess && !$('.tag.typing, .sheet')) return show(await latest()); // the suggestion, but not while the next face is drawn or named
     if (busy || !open()) return;
     hint.replaceChildren(guess ? button(`✓ ${guess}`, () => give(guess), 'button', { 'aria-label': `Yes, this is ${guess}` }) : seen?.clear ? 'Nobody known looks like this.' : seen ? 'Not clear enough to recognize.' : '');
     put();
@@ -715,9 +716,34 @@ function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
       if (open()) hint.replaceChildren(error.message); else toast(`${name} was not saved. ${error.message}`);
     }
   };
-  const close = () => { node.remove(); framed.style.marginBottom = ''; stop(); };
+  const close = () => { node.remove(); framed.style.marginBottom = ''; stop(); document.removeEventListener('pointerdown', press, true); document.removeEventListener('click', click, true); };
   const cancel = () => { if (busy) return; cancelled = true; close(); if (face) attempt(() => api('DELETE', `/faces/${face.id}`)); };
-  const leave = async () => { if (busy) return; busy = left = true; try { await (saving ?? add()); await refresh(); close(); } catch { busy = left = false; } }; // the hint says what went wrong
+  const latest = () => Promise.all([api('GET', `/photos/${photo.id}`), api('GET', '/library')]);
+  // Shows the face without loading the list again, as the click may have gone to another photo or into a form.
+  const show = ([now, library]) => {
+    state.library = library;
+    const here = state.big && state.photo?.id === photo.id;
+    if (here) state.photo = now;
+    if (here && free()) return render();
+    if (here) renderMain();
+    renderNav();
+  };
+  const leave = async () => {
+    if (busy) return;
+    busy = left = true;
+    try {
+      await (saving ?? add());
+      const now = await latest();
+      close();
+      show(now);
+      toast('The face was saved without a name.', () => api('DELETE', `/faces/${face.id}`));
+    } catch (error) { busy = left = false; if (!open()) toast(error.message); } // otherwise the hint says what went wrong
+  };
+  // Only a click that also began outside, so not the end of drawing the frame or of selecting text in the name box.
+  let outside = false;
+  const away = (event) => !node.contains(event.target) && !row.contains(event.target);
+  const press = (event) => { outside = open() && !event.button && away(event); };
+  const click = (event) => { if (outside && away(event) && !input.value.trim()) leave(); outside = false; };
   const node = h('.tag.typing.new', { onkeydown: (event) => { if (event.key === 'Escape') cancel(); } },
     h('form', { onsubmit: (event) => { event.preventDefault(); give(input.value.trim()); } }, input, save), hint);
   const put = () => { // below the frame, or above it where there is no room
@@ -728,6 +754,8 @@ function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
   sheet.onpointerdown = sheet.onpointermove = sheet.onpointerup = null;
   sheet.classList.add('drawn-on');
   framed.append(node);
+  document.addEventListener('pointerdown', press, true);
+  document.addEventListener('click', click, true);
   put();
   input.focus();
   add();
@@ -841,6 +869,16 @@ function withFaces(photo, image, all) {
   if (labels.length) new ResizeObserver(() => placeLabels(framed, image, labels)).observe(image);
   return framed;
 }
+
+// Hides the boxes, names and buttons on the faces in photos, to see small faces. This browser remembers it. Pointing at a
+// name in the details still shows whose face it is.
+const boxesHidden = () => document.documentElement.classList.contains('no-boxes');
+document.documentElement.classList.toggle('no-boxes', localStorage.getItem('face boxes') === 'hidden');
+const boxesText = () => (boxesHidden() ? 'Show face boxes' : 'Hide face boxes');
+const boxesButton = (photo, kind = 'button') => photo.faces.some((f) => f.name || maySuggest()) && button(boxesText(), () => {
+  localStorage.setItem('face boxes', document.documentElement.classList.toggle('no-boxes') ? 'hidden' : 'shown');
+  for (const node of document.querySelectorAll('.boxes')) node.textContent = boxesText();
+}, kind + '.boxes');
 
 // Puts each label at its face, where it covers no other label and as little as possible of the other faces.
 function placeLabels(framed, image, labels) {
@@ -1157,7 +1195,7 @@ function bigView() {
     const place = state.queue.indexOf(state.photo.id), left = state.photo.faces.filter((f) => !f.name).length;
     const once = (action) => (event) => { event.target.disabled = true; return attempt(action).finally(() => { event.target.disabled = false; }); };
     return h('.big', {}, h('.row', {}, button(state.fromPeople ? 'Back to People' : 'Back to photos', stopGoing), h('span.muted.grow', {}, `${(place + 1).toLocaleString()} of ${state.queue.length.toLocaleString()}`),
-      button('Details', () => $('.right').classList.add('open'), 'button.phone'), isOwner() && left > 0 && button(left < state.photo.faces.length ? 'Leave the rest unnamed' : left > 1 ? 'Leave all unnamed' : 'Leave unnamed', once(leaveRest)),
+      button('Details', () => $('.right').classList.add('open'), 'button.phone'), boxesButton(state.photo), isOwner() && left > 0 && button(left < state.photo.faces.length ? 'Leave the rest unnamed' : left > 1 ? 'Leave all unnamed' : 'Leave unnamed', once(leaveRest)),
       button('Previous', once(() => open(state.queue[place - 1])), 'button', { disabled: place < 1 }), button('Next', once(nextUnnamed), 'button.primary')), picture(), missingFaces(state.photo));
   }
   const step = (by) => async () => {
@@ -1166,7 +1204,7 @@ function bigView() {
   };
   const at = state.photos.findIndex((p) => p.id === state.photo.id);
   return h('.big', {}, h('.row', {}, button('Back to photos', () => { state.big = false; renderMain(); showChosen(); }), h('span.grow'),
-    button('Details', () => $('.right').classList.add('open'), 'button.phone'), button('Previous', step(-1), 'button', { disabled: at < 1 }), button('Next', step(1), 'button', { disabled: at < 0 || at >= state.photos.length - 1 })),
+    button('Details', () => $('.right').classList.add('open'), 'button.phone'), boxesButton(state.photo), button('Previous', step(-1), 'button', { disabled: at < 1 }), button('Next', step(1), 'button', { disabled: at < 0 || at >= state.photos.length - 1 })),
   picture(), missingFaces(state.photo));
 }
 
@@ -1435,7 +1473,7 @@ function renderDetails() {
     h('.photo', {}, button('Back to photos', () => pane.classList.remove('open'), 'button.phone'),
       withFaces(photo, h('img', { src: `/api/photos/${photo.id}/image`, width: photo.width, height: photo.height, style: 'width: auto; height: auto', alt: photo.description || photo.name })),
       h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), button('Enlarge', () => showBig(photo.id), 'link')),
-      !photo.deleted && h('.row', { style: 'gap: 0 18px' }, !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'))),
+      !photo.deleted && h('.row', { style: 'gap: 0 18px' }, !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'), boxesButton(photo, 'link'))),
     ...(photo.deleted ? [deletedSection(photo)] : [
     h('.fields', {}, isOwner() && pending.length > 0 && reviewSection(photo, pending), h('.column', {}, dateSection(photo, pending), placeSection(photo, pending)), peopleSection(photo, pending), h('.column', {}, commentSection(photo, draft), fileSection(photo)))]));
   pane.scrollTop = top;
@@ -1513,36 +1551,91 @@ function ageResult({ date_label: label, path, ages }) {
   return [`Taken ${label[0].toLowerCase() + label.slice(1)}. Files as ${path}`, others.length && `Then also ${others.join(', ')}`].filter(Boolean).join('\n');
 }
 
-function birthDialog(person) {
-  const photo = state.photo?.id, editor = dateEditor(person.born, null, true), error = h('p.error', { role: 'alert' });
-  const save = async (born, text) => {
-    const put = (value) => api('PUT', `/people/${person.id}/born`, { born: value });
-    try { await put(born()); box.close(); const open = state.edit; await refresh(); if (open?.who && photo === state.photo?.id) edit(open); toast(text, () => put(person.born)); } catch (x) { error.textContent = x.message; }
+// Saves something about a person, keeping the dialog open if it is refused, and the person's card if that was open.
+async function savePerson(box, error, put, text, undo) {
+  const photo = state.photo?.id;
+  try {
+    await put();
+    box.close();
+    const open = state.edit;
+    await refresh();
+    if (open?.who && photo === state.photo?.id) edit(open);
+    toast(typeof text === 'function' ? text() : text, undo);
+  } catch (x) { error.textContent = x.message; }
+}
+
+// Asks for the day someone was `born` or `died`.
+function lifeDialog(person, which) {
+  const what = which === 'born' ? 'birth date' : 'death date', editor = dateEditor(person[which], null, true), error = h('p.error', { role: 'alert' });
+  const put = (value) => api('PUT', `/people/${person.id}/${which}`, { [which]: value });
+  const save = (value, text) => savePerson(box, error, () => put(value), text, () => put(person[which]));
+  const box = dialog(which === 'born' ? `When was ${person.name} born?` : `When did ${person.name} die?`, editor.node, h('p.small.muted', {}, which === 'born' ? 'Only you see birth dates and the ages worked out from them. They are not written into photos.' : 'Only you see death dates. They are not written into photos.'), error,
+    h('.row', {}, button(`Save ${what}`, () => save(editor.value(), `Saved the ${what} of ${person.name}.`), 'button.primary'), person[which] && button('Remove', () => save(null, `Removed the ${what} of ${person.name}.`), 'button.danger')));
+}
+
+// What someone can be to a person, in the order of relatives.py.
+const KIN = { parent: 'Parent', child: 'Child', partner: 'Spouse or partner', sibling: 'Brother or sister', grandparent: 'Grandparent', grandchild: 'Grandchild', aunt: 'Aunt or uncle', niece: 'Niece or nephew', cousin: 'Cousin', friend: 'Friend' };
+
+function familyDialog(person) {
+  let family = person.family.map(({ name, kind }) => ({ name, kind }));
+  const error = h('p.error', { role: 'alert' }), list = h('.stack'), input = nameInput({ id: 'relative' });
+  const kind = h('select.field', { id: 'kin' }, Object.entries(KIN).map(([value, text]) => h('option', { value }, text)));
+  const draw = () => list.replaceChildren(...family.map((one) => h('.spread', {}, h('span.wrap', {}, h('span.muted', {}, `${KIN[one.kind]}: `), one.name), button('Remove', () => { family = family.filter((other) => other !== one); draw(); }, 'link', { 'aria-label': `Remove ${one.name}` }))));
+  const add = () => {
+    const name = input.value.trim().replace(/\s+/g, ' ');
+    if (!name) return;
+    family = [...family.filter((one) => one.name.toLowerCase() !== name.toLowerCase()), { name, kind: kind.value }];
+    input.value = '';
+    draw();
   };
-  const box = dialog(`When was ${person.name} born?`, editor.node, h('p.small.muted', {}, 'Only you see birth dates and the ages worked out from them. They are not written into photos.'), error,
-    h('.row', {}, button('Save birth date', () => save(editor.value, `Saved the birth date of ${person.name}.`), 'button.primary'), person.born && button('Remove', () => save(() => null, `Removed the birth date of ${person.name}.`), 'button.danger')));
+  const put = (value) => api('PUT', `/people/${person.id}/family`, { family: value });
+  const before = [...family];
+  const save = () => { add(); return savePerson(box, error, () => put(family), `Saved the family of ${person.name}.`, () => put(before)); };
+  draw();
+  const box = dialog(`Family of ${person.name}`, list,
+    h('form.row', { style: 'align-items: flex-end', onsubmit: (event) => { event.preventDefault(); add(); input.focus(); } }, h('label', { style: 'flex: 1 1 150px' }, 'Relationship', kind), h('label', { style: 'flex: 2 1 180px' }, 'Name', input), h('button.button', { type: 'submit' }, 'Add')),
+    h('p.small.muted', {}, `Say what each person is to ${person.name}. It then also shows the other way around, and the other person does not have to be in a photo. Only you see this, and it is not written into photos.`), error,
+    button('Save family', save, 'button.primary', { style: 'align-self: flex-start' }));
+  input.focus();
 }
 
 // What is written about a person into each of their photos, besides the name.
 function detailsDialog(person) {
-  const photo = state.photo?.id, error = h('p.error', { role: 'alert' });
+  const error = h('p.error', { role: 'alert' });
   const description = h('textarea.field', { id: 'person-description', rows: 4, maxLength: 2000, value: person.description, placeholder: "Grandma's sister, who ran the bakery on Main Street" });
   const links = h('textarea.field', { id: 'person-links', rows: 3, value: person.links.join('\n'), placeholder: 'https://www.familysearch.org/tree/person/details/...', spellcheck: false });
   const put = (value) => api('PUT', `/people/${person.id}/details`, value);
-  const save = async () => {
-    try {
-      await put({ description: description.value, links: links.value.split('\n') });
-      box.close();
-      const open = state.edit;
-      await refresh();
-      if (open?.who && photo === state.photo?.id) edit(open);
-      wake?.();
-      toast(`Saved the details of ${person.name}. ${state.library.writer.left ? `They are being written into ${plural(state.library.writer.left, 'photo')}.` : ''}`, () => put({ description: person.description, links: person.links }));
-    } catch (x) { error.textContent = x.message; }
-  };
-  const box = dialog(`Details of ${person.name}`, labelled('Description', description), labelled('Links that say exactly who this is, such as a family tree page, one per line', links),
+  const save = () => savePerson(box, error, () => put({ description: description.value, links: links.value.split('\n') }), () => {
+    wake?.();
+    return `Saved the notes about ${person.name}. ${state.library.writer.left ? `They are being written into ${plural(state.library.writer.left, 'photo')}.` : ''}`;
+  }, () => put({ description: person.description, links: person.links }));
+  const box = dialog(`Notes about ${person.name}`, labelled('Description', description), labelled('Links that say exactly who this is, such as a family tree page, one per line', links),
     h('p.small.muted', {}, `Saved into ${person.count === 1 ? 'the photo' : `all ${person.count.toLocaleString()} photos`} of ${person.name}, together with the name. Relatives do not see this here, but anyone you give a photo file to can read it.`), error,
     button('Save to photos', save, 'button.primary', { style: 'align-self: flex-start' }));
+}
+
+// Whether nothing was filled in about a person but the name. Family can also have been given at the other person.
+const onlyNamed = (person) => !person.born && !person.died && !person.description && !person.links.length;
+
+// What the owner filled in about a person, and what can still be added.
+function personFacts(person) {
+  const row = (label, value, change) => h('.fact', {}, h('span.muted', {}, label), h('span.wrap', {}, value || h('span.muted', {}, 'Not filled in')), button(value ? 'Change' : 'Add', change, 'link', { 'aria-label': `${value ? 'Change' : 'Add'}: ${label}` }));
+  const relative = ({ id, name }) => (state.library.people.some((p) => p.id === id) ? button(name, () => go('person', id), 'link') : name);
+  const family = Object.entries(KIN).map(([kind, text]) => [text, person.family.filter((one) => one.kind === kind)]).filter(([, them]) => them.length);
+  const web = person.links.filter((link) => /^https?:/i.test(link)).map((link) => h('a.link.wrap', { href: link, target: '_blank', rel: 'noreferrer' }, link));
+  return h('.person-facts', {},
+    row('Born', person.born_label, () => lifeDialog(person, 'born')),
+    row('Died', person.died_label, () => lifeDialog(person, 'died')),
+    row('Family', family.length > 0 && family.map(([text, them]) => h('div', {}, h('span.muted', {}, `${text}: `), them.map((one, i) => [i > 0 && ', ', relative(one)]))), () => familyDialog(person)),
+    row('Notes', (person.description || person.links.length > 0) && [person.description && h('div', {}, person.description), web.length ? web.map((link) => h('div', {}, link)) : !person.description && plural(person.links.length, 'link')], () => detailsDialog(person)));
+}
+
+// Says that more can be kept about the people in a photo than their names, for those without anything yet.
+function moreAboutThem(photo) {
+  const them = photo.people.map((name) => state.library.people.find((p) => p.name === name)).filter((p) => p && onlyNamed(p));
+  return them.length > 0 && h('.more-about', {}, h('strong', {}, them.length === 1 ? `Add more about ${them[0].name}` : 'Add more about these people'),
+    h('span.small', {}, 'Birth and death dates, family and notes. A birth date also shows how old they are in each photo.'),
+    h('.row', {}, them.map((p) => button(`+ ${them.length === 1 ? 'Add details' : p.name}`, () => edit({ who: p.name }), 'button', { 'aria-label': `Add details about ${p.name}` }))));
 }
 
 // What opens when a person in the photo is clicked: who they are, and how old they are here.
@@ -1570,12 +1663,10 @@ function personCard(photo, name) {
       : act(() => api('POST', `/photos/${photo.id}/suggestions/age`, { value: { person: name, age: +input.value } }), 'Sent to the owner for approval.');
   };
   return h('.card.who', { 'data-face': face?.id }, h('.row', {}, face && faceImage(face.id), h('strong.grow', {}, name), button('Close', () => edit(null), 'link')),
+    age && h('p', {}, `In this photo: ${age}`),
+    owner && personFacts(person),
     owner && face && (state.edit.wrong ? faceForm(face, { cancel: () => edit({ ...state.edit, wrong: false }) }) : button(`Not ${name}? Change it in this photo`, () => { edit({ ...state.edit, wrong: true }); $('#face-name')?.focus(); }, 'link', { style: 'align-self: flex-start' })),
     face && removeNameButton(face, 'link', 'Not sure who this is? Remove the name'),
-    owner && h('.spread', {}, h('span', {}, person.born ? `Born ${person.born_label}` : 'No birth date yet'), button(person.born ? 'Change' : 'Add birth date', () => birthDialog(person), 'link')),
-    owner && h('.spread', {}, h('span.wrap', {}, person.description || (person.links.length ? '' : 'No details yet')), button(person.description || person.links.length ? 'Change' : 'Add details', () => detailsDialog(person), 'link')),
-    owner && person.links.filter((link) => /^https?:/i.test(link)).map((link) => h('a.link.wrap', { href: link, target: '_blank', rel: 'noreferrer' }, link)),
-    age && h('p', {}, `In this photo: ${age}`),
     !photo.date && (owner ? person.born : maySuggest()) && h('form.stack', { onsubmit: save }, h('label', { htmlFor: 'age' }, `How old is ${name} here, in years?`), h('.row', {}, input, submit), note),
     !photo.date && owner && !person.born && h('p.small.muted', {}, `With a birth date, ${name}'s age here gives the year.`),
     button(`See all photos of ${name} (${person.count.toLocaleString()})`, () => go('person', person.id), 'link', { style: 'align-self: flex-start' }));
@@ -1587,10 +1678,10 @@ function peopleSection(photo, pending) {
   const faceOf = (name) => photo.faces.find((f) => f.name === name), facesOf = (name) => photo.faces.filter((f) => f.name === name).map((f) => f.id).join(' '), unnamed = photo.faces.filter((f) => !f.name && maySuggest()), chosen = unnamed.find((f) => f.id === state.edit?.face);
   if (input || chosen) setTimeout(() => (input || $('#face-name'))?.focus());
   return h('section', {}, h('h3', {}, 'People'),
-    h('.row', {}, photo.people.map((name) => h('span.person', { 'data-face': facesOf(name) || null }, faceOf(name) && faceImage(faceOf(name).id), button([name, photo.ages?.[name] && h('span.small.muted', {}, `, ${photo.ages[name]}`)], () => edit(state.edit?.who === name ? null : { who: name }), '', { 'aria-expanded': String(state.edit?.who === name) }),
+    h('.row', {}, photo.people.map((name) => h('span.person', { 'data-face': facesOf(name) || null }, faceOf(name) && faceImage(faceOf(name).id), button([name, photo.ages?.[name] && h('span.small.muted', {}, `, ${photo.ages[name]}`), h('span.open', { 'aria-hidden': 'true' })], () => edit(state.edit?.who === name ? null : { who: name }), '', { 'aria-expanded': String(state.edit?.who === name) }),
       isOwner() && button('✕', () => act(() => api('POST', '/photos/change', { ids: [photo.id], remove_person: name }), `${name} was removed from this photo.`), '', { 'aria-label': `Remove ${name}` }))),
       unnamed.filter((f) => f !== chosen).map((f) => h('span.person.unnamed', { 'data-face': f.id }, faceImage(f.id), button(f.guess ? `${f.guess}?` : 'Who is this?', () => edit({ face: f.id }), ''), f.guess && yesOrNo(f, false)))),
-    photo.people.includes(state.edit?.who) && personCard(photo, state.edit.who), chosen && faceForm(chosen, { cancel: () => edit(null) }),
+    photo.people.includes(state.edit?.who) && personCard(photo, state.edit.who), isOwner() && !state.edit?.who && !chosen && !input && moreAboutThem(photo), chosen && faceForm(chosen, { cancel: () => edit(null) }),
     !isOwner() && pending.filter((s) => s.kind === 'age').map((s) => h('.row.pending', {}, `${s.mine ? 'You' : s.by} suggested: ${s.label}, pending.`, withdraw(s))),
     !isOwner() && pending.filter((s) => s.kind === 'person').map((s) => h('.row.pending', {}, `${s.label}, suggested by ${s.mine ? 'you' : s.by}, pending.`, withdraw(s))),
     input ? h('form.stack', { onsubmit: save }, labelled('Who is in this photo?', input), h('.row', {}, h('button.button.primary', { type: 'submit' }, isOwner() ? 'Save name' : 'Suggest name'), button('Cancel', () => edit(null))))
@@ -1611,7 +1702,7 @@ function commentSection(photo, draft) {
 function fileSection(photo) {
   const day = (seconds) => new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
   const facts = [['Folder', photo.folder], ['Size', `${photo.width} × ${photo.height}`], ['Added', day(photo.added_at)], ['Changed', day(photo.modified_at)], isOwner() && ['Original', `${photo.original}, never changed`]].filter(Boolean);
-  const source = h('input.field', { id: 'source', value: photo.source, maxLength: 20 });
+  const source = h('input.field', { id: 'source', defaultValue: photo.source, maxLength: 20 });
   return h('section', {}, h('h3', {}, 'File'), h('dl.facts', {}, facts.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
     isOwner() && h('form.row', { style: 'align-items: flex-end', onsubmit: (e) => { e.preventDefault(); act(() => api('POST', '/photos/change', { ids: [photo.id], source: source.value }), 'Source saved.'); } }, h('label.grow', {}, 'Source, added to the filename', source), h('button.button', { type: 'submit' }, 'Save')),
     isOwner() && h('a.link', { href: `/api/photos/${photo.id}/file`, download: photo.name }, 'Download photo'),
@@ -1880,7 +1971,7 @@ async function follow(id, then = {}) {
 
 // Whether the screen can be drawn again without taking away something half done.
 const free = () => !state.edit && !state.selecting && !onSettings() && !$('#dialog').open && !(document.activeElement?.matches('input, textarea, select') && !['search', 'find', 'sort'].includes(document.activeElement.id))
-  && ![...document.querySelectorAll('.right textarea, .right input.field')].some((field) => field.value);
+  && ![...document.querySelectorAll('.right textarea, .right input.field')].some((field) => field.value !== field.defaultValue);
 
 const undoTask = (id, then) => async () => { const { task } = await api('POST', `/tasks/${id}/undo`); await follow(task, { after: then?.undone }); return LATER; };
 

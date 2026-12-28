@@ -2,6 +2,49 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.26 (2026-12-28)
+
+### Changed
+- After you draw a frame around a face, a click anywhere else saves the face without a name, so that you can name it
+  later. **Undo** takes it back. If you already typed something, the name box stays open, so that no name gets lost.
+
+### Fixed
+- The details of an open photo did not show what a task had changed in it until you opened the photo again.
+
+## 0.9.25 (2026-12-28)
+
+### New
+- The details of a photo now show that you can add more about the people in it. A box below the names lists everyone you
+  have not filled in anything about yet, and each name has a small arrow. Both open what is known about that person, with
+  **Add** next to everything that is still missing.
+- **Death dates**, exact or approximate, like birth dates. A photo dated after someone died says so instead of an age,
+  which can help to find wrong dates.
+- **Family**: say who someone's parents, children, spouse or partner, brothers and sisters, grandparents, aunts, uncles,
+  cousins and friends are. It then also shows with the other person, who does not have to be in any photo.
+- Only the owner sees death dates and family, and they are not written into the photos, the same as birth dates.
+
+### Changed
+- The description and links of a person are now called **Notes**. They are still written into that person's photos.
+
+## 0.9.24 (2026-12-28)
+
+### Changed
+- Faces are matched more strictly, so that different people are mixed up less often. A face now has to look like the faces
+  of a person one by one. Before, it was compared with a blend of them all, and the more photos someone had, the easier it
+  was for a relative or a blurry face to be taken for them.
+- The same person is now more often in **Faces to name** more than once, for example as a child and as an adult. Give each
+  the same name.
+- Names with a question mark, such as "Mary?", are only suggested for faces that look more like that person than before.
+- When this version starts for the first time, it takes apart the groups of faces that were put together too easily.
+  Names that are already on a face do not change, also not wrong ones that the app gave by itself.
+
+## 0.9.23 (2026-12-28)
+
+### New
+- **Hide face boxes** takes the boxes, names and buttons off the faces in a photo, so that you can see small faces. The
+  button is above an enlarged photo and below the small photo in the details. The boxes stay hidden on the next photos too,
+  until you press **Show face boxes**. While they are hidden, pointing at a name in the details still shows whose face it is.
+
 ## 0.9.22 (2026-12-28)
 
 ### New

@@ -504,8 +504,9 @@ class Library:
 
     @staticmethod
     def _drop_unused_people(con) -> None:
-        """Forget people without photos. Someone with a birth date or details is kept, for when they are tagged again."""
-        con.execute("DELETE FROM people WHERE born IS NULL AND description = '' AND links = '[]' AND id NOT IN (SELECT person_id FROM photo_people)")
+        """Forget people without photos. Someone with details or relatives is kept, for when they are tagged again."""
+        con.execute("DELETE FROM people WHERE born IS NULL AND died IS NULL AND description = '' AND links = '[]'"
+                    " AND id NOT IN (SELECT person_id FROM photo_people) AND id NOT IN (SELECT person_id FROM family)")
 
     @staticmethod
     def people_of(con, photo_id: int) -> list[str]:
@@ -539,8 +540,8 @@ class Library:
     @staticmethod
     def ages_in(con, photo_id: int, date: dict | None) -> dict[str, str]:
         """How old the people in a photo were on a date, for those whose birth date is known."""
-        return {row["name"]: dates.age_label(json.loads(row["born"]), date) for row in con.execute(
-            "SELECT name, born FROM people JOIN photo_people ON person_id = people.id WHERE photo_id = ?"
+        return {row["name"]: dates.age_label(json.loads(row["born"]), date, json.loads(row["died"] or "null")) for row in con.execute(
+            "SELECT name, born, died FROM people JOIN photo_people ON person_id = people.id WHERE photo_id = ?"
             " AND born IS NOT NULL ORDER BY name", (photo_id,))} if date else {}
 
     def name_face(self, con, face, name: str) -> int:

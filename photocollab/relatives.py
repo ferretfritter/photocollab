@@ -1,0 +1,32 @@
+"""How people are related. Each relationship is stored both ways, so that it can be read from either person."""
+
+# What someone can be to a person, and what that person then is to them.
+BACK = {"parent": "child", "child": "parent", "partner": "partner", "sibling": "sibling",
+        "grandparent": "grandchild", "grandchild": "grandparent", "aunt": "niece", "niece": "aunt",
+        "cousin": "cousin", "friend": "friend"}
+
+
+def family_of(con) -> dict[int, list[dict]]:
+    """Everyone's relationships, by the number of the person, in the order of `BACK`."""
+    found = {}
+    for row in con.execute("SELECT person_id, people.id, people.name, kind FROM family JOIN people ON people.id = other_id"
+                           " ORDER BY people.name COLLATE NOCASE"):
+        found.setdefault(row["person_id"], []).append({key: row[key] for key in ("id", "name", "kind")})
+    order = list(BACK)
+    return {person: sorted(them, key=lambda one: order.index(one["kind"])) for person, them in found.items()}
+
+
+def set_family(con, person_id: int, family: dict[str, str]) -> None:
+    """Replace a person's relationships with these, given as what each name is to them. New names become people."""
+    con.execute("DELETE FROM family WHERE person_id = ? OR other_id = ?", (person_id, person_id))
+    for name, kind in family.items():
+        con.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", (name,))
+        other = con.execute("SELECT id FROM people WHERE name = ?", (name,)).fetchone()["id"]
+        con.execute("INSERT INTO family VALUES (?, ?, ?), (?, ?, ?)", (person_id, other, kind, other, person_id, BACK[kind]))
+
+
+def join_family(con, old: int, new: int) -> None:
+    """Give one person's relationships to another, whose own ones are kept."""
+    con.execute("UPDATE OR IGNORE family SET person_id = ? WHERE person_id = ? AND other_id != ?", (new, old, new))
+    con.execute("UPDATE OR IGNORE family SET other_id = ? WHERE other_id = ? AND person_id != ?", (new, old, new))
+    con.execute("DELETE FROM family WHERE person_id = ? OR other_id = ?", (old, old))

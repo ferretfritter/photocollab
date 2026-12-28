@@ -120,7 +120,7 @@ def test_new_photos_of_a_named_person_are_tagged(site):
     site.finder.look()
     name(site, faces(site.owner, site.ids[1])[0], "Mary")
     site.looks[8] = [like(MARY, np.eye(8)[5], .8)]
-    site.looks[9] = [like(MARY, np.eye(8)[6], .42)]
+    site.looks[9] = [like(MARY, np.eye(8)[6], .5)]
     make_photo(site.source / "new.jpg", 160)
     make_photo(site.source / "unsure.jpg", 180)
     site.app.state.library.scan()
@@ -195,7 +195,7 @@ def test_a_name_suggested_in_one_photo_is_for_that_photo(site):
 
 def test_saying_no_to_a_guess(site):
     away = np.eye(8)
-    site.looks.update({3: [like(MARY, away[3], .42)], 6: [like(MARY, away[3], .43)]})  # one unsure group of two photos
+    site.looks.update({3: [like(MARY, away[3], .48)], 6: [like(MARY, away[3], .49)]})  # one unsure group of two photos
     site.finder.look()
     name(site, faces(site.owner, site.ids[1])[0], "Mary")
     face = lambda shade: faces(site.owner, site.ids[shade])[0]
@@ -218,7 +218,7 @@ def test_saying_no_to_a_guess(site):
 
 
 def test_saying_no_for_every_photo_of_a_face(site):
-    site.looks.update({3: [like(MARY, np.eye(8)[3], .42)], 6: [like(MARY, np.eye(8)[3], .43)]})
+    site.looks.update({3: [like(MARY, np.eye(8)[3], .48)], 6: [like(MARY, np.eye(8)[3], .49)]})
     site.finder.look()
     name(site, faces(site.owner, site.ids[1])[0], "Mary")
     first = faces(site.owner, site.ids[3])[0]
@@ -238,7 +238,7 @@ def test_saying_no_for_every_photo_of_a_face(site):
 
 
 def test_going_through_the_faces_to_confirm(site):
-    site.looks.update({3: [like(MARY, np.eye(8)[3], .42)], 6: [like(MARY, np.eye(8)[5], .43), np.eye(8)[6]]})
+    site.looks.update({3: [like(MARY, np.eye(8)[3], .48)], 6: [like(MARY, np.eye(8)[5], .49), np.eye(8)[6]]})
     site.finder.look()
     ids = site.ids
 
@@ -322,7 +322,7 @@ def test_after_a_wrong_name_no_more_are_suggested(site, everyone):
 
 def test_clearing_all_suggested_names(site):
     away = np.eye(8)
-    site.looks.update({3: [like(MARY, away[3], .42)], 5: [away[4]], 6: []})
+    site.looks.update({3: [like(MARY, away[3], .48)], 5: [away[4]], 6: []})
     site.finder.look()
     ids = site.ids
     name(site, faces(site.owner, ids[1])[0], "Mary")  # also names her in photo 2 by itself
@@ -349,7 +349,7 @@ def test_clearing_all_suggested_names(site):
     site.finder.find_more(ids[3])
     assert guessed() == listed() == set()
     # A new photo can get suggestions.
-    site.looks[7] = [like(MARY, away[6], .42)]
+    site.looks[7] = [like(MARY, away[6], .48)]
     make_photo(site.source / "7.jpg", 140)
     site.app.state.library.scan()
     site.finder.look()
@@ -402,7 +402,7 @@ def test_drawing_a_face(site):
     write_waiting(site)
     assert detail(site.owner, site.ids[4])["people"] == ["Mary"]
     assert named(site.library / "Undated/4.jpg") == ["Mary"] and named(site.library / "Undated/3.jpg") == ["Ann"]
-    site.finder.engine.drawn = list(like(MARY, np.eye(8)[7], .42))
+    site.finder.engine.drawn = list(like(MARY, np.eye(8)[7], .48))
     unsure = draw(6).json()
     assert recognize(unsure) == {"clear": True, "name": None, "guess": "Mary"}
     site.finder._catch_up()
@@ -623,7 +623,7 @@ def test_a_relative_suggests_and_the_owner_approves(site):
 
 
 def test_a_guess_never_names_someone_a_relative_cannot_see(site):
-    site.looks[6] = [like(MARY, np.eye(8)[5], .42)]
+    site.looks[6] = [like(MARY, np.eye(8)[5], .48)]
     site.finder.look()
     name(site, faces(site.owner, site.ids[6])[0], "Secret")
     assert faces(site.owner, site.ids[1])[0]["guess"] == "Secret"
@@ -658,6 +658,48 @@ def test_groups_join_later_but_never_two_people_in_one_photo(site):
     site.finder.look()
     twins = next(p["id"] for p in site.owner.get("/api/photos").json()["photos"] if p["name"] == "twins.jpg")
     assert sorted(str(f["name"]) for f in faces(site.owner, twins)) == ["Mary", "None"]
+
+
+def test_a_large_group_does_not_take_in_someone_a_little_like_all_of_them(site):
+    """Someone who shares something with every face of a person, such as a sister, is more like their average than like them."""
+    site.looks.clear()
+    site.looks.update({shade: [like(MARY, np.eye(8)[shade + 1], .75)] for shade in range(1, 5)})
+    site.looks[5] = [like(MARY, np.eye(8)[6], .62)]
+    site.finder.look()
+    name(site, faces(site.owner, site.ids[1])[0], "Mary")
+    site.finder._catch_up()
+    assert [detail(site.owner, site.ids[s])["people"] for s in range(1, 6)] == [["Mary"]] * 4 + [[]]
+    assert faces(site.owner, site.ids[5])[0]["guess"] == "Mary"  # it asks instead
+
+
+def test_groups_from_before_are_taken_apart_and_names_stay(site):
+    site.looks.clear()
+    site.looks.update({1: [MARY], 2: [like(MARY, np.eye(8)[2], .9)], 3: [JUN], 4: [like(JUN, np.eye(8)[3], .9)], 5: [np.eye(8)[4]],
+                       6: [np.eye(8)[5]]})
+    site.finder.look()
+    face = lambda shade: faces(site.owner, site.ids[shade])[0]
+    ids = {shade: face(shade)["id"] for shade in range(1, 7)}
+    with site.app.state.db.write() as con:  # an older version had put them all together and named some
+        con.execute("PRAGMA user_version = 0")
+        con.execute("UPDATE faces SET group_id = 1")
+    for shade in (1, 3):
+        with site.app.state.library.change() as con:
+            site.app.state.library.name_face(con, con.execute("SELECT * FROM faces WHERE id = ?", (ids[shade],)).fetchone(), "Mary")
+
+    def groups():
+        with site.app.state.db.read() as con:
+            found = dict(con.execute("SELECT id, group_id FROM faces").fetchall())
+        return [found[ids[shade]] for shade in range(1, 7)]
+
+    site.finder._catch_up()
+    after = groups()
+    assert after[0] == after[1] and after[2] == after[3] and len(set(after)) == 4
+    # The named ones keep their name, the ones that are truly alike get it, and the others do not.
+    assert [face(shade)["name"] for shade in range(1, 7)] == ["Mary"] * 4 + [None] * 2
+    with site.app.state.db.write() as con:  # it happens only once
+        con.execute("UPDATE faces SET group_id = ? WHERE id = ?", (after[4], ids[6]))
+    site.finder._catch_up()
+    assert groups()[5] == after[4]
 
 
 def test_problems_do_not_stop_the_search(site, monkeypatch):

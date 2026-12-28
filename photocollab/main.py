@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, dates, maps, places, processor, profiles
+from . import __version__, addresses, auth, background, dates, maps, places, processor, profiles, relatives
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
@@ -120,6 +120,19 @@ class Name(BaseModel):
 
 class Birth(BaseModel):
     born: dict | None
+
+
+class Death(BaseModel):
+    died: dict | None
+
+
+class Relative(BaseModel):
+    name: str
+    kind: str
+
+
+class Family(BaseModel):
+    family: list[Relative] = Field(max_length=200)
 
 
 class Details(BaseModel):
@@ -473,11 +486,13 @@ def create_app(config: Config | None = None) -> FastAPI:
                 f" JOIN photos p ON p.id = photo_id WHERE {where} GROUP BY people.id ORDER BY people.name COLLATE NOCASE",
                 args + args)]
             if is_owner:  # birth dates and details are private to the owner
-                about = {row["id"]: row for row in con.execute("SELECT * FROM people")}
+                about, family = {row["id"]: row for row in con.execute("SELECT * FROM people")}, relatives.family_of(con)
                 for person in people:
                     own = about[person["id"]]
-                    person["born"] = json.loads(own["born"]) if own["born"] else None
-                    person["born_label"] = dates.label(person["born"])
+                    for day in ("born", "died"):
+                        person[day] = json.loads(own[day]) if own[day] else None
+                        person[day + "_label"] = dates.label(person[day])
+                    person["family"] = family.get(person["id"], [])
                     person.update(description=own["description"], links=json.loads(own["links"]))
             years = [dict(row) for row in con.execute(
                 f"SELECT p.year, count(*) AS count FROM photos p WHERE {where} AND p.year IS NOT NULL"
@@ -598,7 +613,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             found = [dict(row) for row in rows]
             born = None
             if view == "person" and not q.strip() and user["role"] == "owner":
-                born = con.execute("SELECT born FROM people WHERE id = ?", (number,)).fetchone()
+                born = con.execute("SELECT born, died FROM people WHERE id = ?", (number,)).fetchone()
             for item in found:
                 date, original = item.pop("date"), item.pop("original")
                 if ranked is not None and user["role"] == "owner":
@@ -609,7 +624,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 if view == "unnamed":
                     item["guess"] = item["id"] in hinted
                 if born and born["born"] and date:
-                    item["age"] = dates.age_label(json.loads(born["born"]), json.loads(date))
+                    item["age"] = dates.age_label(json.loads(born["born"]), json.loads(date), json.loads(born["died"] or "null"))
             if view == "face" and not q.strip():  # say which face in each photo it is
                 where_is = {row["photo_id"]: dict(row) for row in con.execute(
                     "SELECT id, photo_id, x, y, w, h FROM faces WHERE NOT hidden AND group_id ="
@@ -1341,10 +1356,11 @@ def create_app(config: Config | None = None) -> FastAPI:
                 raise Refused("Names are still being saved in photos. Try again when that is done.")
             if name.lower() == old["name"].lower():
                 con.execute("UPDATE people SET name = ? WHERE id = ?", (name, person_id))
-            else:  # the birth date and description move along, unless the other person has their own, and links are put together
+            else:  # the dates and description move along, unless the other person has their own, and links are put together
                 con.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", (name,))
                 other = con.execute("SELECT * FROM people WHERE name = ?", (name,)).fetchone()
-                con.execute("UPDATE people SET born = coalesce(born, ?) WHERE id = ?", (old["born"], other["id"]))
+                con.execute("UPDATE people SET born = coalesce(born, ?), died = coalesce(died, ?) WHERE id = ?", (old["born"], old["died"], other["id"]))
+                relatives.join_family(con, person_id, other["id"])
                 links = dict.fromkeys(json.loads(other["links"]) + json.loads(old["links"]))
                 library.set_details(con, other["id"], other["description"] or old["description"], list(links))
             what = {"old": old["name"], "name": name, "person": person_id}
@@ -1362,10 +1378,41 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.put("/api/people/{person_id}/born")
     def set_birth_date(person_id: int, body: Birth, _=Depends(owner)):
         """Set or clear a birth date. It is kept here and never written into photos."""
-        born = json.dumps(dates.clean_birth(body.born)) if body.born is not None else None
+        set_life(person_id, "born", dates.clean_life(body.born) if body.born is not None else None)
+
+    @app.put("/api/people/{person_id}/died")
+    def set_death_date(person_id: int, body: Death, _=Depends(owner)):
+        """Set or clear a death date, which is not written into photos either."""
+        set_life(person_id, "died", dates.clean_life(body.died, "death date") if body.died is not None else None)
+
+    def set_life(person_id: int, which: str, day: dict | None) -> None:
         with db.write() as con:
-            if not con.execute("UPDATE people SET born = ? WHERE id = ?", (born, person_id)).rowcount:
+            person = con.execute("SELECT born, died FROM people WHERE id = ?", (person_id,)).fetchone()
+            if not person:
                 raise HTTPException(404, "That person was not found.")
+            life = {key: json.loads(person[key] or "null") for key in ("born", "died")} | {which: day}
+            dates.check_life(**life)
+            con.execute(f"UPDATE people SET {which} = ? WHERE id = ?", (json.dumps(day) if day else None, person_id))
+
+    @app.put("/api/people/{person_id}/family")
+    def set_family(person_id: int, body: Family, _=Depends(owner)):
+        """Say who someone's relatives are, instead of those given before. This is not written into photos."""
+        family = {}
+        for relative in body.family:
+            name = clean_name(relative.name)
+            if relative.kind not in relatives.BACK:
+                raise Refused("Choose how they are related.")
+            if name.lower() in (other.lower() for other in family):
+                raise Refused(f"{name} is in the list twice.")
+            family[name] = relative.kind
+        with db.write() as con:
+            person = con.execute("SELECT name FROM people WHERE id = ?", (person_id,)).fetchone()
+            if not person:
+                raise HTTPException(404, "That person was not found.")
+            if person["name"].lower() in (name.lower() for name in family):
+                raise Refused(f"{person['name']} cannot be their own relative.")
+            relatives.set_family(con, person_id, family)
+            library._drop_unused_people(con)
 
     @app.put("/api/people/{person_id}/details")
     def set_details(person_id: int, body: Details, _=Depends(owner)):

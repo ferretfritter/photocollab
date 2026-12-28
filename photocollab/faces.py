@@ -27,8 +27,9 @@ from .processor import Model
 
 log = logging.getLogger("photocollab")
 
-SAME = 0.5  # how alike a face and a group must be to count as one person; strangers rarely pass 0.35
-MAYBE = 0.38  # alike enough to ask "is this Mary?"
+SAME = 0.5  # how alike a face and the faces of a group must be, on average, to count as one person; strangers rarely pass 0.35
+MAYBE = 0.45  # how alike a face and the average look of a person must be to ask "is this Mary?"
+SPLIT = 1  # the database's user_version after `_split_groups`
 SURE = 0.75  # how certain the finder must be that something is a face
 UNSURE = 0.6  # enough when someone asked to look at a photo again, for faces as upright as the others
 TURNED = 0.85  # and for faces turned another way, because patterns are often taken for those
@@ -228,7 +229,11 @@ def _looks(rows) -> np.ndarray:
 
 
 def _averages(rows, key) -> tuple[list, np.ndarray]:
-    """The average look of the faces that share a key."""
+    """The average look of the faces that share a key.
+
+    Two of these multiplied say how alike the faces are on average. Do not make them as long as a single look before
+    comparing with SAME: what the faces of a group have in common, such as being a child or a blurry scan, then counts
+    more with every face, until a large group takes in strangers. For a guess that is fine, see `_directions`."""
     if not rows:
         return [], np.empty((0, 0), np.float32)
     keys = {}
@@ -236,7 +241,30 @@ def _averages(rows, key) -> tuple[list, np.ndarray]:
     looks = _looks(rows)
     total = np.zeros((len(keys), looks.shape[1]), np.float32)
     np.add.at(total, index, looks)
-    return list(keys), total / np.maximum(np.linalg.norm(total, axis=1, keepdims=True), 1e-6)
+    return list(keys), total / np.bincount(index)[:, None].astype(np.float32)
+
+
+def _directions(averages: np.ndarray) -> np.ndarray:
+    return averages / np.maximum(np.linalg.norm(averages, axis=1, keepdims=True), 1e-6)
+
+
+def _parts(looks: np.ndarray) -> list[list[int]]:
+    """Which of these faces are one person, the largest part first. It joins parts that are each most like the other,
+    until none are alike enough."""
+    parts, totals = [[i] for i in range(len(looks))], looks.copy()
+    while True:
+        averages = totals / np.array([len(part) for part in parts], np.float32)[:, None]
+        alike = averages @ averages.T
+        np.fill_diagonal(alike, -1)
+        best = alike.argmax(1)
+        top = int(alike.max(1).argmax())
+        if alike[top, best[top]] < SAME:
+            return sorted(parts, key=len, reverse=True)
+        pairs = {(min(i, j), max(i, j)) for i, j in enumerate(best.tolist()) if best[j] == i and alike[i, j] >= SAME}
+        for i, j in pairs or {(top, int(best[top]))}:  # with equally alike faces there may be no such pair
+            parts[i], parts[j], totals[i] = parts[i] + parts[j], [], totals[i] + totals[j]
+        kept = [i for i, part in enumerate(parts) if part]
+        parts, totals = [parts[i] for i in kept], totals[kept]
 
 
 def not_these(con) -> dict[int, set[str]]:
@@ -265,6 +293,7 @@ def guesses(con, groups: list[int]) -> dict[int, list[str]]:
         lambda row: row["group_id"])
     if not named or not unnamed:
         return {}
+    known, looks = _directions(known), _directions(looks)
     result = {group: {} for group in unnamed}
     silent = {*not_these(con), *(row[0] for row in con.execute("SELECT group_id FROM faces WHERE quiet AND person_id IS NULL"))}
     for start in range(0, len(unnamed), 1000):  # few pairs are alike, so only those are looked at one by one
@@ -322,6 +351,7 @@ class FaceFinder(Job):
 
     def _catch_up(self) -> None:
         """Join groups and tag recognized people, in case PhotoCollab was stopped between finding faces and doing that."""
+        self._split_groups()
         while self._join_groups():
             pass
         with self.db.read() as con:
@@ -331,6 +361,21 @@ class FaceFinder(Job):
                 " WHERE person_id IS NULL AND NOT hidden AND NOT fixed").fetchall()
         for row in rows:
             self._tag(row["id"], row["name"])
+
+    def _split_groups(self) -> None:
+        """Once, take apart the groups that versions before 0.9.24 made too easily. No face gets or loses a name:
+        someone whose group is taken apart has several groups afterwards."""
+        with self.db.write() as con:
+            if con.execute("PRAGMA user_version").fetchone()[0] >= SPLIT:
+                return
+            groups = {}
+            for row in con.execute("SELECT id, group_id, look FROM faces WHERE NOT fixed ORDER BY id"):
+                groups.setdefault(row["group_id"], []).append(row)
+            for rows in groups.values():
+                for part in _parts(_looks(rows))[1:]:  # the largest part stays the group
+                    group = new_group(con)
+                    con.executemany("UPDATE faces SET group_id = ? WHERE id = ?", [(group, rows[i]["id"]) for i in part])
+            con.execute(f"PRAGMA user_version = {SPLIT}")
 
     def _find(self, photo) -> list[Face]:
         return self.engine.find(self.config.library / photo["path"])
