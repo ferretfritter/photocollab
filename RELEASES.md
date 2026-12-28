@@ -2,6 +2,21 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.29 (2026-12-28)
+
+### New
+- The address field of a place now takes coordinates in every common way of writing them, also with degrees, minutes and
+  seconds, such as `39°45'32.2"N 84°11'29.8"W`. Before, it only knew decimal numbers, such as `39.75895, -84.19161`. It
+  shows where the pin goes, with **Open map** to check the spot before you save.
+- **Find it on a map** also takes coordinates in its search box, and puts the pin there.
+
+### Changed
+- **Open map** opens close to the pin, at street level. For a pin in the middle of a town it still shows the whole town.
+- A photo's place that has no address now shows its coordinates, and **Change** starts with them.
+
+### Fixed
+- Coordinates that cannot exist, such as a latitude of 95, now get a clear message instead of being saved as a name.
+
 ## 0.9.28 (2026-12-28)
 
 ### Changed
