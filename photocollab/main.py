@@ -87,6 +87,7 @@ class Decision(BaseModel):
 class NewValues(BaseModel):
     date: dict | None = None
     clear_date: bool = False
+    keep_time: bool = False  # a new day without a time leaves each photo the time it has
     source: str | None = None
     description: str | None = None
     add_person: str | None = None
@@ -1148,6 +1149,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         new = {}
         if body.clear_date or body.date is not None:
             new["date"] = None if body.clear_date else dates.clean(body.date)
+            if body.keep_time:
+                new["keep_time"] = True
         if body.clear_location or body.location is not None:
             new["location"] = None if body.clear_location else places.clean(body.location)
         elif body.place_name is not None:
@@ -1166,6 +1169,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         """Make a change from `new_values` to one photo. Returns the change and the path, or None if there is nothing to do."""
         photo_id, people = photo["id"], library.people_of(con, photo["id"])
         each = {key: new[key] for key in ("date", "location", "source", "description") if key in new}
+        if new.get("keep_time"):
+            each["date"] = dates.with_time_of(each["date"], json.loads(photo["date"]) if photo["date"] else None)
         if "place_name" in new:
             if not photo["location"]:
                 return None

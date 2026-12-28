@@ -72,6 +72,8 @@ deleting for good are done by the server. You can go on or close the page, and i
 left shows how far it is, with **Stop**, and then what was done, with **Undo** where that is possible. If something goes
 wrong with a photo, the others are still done, and **Why?** says which photo it was and lets you try again.
 
+With an exact day for many photos, each one keeps the time it has, unless you enter a time for all of them.
+
 ### Deleting photos
 
 The owner can delete a photo with **Delete photo** below its details, or many with **Select** and **Delete**. They go to

@@ -2,6 +2,16 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.19 (2026-12-28)
+
+### Changed
+- Setting one exact day for several photos keeps the time that each photo already has. Enter a time only if all of them
+  should get that one.
+
+### Fixed
+- With several photos selected, changing the date in the details of a photo changed only that photo. The button there now
+  says how many photos it is for, and sets the date of all of them.
+
 ## 0.9.18 (2026-12-27)
 
 ### New

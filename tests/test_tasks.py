@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from photocollab import metadata
 
-from .test_app import detail, site  # noqa: F401
+from .test_app import detail, site, tags  # noqa: F401
 
 LAKE = {"name": "Lake", "lat": 1, "lon": 2}
 
@@ -150,3 +150,24 @@ def test_renaming_goes_first_and_takes_photos_found_meanwhile(site):
     site.app.state.tasks.look()
     assert [detail(site.owner, i)["people"] for i in ids] == [["June"]] * 3 + [[], ["June"]]
     assert [(p["id"], p["name"]) for p in site.owner.get("/api/library").json()["people"]] == [(new["id"], "June")]
+
+
+def test_a_new_day_for_many_photos_keeps_their_times(site):
+    ids = [site.ids["19811225_091500_sc.jpg"], site.first, site.second]
+    day = {"k": "day", "y": 1980, "m": 12, "d": 24}
+    names = lambda: [detail(site.owner, i)["name"] for i in ids]
+    before = names()
+    task = give(site, "change", ids=ids, date=day, keep_time=True)
+    site.app.state.tasks.look()
+    assert names() == ["19801224_091500_sc.jpg", "19801224_000000_sc.jpg", "19801224_000001_sc.jpg"]
+    assert tags(site.library / "1980/12/19801224_091500_sc.jpg")["ExifIFD:DateTimeOriginal"] == "1980:12:24 09:15:00"
+    tend(site, task, "undo")
+    site.app.state.tasks.look()
+    assert names() == before
+
+    give(site, "change", ids=ids, date={**day, "t": "18:00"}, keep_time=True)  # a time that was entered is for all
+    site.app.state.tasks.look()
+    assert names() == ["19801224_180000_sc.jpg", "19801224_180001_sc.jpg", "19801224_180002_sc.jpg"]
+    give(site, "change", ids=ids[:1], date={"k": "month", "y": 1980, "m": 12}, keep_time=True)
+    site.app.state.tasks.look()
+    assert detail(site.owner, ids[0])["date"] == {"k": "month", "y": 1980, "m": 12}
