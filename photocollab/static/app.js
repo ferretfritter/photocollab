@@ -1049,15 +1049,6 @@ async function nextUnnamed() {
   toast(waiting.length ? `That was the last one. ${plural(waiting.length, 'photo still has', 'photos still have')} faces to confirm.` : 'All faces are done.');
 }
 
-// Leaves the other faces of this photo without a name, for strangers and people nobody remembers.
-async function leaveRest() {
-  const ids = [];
-  for (const face of state.photo.faces.filter((f) => !f.name)) ids.push(...(await api('POST', `/faces/${face.id}/hide`, { group: false })).ids);
-  state.library = await api('GET', '/library');
-  await nextUnnamed();
-  toast(`${plural(ids.length, 'face')} left without a name.`, () => api('POST', '/faces/show', { ids }));
-}
-
 function emptyView() {
   const [head, text] = state.q ? ['No photos match', `Try a name, a year, or something in the photo, such as beach.${state.library.contents?.running ? ' Not every photo has been looked at yet.' : ''}`]
     : state.view === 'review' ? ['All caught up', isOwner() ? 'New suggestions from relatives will show up here.' : 'Nothing is waiting for the owner.']
@@ -1243,10 +1234,10 @@ async function showBig(id) { if (id !== state.photo?.id) await loadPhoto(id); st
 function bigView() {
   const picture = () => withFaces(state.photo, h('img', { src: `/api/photos/${state.photo.id}/image?size=large`, alt: state.photo.description || state.photo.name }), true);
   if (onUnnamed() && state.queue) {
-    const place = state.queue.indexOf(state.photo.id), left = state.photo.faces.filter((f) => !f.name).length;
+    const place = state.queue.indexOf(state.photo.id);
     const once = (action) => (event) => { event.target.disabled = true; return attempt(action).finally(() => { event.target.disabled = false; }); };
     return h('.big', {}, h('.row', {}, button(state.fromPeople ? 'Back to People' : 'Back to photos', stopGoing), h('span.muted.grow', {}, `${(place + 1).toLocaleString()} of ${state.queue.length.toLocaleString()}`),
-      button('Details', () => $('.right').classList.add('open'), 'button.phone'), boxesButton(state.photo), isOwner() && left > 0 && button(left < state.photo.faces.length ? 'Leave the rest unnamed' : left > 1 ? 'Leave all unnamed' : 'Leave unnamed', once(leaveRest)),
+      button('Details', () => $('.right').classList.add('open'), 'button.phone'), boxesButton(state.photo),
       button('Previous', once(() => open(state.queue[place - 1])), 'button', { disabled: place < 1 }), button('Next', once(nextUnnamed), 'button.primary')), picture(), missingFaces(state.photo));
   }
   const step = (by) => async () => {

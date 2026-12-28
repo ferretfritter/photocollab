@@ -2,6 +2,13 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.28 (2026-12-28)
+
+### Changed
+- The button **Leave the rest unnamed** (also shown as **Leave all unnamed** or **Leave unnamed**) is gone from
+  **Faces to confirm**. **Next** still skips a photo until another time. For a stranger, click **Who is this?** in
+  the details and then **Don't ask again**.
+
 ## 0.9.27 (2026-12-28)
 
 ### New
