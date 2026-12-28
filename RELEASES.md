@@ -2,6 +2,20 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.34 (2026-12-28)
+
+### Changed
+- With several photos selected, there is now one place to change them. The details show how many are selected, with small
+  pictures of them, and everything there is for all of them: date, place, person, album and deleting. Before, the bar
+  above the photos had some of these buttons too, and **Set place** in the details only changed one photo.
+- The bar above the photos now only says how many are selected, with **Select all** and **Cancel selection**. It stays in
+  sight while you scroll. On a phone, **Change these photos** in that bar opens the page with the changes.
+
+### Fixed
+- Selecting could not be ended when the last photo left the list, such as after giving the last photos under **Photos
+  without a place** a place. Selecting now ends by itself then, and **Cancel selection** is always there.
+- A photo that leaves the list is no longer counted as selected.
+
 ## 0.9.33 (2026-12-28)
 
 ### New
