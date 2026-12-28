@@ -2,6 +2,21 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.25 (2026-12-28)
+
+### New
+- The details of a photo now show that you can add more about the people in it. A box below the names lists everyone you
+  have not filled in anything about yet, and each name has a small arrow. Both open what is known about that person, with
+  **Add** next to everything that is still missing.
+- **Death dates**, exact or approximate, like birth dates. A photo dated after someone died says so instead of an age,
+  which can help to find wrong dates.
+- **Family**: say who someone's parents, children, spouse or partner, brothers and sisters, grandparents, aunts, uncles,
+  cousins and friends are. It then also shows with the other person, who does not have to be in any photo.
+- Only the owner sees death dates and family, and they are not written into the photos, the same as birth dates.
+
+### Changed
+- The description and links of a person are now called **Notes**. They are still written into that person's photos.
+
 ## 0.9.23 (2026-12-28)
 
 ### New

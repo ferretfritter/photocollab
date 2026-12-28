@@ -207,6 +207,7 @@ def test_sorting_and_people(site):
     joined = site.owner.patch(f"/api/people/{people['Jun']}", json={"name": "June"}).json()["id"]
     site.app.state.tasks.look()
     assert site.owner.get("/api/library").json()["people"] == [{"id": joined, "name": "June", "count": 2, "face": None, "born": None, "born_label": "",
+                                                                     "died": None, "died_label": "", "family": [],
                                                                      "description": "", "links": []}]
     assert tags(site.library / "Undated/scan_0147.jpg")["XMP-iptcExt:PersonInImage"] == "June"
     assert names(q="june", sort="name") == ["19660601_000000_sc.png", "scan_0147.jpg", "scan_0148.jpg"]  # a month too
@@ -1033,6 +1034,69 @@ def test_a_library_from_before_birth_dates_opens(site):
     again = TestClient(create_app(Config(source=site.source, data=site.data, scan_minutes=0)), headers=HEADERS)
     again.post("/api/login", json={"username": "owner", "password": "long enough"})
     assert person(again, "Mary")["born"] is None
+
+
+def set_family(client, person_id, **family):
+    return client.put(f"/api/people/{person_id}/family", json={"family": [{"name": n, "kind": k} for n, k in family.items()]})
+
+
+def family(site, name):
+    return {one["name"]: one["kind"] for one in person(site.owner, name)["family"]}
+
+
+def test_death_dates(site):
+    tag(site, site.first, "Mary")
+    mary = person(site.owner, "Mary")["id"]
+    set_died = lambda died, client=site.owner: client.put(f"/api/people/{mary}/died", json={"died": died})
+    set_born(site, "Mary", BORN)
+    assert "before the birth date" in set_died({"k": "year", "y": 1949}).json()["detail"]
+    assert "death date is in the future" in set_died({"k": "day", "y": datetime.now().year, "m": 12, "d": 31}).json()["detail"] \
+        or datetime.now().strftime("%m%d") == "1231"
+    assert set_died({"k": "year", "y": 1977}).status_code == 200
+    assert person(site.owner, "Mary")["died_label"] == "1977"
+    assert set_born(site, "Mary", {"k": "year", "y": 1978}).status_code == 400
+    assert person(site.owner, "Mary")["born"] == BORN
+    for year, label in ((1977, "age 26 to 27"), (1978, "after their death")):
+        site.owner.post("/api/photos/change", json={"ids": [site.first], "date": {"k": "year", "y": year}})
+        assert detail(site.owner, site.first)["ages"] == {"Mary": label}
+    path = next(site.library.rglob("1978/**/*.jpg"))
+    assert "1977" not in json.dumps(tags(path))  # it is not written into the photo
+    assert set_died(None, site.carol).status_code == 403 and not {"died", "died_label", "family"} & set(person(site.carol, "Mary"))
+    site.owner.patch(f"/api/people/{mary}", json={"name": "Maria"})
+    assert person(site.owner, "Maria")["died"] == {"k": "year", "y": 1977}
+
+
+def test_relatives_show_from_both_sides(site):
+    tag(site, site.first, "Mary", "Bob")
+    mary, bob = (person(site.owner, name)["id"] for name in ("Mary", "Bob"))
+    assert set_family(site.owner, mary, Bob="child", Ann="aunt").status_code == 200  # Ann is in no photo
+    assert family(site, "Mary") == {"Bob": "child", "Ann": "aunt"} and family(site, "Bob") == {"Mary": "parent"}
+    for bad in ({"Mary": "child"}, {"mary": "child"}, {"Ann": "boss"}, {"Ann": "child", "ANN": "aunt"}, {" ": "child"}):
+        assert set_family(site.owner, mary, **bad).status_code == 400
+    assert set_family(site.carol, mary).status_code == 403 and set_family(site.owner, 9999).status_code == 404
+    assert len(family(site, "Mary")) == 2
+    tag(site, site.second, "Ann")
+    assert family(site, "Ann") == {"Mary": "niece"}
+    set_family(site.owner, bob, Mary="sibling")  # changed from the other side
+    assert family(site, "Mary") == {"Ann": "aunt", "Bob": "sibling"}
+    site.owner.post("/api/photos/change", json={"ids": [site.first], "remove_person": "Bob"})
+    assert family(site, "Mary")["Bob"] == "sibling"  # kept while in no photo
+    set_family(site.owner, mary)
+    with site.app.state.db.read() as con:
+        assert not con.execute("SELECT 1 FROM people WHERE name = 'Bob'").fetchone()  # nothing is known about him anymore
+
+
+def test_relatives_follow_a_new_name_and_joining(site):
+    tag(site, site.first, "Mary", "Bob")
+    tag(site, site.second, "Aunt Mary")
+    ids = {name: person(site.owner, name)["id"] for name in ("Mary", "Bob", "Aunt Mary")}
+    set_family(site.owner, ids["Mary"], Bob="child", Zoe="cousin", **{"Aunt Mary": "sibling"})
+    set_family(site.owner, ids["Aunt Mary"], Bob="niece", Mary="sibling")
+    site.owner.patch(f"/api/people/{ids['Bob']}", json={"name": "Robert"})
+    assert family(site, "Mary") == {"Robert": "child", "Aunt Mary": "sibling", "Zoe": "cousin"}
+    site.owner.patch(f"/api/people/{ids['Mary']}", json={"name": "Aunt Mary"})
+    assert family(site, "Aunt Mary") == {"Robert": "niece", "Zoe": "cousin"}  # her own is kept, and she is not her own sister
+    assert family(site, "Robert") == {"Aunt Mary": "aunt"}
 
 
 def people_in(path):

@@ -34,12 +34,17 @@ CREATE TABLE IF NOT EXISTS erased (sha256 TEXT PRIMARY KEY, photo_id INTEGER NOT
 CREATE TABLE IF NOT EXISTS seen_files (
   original TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime REAL NOT NULL, problem TEXT);
 CREATE TABLE IF NOT EXISTS people (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, born TEXT,
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, born TEXT, died TEXT,
   description TEXT NOT NULL DEFAULT '', links TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS photo_people (
   photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
   person_id INTEGER NOT NULL REFERENCES people ON DELETE CASCADE, PRIMARY KEY (photo_id, person_id));
 CREATE INDEX IF NOT EXISTS photo_people_person ON photo_people (person_id);
+-- What `other_id` is to `person_id`, such as a parent. Each is kept both ways; see relatives.py.
+CREATE TABLE IF NOT EXISTS family (
+  person_id INTEGER NOT NULL REFERENCES people ON DELETE CASCADE, other_id INTEGER NOT NULL REFERENCES people ON DELETE CASCADE,
+  kind TEXT NOT NULL, PRIMARY KEY (person_id, other_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS family_other ON family (other_id);
 CREATE TABLE IF NOT EXISTS albums (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS album_photos (
@@ -100,7 +105,7 @@ ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "e
          "suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL",
                          "everywhere": "INTEGER NOT NULL DEFAULT 0"},
          "faces": dict.fromkeys(("unseen", "quiet"), "INTEGER NOT NULL DEFAULT 0"),
-         "people": {"born": "TEXT", "description": "TEXT NOT NULL DEFAULT ''", "links": "TEXT NOT NULL DEFAULT '[]'"},
+         "people": {"born": "TEXT", "died": "TEXT", "description": "TEXT NOT NULL DEFAULT ''", "links": "TEXT NOT NULL DEFAULT '[]'"},
          "photos": {"location": "TEXT", "location_label": "TEXT NOT NULL DEFAULT ''",
                     "location_checked": "INTEGER NOT NULL DEFAULT 0", "people_found": "TEXT", "regions_found": "TEXT",
                     "unwritten": "INTEGER NOT NULL DEFAULT 0",
