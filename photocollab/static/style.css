@@ -52,15 +52,15 @@ label { font-size: 14px; }
 .choices button { min-height: 36px; padding: 0 11px; border: 1px solid var(--rim); border-radius: 18px; background: var(--paper); }
 .choices button[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
 
-.app { height: 100dvh; display: grid; grid-template: auto minmax(0, 1fr) / 236px minmax(0, 1fr) 364px; }
+.app { height: 100dvh; display: grid; grid-template: auto minmax(0, 1fr) / var(--lists) minmax(0, 1fr) clamp(280px, var(--pane-width, var(--usual)), 100vw - var(--lists) - 320px); --lists: 236px; --usual: 364px; }
 header { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; padding: 10px 20px; border-bottom: 1px solid var(--line); }
 header .search { flex: 1 1 200px; max-width: 420px; }
 #account { margin-left: auto; }
 .account { display: block; padding: 0; border: 0; border-radius: 50%; background: none; }
 .account:hover { box-shadow: 0 0 0 3px var(--tint); }
 .portrait { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; object-fit: cover; background: var(--blue); color: #fff; font-size: 18px; font-weight: 600; }
-.app:is(.wide, .plain) { grid-template-columns: 236px minmax(0, 1fr); }
-.app:is(.wide, .plain) .right { display: none; }
+.app.wide { grid-template-columns: var(--lists) minmax(0, 1fr); }
+.app.wide :is(.right, .divider) { display: none; }
 .pane { overflow-y: auto; }
 .left { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
 .lists { flex: 1; min-height: 0; padding: 14px 10px 24px; }
@@ -118,6 +118,14 @@ main { background: var(--well); padding: 18px 20px 90px; }
 .big img { display: block; max-width: 100%; max-height: calc(100dvh - 240px); margin: 12px auto 0; border-radius: 6px; }
 
 .right { border-left: 1px solid var(--line); padding-bottom: 90px; }
+.nothing { padding: 70px 20px; text-align: center; }
+/* On the line between the photos and the details, to drag it. */
+.divider { position: absolute; grid-area: 2 / 3 / 3 / 4; inset: 0 auto 0 -4px; z-index: 4; width: 8px; cursor: col-resize; touch-action: none; user-select: none; }
+.divider::after { content: ""; position: absolute; inset: 0 2px; }
+.divider:is(:hover, :active)::after { background: var(--link); }
+/* As wide as the photo, its name and the headings need. Whatever can wrap does not count. */
+.right.fitting { position: absolute; width: max-content; }
+.fitting :is(p, form, .facts, .row, .results, .card, .field, .more-about) { width: 0; min-width: 100%; }
 .right .photo { padding: 16px 20px; }
 .right .photo img { display: block; max-width: 100%; max-height: 380px; margin: 0 auto; border-radius: 6px; background: var(--blank); }
 .right section { display: flex; flex-direction: column; gap: 12px; padding: 18px 20px; border-top: 1px solid var(--line); }
@@ -269,14 +277,14 @@ dialog ul { margin: 0; padding: 0; list-style: none; }
 #toast button.undo { color: #a9bdff; }
 .phone { display: none; }
 
-@media (max-width: 1080px) { .app { grid-template-columns: 200px minmax(0, 1fr) 320px; } }
+@media (max-width: 1080px) { .app { --lists: 200px; --usual: 320px; } }
 @media (max-width: 820px) {
   .tag.unknown:not(.typing) { display: none; }
   .drop { width: 26px; height: 26px; }
   .tag form .field { font-size: 16px; }
   .phone { display: inline-block; }
-  .app, .app:is(.wide, .plain) { grid-template-columns: minmax(0, 1fr); }
-  .left, .right { display: none; }
+  .app, .app.wide { grid-template-columns: minmax(0, 1fr); }
+  .left, .right, .divider { display: none; }
   .sizer { grid-column: 1 / 2; }
   .left.open { display: flex; }
   .right.open { display: block; }
@@ -317,8 +325,11 @@ legend { padding: 0; font-size: 17px; font-weight: 600; }
 .column, .fields { display: contents; }
 /* The details of a photo below the photos, for those who chose that in their settings. On a phone they have their own page. */
 @media (min-width: 821px) {
-  .app.below { --details: clamp(250px, 42dvh, 460px); grid-template: auto minmax(0, 1fr) var(--details) / 236px minmax(0, 1fr); }
-  .app.below:is(.wide, .plain) { grid-template: auto minmax(0, 1fr) / 236px minmax(0, 1fr); }
+  .app.below { --details: clamp(200px, var(--pane-height, clamp(250px, 42dvh, 460px)), 100dvh - 300px); grid-template: auto minmax(0, 1fr) var(--details) / var(--lists) minmax(0, 1fr); }
+  .app.below.wide { grid-template: auto minmax(0, 1fr) / var(--lists) minmax(0, 1fr); }
+  .below .divider { grid-area: 3 / 2 / 4 / 3; inset: -4px 0 auto; width: auto; height: 8px; cursor: row-resize; }
+  .below .divider::after { inset: 2px 0; }
+  .below .nothing { grid-column: 1 / -1; }
   .below .left { grid-row: 2 / -1; }
   .below .right { display: grid; grid-template-columns: minmax(170px, 270px) minmax(0, 1fr); align-items: start; padding-bottom: 0; border: 0; border-top: 1px solid var(--line); }
   .below .right .photo { position: sticky; top: 0; padding: 14px 0 14px 20px; }
@@ -332,7 +343,6 @@ legend { padding: 0; font-size: 17px; font-weight: 600; }
   .below .right section.review { margin: 12px 0 0 18px; padding: 0 10px 10px; border-radius: 8px; }
   .below .big img { max-height: calc(100dvh - var(--details) - 200px); }
 }
-@media (min-width: 821px) and (max-width: 1080px) { .app.below, .app.below:is(.wide, .plain) { grid-template-columns: 200px minmax(0, 1fr); } }
 
 .layouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
 .layouts button { display: flex; flex-direction: column; gap: 4px; padding: 14px; border: 1px solid var(--rim); border-radius: 10px; background: var(--paper); text-align: left; }

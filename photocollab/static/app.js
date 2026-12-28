@@ -267,7 +267,7 @@ function buildShell() {
   $('#root').replaceChildren(h('.app', {},
     h('header', {}, button('Browse', () => $('.left').classList.add('open'), 'button.phone'), h('h1', {}, 'PhotoCollab'), h('.search', {}, search),
       h('div', { id: 'account' })),
-    h('.left', {}, h('nav.pane.lists', { 'aria-label': 'Library' }), isOwner() && h('section', { id: 'tasks', 'aria-label': 'What PhotoCollab is doing' })), h('main.pane', { onscroll: maybeMore, onclick: letGo }), h('aside.pane.right', { 'aria-label': 'Photo details' }), sizeSlider()));
+    h('.left', {}, h('nav.pane.lists', { 'aria-label': 'Library' }), isOwner() && h('section', { id: 'tasks', 'aria-label': 'What PhotoCollab is doing' })), h('main.pane', { onscroll: maybeMore, onclick: letGo }), h('aside.pane.right', { 'aria-label': 'Photo details' }), sizeSlider(), divider()));
   drawAccount();
 }
 
@@ -291,6 +291,63 @@ function sizeSlider() {
     if (pictureOf(0) !== before) for (const image of document.querySelectorAll('main img[data-photo]')) image.src = pictureOf(image.dataset.photo);
   }, onchange: () => { held = null; localStorage.setItem('thumbnail size', state.size); maybeMore(); } });
   return h('.sizer', {}, h('span.small-photo', { 'aria-hidden': 'true' }), slider, h('span.large-photo', { 'aria-hidden': 'true' }));
+}
+
+// ---- the size of the details ----------------------------------------------
+
+// The line between the photos and the details. Dragging it makes the details wider, or higher if they are below the
+// photos, and a double click fits them to the photo. Remembered in this browser, separately for each layout.
+function divider() {
+  const isBelow = () => $('.app').classList.contains('below');
+  const names = () => (isBelow() ? ['--pane-height', 'details height'] : ['--pane-width', 'details width']);
+  const now = () => { const box = $('.right').getBoundingClientRect(); return Math.round(isBelow() ? box.height : box.width); };
+  const apply = (size) => { // without a size, the usual one
+    const held = inView(), top = held?.getBoundingClientRect().top;
+    if (size) $('#root').style.setProperty(names()[0], size + 'px'); else $('#root').style.removeProperty(names()[0]);
+    if (held && !isBelow()) $('main').scrollTop += held.getBoundingClientRect().top - top;
+  };
+  const save = (size) => { // what it became, since the style sheet keeps it between limits
+    apply(size);
+    if (size) localStorage.setItem(names()[1], now()); else localStorage.removeItem(names()[1]);
+    maybeMore();
+  };
+  const fit = () => {
+    if (!state.photo) return save();
+    const pane = $('.right'), before = $('#root').style.getPropertyValue('--pane-height');
+    let size;
+    if (isBelow()) {
+      $('#root').style.setProperty('--pane-height', '0px'); // the least, so that what does not fit can be measured
+      size = Math.min(pane.scrollHeight + 1, innerHeight * .6);
+      $('#root').style.setProperty('--pane-height', before);
+    } else {
+      pane.classList.add('fitting');
+      size = Math.min(Math.max(pane.getBoundingClientRect().width, 320), innerWidth * .4);
+      pane.classList.remove('fitting');
+    }
+    save(Math.ceil(size));
+  };
+  for (const [name, key] of [['--pane-width', 'details width'], ['--pane-height', 'details height']]) {
+    const saved = parseFloat(localStorage.getItem(key));
+    if (saved > 0) $('#root').style.setProperty(name, saved + 'px');
+  }
+  let from = null; // where a drag started, and whether it moved
+  const at = (event) => (isBelow() ? event.clientY : event.clientX);
+  const line = h('.divider', { role: 'separator', tabIndex: 0, title: 'Drag to resize, double-click to fit', 'aria-label': 'Size of the photo details',
+    onpointerdown: (event) => { if (event.button === 0) { from = { at: at(event), size: now(), moved: false }; line.setPointerCapture(event.pointerId); } },
+    onpointermove: (event) => {
+      if (!from || (!from.moved && Math.abs(at(event) - from.at) < 3)) return;
+      from.moved = true;
+      apply(Math.max(1, from.size + from.at - at(event)));
+    },
+    onlostpointercapture: () => { const moved = from?.moved; from = null; if (moved) save(now()); },
+    ondblclick: fit,
+    onkeydown: (event) => {
+      const by = { [isBelow() ? 'ArrowUp' : 'ArrowLeft']: 20, [isBelow() ? 'ArrowDown' : 'ArrowRight']: -20 }[event.key];
+      if (!by && event.key !== 'Enter') return;
+      event.preventDefault();
+      if (by) save(now() + by); else fit();
+    } });
+  return line;
 }
 
 // The chosen photo if it can be seen, and otherwise the first one that can.
@@ -1089,11 +1146,9 @@ function markChosen() {
 function letGo(event) {
   if (!state.photo || state.big || state.selecting || $('#comment')?.value.trim() || event.target.closest('button, a, input, select, textarea, label, form, summary, .tile')) return;
   if (String(getSelection())) return; // text was being selected
-  const tile = document.querySelector('.tile [aria-pressed=true]')?.parentNode, top = tile?.getBoundingClientRect().top;
   state.photo = state.edit = null;
   markChosen();
   renderDetails();
-  if (tile) $('main').scrollTop += tile.getBoundingClientRect().top - top; // the grid got wider, so keep the place
 }
 
 // Command on a Mac, where Ctrl and a click open the right-click menu, and Ctrl elsewhere.
@@ -1118,10 +1173,6 @@ async function choose(id, event) {
   if (!state.selecting) {
     await loadPhoto(id);
     markChosen();
-    if ($('.app.below.plain') && event.detail) { // the pane can cover this photo, so leave time for a double click on it
-      await new Promise((done) => setTimeout(done, 300));
-      if (state.big || state.photo?.id !== id) return;
-    }
     renderDetails();
     $('.right').scrollTop = 0;
     return $('.right').classList.add('open');
@@ -1465,9 +1516,8 @@ function placeSection(photo, pending) {
 
 function renderDetails() {
   const pane = $('.right'), photo = state.photo, top = pane.scrollTop, draft = $('#comment')?.dataset.photo === String(photo?.id) ? $('#comment').value : '';
-  const opened = photo && $('.app').classList.contains('plain');
-  $('.app').classList.toggle('plain', !photo); // without a photo, the grid gets the room of this pane
-  if (!photo) { pane.classList.remove('open'); return pane.replaceChildren(); }
+  // Without a photo this pane keeps its room, so that the photos beside it stay where they are.
+  if (!photo) { pane.classList.remove('open'); return pane.replaceChildren(h('p.muted.nothing', {}, 'Choose a photo to see its details here.')); }
   const pending = photo.suggestions.filter((s) => s.status === 'pending');
   pane.replaceChildren(
     h('.photo', {}, button('Back to photos', () => pane.classList.remove('open'), 'button.phone'),
@@ -1477,7 +1527,6 @@ function renderDetails() {
     ...(photo.deleted ? [deletedSection(photo)] : [
     h('.fields', {}, isOwner() && pending.length > 0 && reviewSection(photo, pending), h('.column', {}, dateSection(photo, pending), placeSection(photo, pending)), peopleSection(photo, pending), h('.column', {}, commentSection(photo, draft), fileSection(photo)))]));
   pane.scrollTop = top;
-  if (opened && $('.app.below')) document.querySelector('.tile [aria-pressed=true]')?.parentNode.scrollIntoView({ block: 'nearest' }); // the pane may have covered it
 }
 
 function deletedSection(photo) {
