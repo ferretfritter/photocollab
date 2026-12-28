@@ -2,6 +2,31 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.31 (2026-12-28)
+
+### New
+- **Find location**, next to the place of a photo, sends that photo to Claude, the AI of Anthropic, and shows where it was
+  probably taken: a short summary of what in the photo points to that place, how sure it is, a link to Google Maps, and a
+  map with the pin. **Accept this place** saves it. If it is wrong, move the map and click the right spot, or type
+  coordinates, and press **Use my pin**. Nothing is saved to the photo before that.
+- **Ask again** lets you add something you know, such as "our trip to the coast". The last answer is kept, so looking at it
+  again costs nothing.
+- Only the owner can use this. It needs a key from the Claude Console, which is paid by use and apart from a Claude
+  subscription. The button shows how to connect it, and the README has the details. Without a key nothing is sent.
+
+### Changed
+- **Open map** now opens Google Maps at the pin, instead of OpenStreetMap.
+
+## 0.9.30 (2026-12-28)
+
+### New
+- Drag a photo out of the browser to your desktop or a folder to save it there. You get the full-size file with its own
+  name and everything written into it, the same as **Download photo**. It works with the thumbnails, the enlarged photo
+  and the small one in the details, one photo at a time. On a photo with face boxes, start beside a box.
+- Chrome and Edge fetch the file when you drop it. Safari and Firefox load it while the pointer rests on the photo, so
+  for a large photo wait a moment before you drag. The app says so if you were too quick.
+- Like **Download photo**, this is only for the owner.
+
 ## 0.9.29 (2026-12-28)
 
 ### New

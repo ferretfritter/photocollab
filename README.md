@@ -65,6 +65,8 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
 - The details of a photo always keep their place beside the photos, so that the thumbnails do not move when you choose a
   photo or let go of it. Drag the line between them to change the size, or double-click it to fit the details to the
   photo. Each browser remembers it.
+- The owner can drag a photo out of the browser to the desktop or a folder, which saves the full-size file. In Safari and
+  Firefox, let the pointer rest on the photo for a moment first. **Download photo** in the details does the same.
 - **Changes to review** holds every photo with a suggestion. Each change can be undone
   from the message that follows it.
 
@@ -210,7 +212,7 @@ beside the name. The coordinates are written into the photo, with the name, or t
 offered first, with their name and pin, from the photos that person may see. A new pin comes from an
 address, from a town in a list inside the app, or from coordinates.
 Those can be typed or pasted the way maps, phones and GPS devices write them, such as `39.75895, -84.19161`,
-`39°45'32.2"N 84°11'29.8"W` or `N 39 45.537 W 84 11.497`. **Open map** opens OpenStreetMap at the pin, so that site then sees the coordinates.
+`39°45'32.2"N 84°11'29.8"W` or `N 39 45.537 W 84 11.497`. **Open map** opens Google Maps at the pin, so that site then sees the coordinates.
 
 An address is looked up online when you choose **Look up** or save it, not while you type. The app asks
 [OpenStreetMap](https://www.openstreetmap.org/copyright) first and then, if it does not know the house and the address can
@@ -239,6 +241,19 @@ Without a key the map is from [OpenStreetMap](https://www.openstreetmap.org/copy
 pictures. Either map comes straight to the browser, so Google or OpenStreetMap sees the internet address of whoever opens
 it, the address of your PhotoCollab, and which part of the map they look at, but nothing about the photos. Set `MAP_TILES` to `off` to leave both maps out, or to the address of other tiles made
 from OpenStreetMap, such as `https://tiles.example.org/{z}/{x}/{y}.png`.
+
+**Find location** next to a photo's place asks [Claude](https://claude.com) where the photo was taken. It shows a summary
+of what points to that place, how sure Claude is, a link to Google Maps and a map with the pin. Accept it, or put the pin
+somewhere else and use that. Only the owner can ask, and nothing is saved to the photo until then. To connect it:
+
+1. Sign in to the [Claude Console](https://platform.claude.com/), add some credit and make an API key. This is paid by use.
+   A Claude subscription, such as Pro or Max, cannot be used, because Anthropic does not allow that in other apps.
+2. Set a monthly spending limit there, so that it cannot cost more than you want.
+3. Set `ANTHROPIC_API_KEY` to the key in the settings of the app. It stays on the server, and browsers never get it.
+
+Each time you ask, the photo (at most 2000 pixels wide or high, without the details in its file), its date and what you
+typed go to Anthropic. Names, descriptions and filenames do not. If Claude finds an address, it is looked up as described
+above, for a more exact pin. `CLAUDE_MODEL` chooses another model than `claude-opus-5-6`.
 
 **Remove** next to a photo's place takes it off again, and **Select** then **Remove place** does that for many photos.
 It also takes the coordinates and place names out of the app's copy, and later checks for photos do not bring them back.
@@ -331,6 +346,7 @@ Needs [uv](https://docs.astral.sh/uv/) and ExifTool.
 
 ```sh
 uv run python photocollab/models.py models   # once, about 730 MB
+uv pip install --no-deps --require-hashes -r requirements-claude.txt
 uv run pytest -n 4
 SOURCE_DIR=./photos DATA_DIR=./data uv run uvicorn photocollab.main:create_app --factory --reload
 ```

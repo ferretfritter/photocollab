@@ -73,6 +73,9 @@ CREATE TABLE IF NOT EXISTS task_items (
   ref INTEGER, value TEXT, state INTEGER NOT NULL DEFAULT 0, change_id INTEGER, problem TEXT,
   PRIMARY KEY (task_id, position)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS task_items_state ON task_items (task_id, state, position);
+-- Where Claude thinks a photo was taken, kept so that looking at it again costs nothing; see locate.py.
+CREATE TABLE IF NOT EXISTS locations_found (
+  photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE, answer TEXT NOT NULL, found_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS face_scans (
   photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE, problem TEXT);
 CREATE TABLE IF NOT EXISTS contents (

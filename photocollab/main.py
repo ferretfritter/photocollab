@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, dates, maps, places, processor, profiles, relatives
+from . import __version__, addresses, auth, background, dates, locate, maps, places, processor, profiles, relatives
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
@@ -77,6 +77,10 @@ class Value(BaseModel):
 class Address(BaseModel):
     text: str = Field(max_length=200)
     online: bool = True
+
+
+class Hint(BaseModel):
+    hint: str = Field("", max_length=1000)
 
 
 class Decision(BaseModel):
@@ -237,6 +241,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     pin_map = {"google": config.google_maps_key} if tiles and config.google_maps_key else {"tiles": tiles} if tiles else None
     pictures = f"img-src 'self' blob: data:{' ' + tile_site[0] if pin_map and 'tiles' in pin_map else ''}"
     lookup = addresses.Lookup("" if config.address_lookup.lower() in ("off", "false", "no", "0") else config.address_lookup)
+    locator = locate.Locator(config, db, library, lookup)
     by_address, by_name = auth.Throttle(10), auth.Throttle(50)
     stopping = threading.Event()
 
@@ -257,6 +262,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         stopping.set()
 
     app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.locator = locator
     app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.events, app.state.writer = db, library, finder, contents, events, writer
 
     @app.exception_handler(Refused)
@@ -509,6 +515,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 result["deleted"] = con.execute("SELECT count(*) FROM deleted").fetchone()[0]
                 result["quiet"] = con.execute(f"SELECT count(*) FROM faces WHERE quiet AND {UNNAMED}").fetchone()[0]
                 result["scan"] = library.status
+                result["claude"] = bool(locator.key)
                 result["failed"], result["version"] = library.failed(con), __version__
                 result["gpu_image"] = processor.made_for_gpu()
                 result["tasks"], result["tasks_error"] = tasks.shown(con), tasks.status["error"]
@@ -703,6 +710,23 @@ def create_app(config: Config | None = None) -> FastAPI:
             return {"choices": addresses.in_town(text, places.towns_in(text)), "problem": None}
         return lookup.find(text)
 
+    @app.get("/api/photos/{photo_id}/find-location")
+    def location_found(photo_id: int, user=Depends(owner)):
+        """What Claude said about where this photo was taken, and whether it is looking now."""
+        with db.read() as con:
+            find(con, user, photo_id)
+        return locator.state(photo_id)
+
+    @app.post("/api/photos/{photo_id}/find-location")
+    def find_location(photo_id: int, body: Hint, user=Depends(owner)):
+        """Ask Claude where this photo was taken. Only the owner can, because it sends the photo and costs money."""
+        if not locator.key:
+            raise Refused("Claude is not connected yet. Set ANTHROPIC_API_KEY for the app on your server.")
+        with db.read() as con:
+            photo = find(con, user, photo_id)
+        locator.start(photo, clean_text(body.hint, 1000, "hint"))
+        return locator.state(photo_id)
+
     @app.get("/api/places/photos")
     def photos_of_a_place(name: str, user=Depends(signed_in)) -> list[int]:
         """The photos of a place, the oldest first, to flip through on its tile."""
@@ -809,12 +833,15 @@ def create_app(config: Config | None = None) -> FastAPI:
                             headers={"Cache-Control": "private, max-age=86400"})
 
     @app.get("/api/photos/{photo_id}/file")
-    def download(photo_id: int, user=Depends(owner)):
+    @app.get("/api/photos/{photo_id}/file/{name}")  # some browsers name a dragged photo after its address
+    def download(photo_id: int, name: str = "", v: str = "", user=Depends(owner)):
+        """The photo's own file. With `v`, which is new each time, a browser may use what it loaded a moment ago."""
         with db.read() as con:
             row = find(con, user, photo_id)
         if row["unwritten"] == 1:  # someone was named a moment ago
             library.write_file(photo_id)
-        return FileResponse(config.library / row["path"], filename=row["name"])
+        return FileResponse(config.library / row["path"], filename=row["name"],
+                            headers={"Cache-Control": "private, max-age=600" if v else "no-store"})
 
     # ---- faces -----------------------------------------------------------
 

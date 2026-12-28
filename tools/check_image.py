@@ -3,6 +3,7 @@ import ctypes
 import sys
 from pathlib import Path
 
+import anthropic  # noqa: F401, to see that it is there
 import onnxruntime
 
 from photocollab import config, contents, faces, processor
