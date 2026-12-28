@@ -150,7 +150,12 @@ form .avatar { width: 64px; height: 64px; }
 .big .framed { margin-top: 12px; }
 .big .framed img { margin: 0; }
 .face { position: absolute; padding: 0; border: 2px solid #fff; border-radius: 8px; background: none; box-shadow: 0 0 0 1px rgb(0 0 0 / .45); }
-.face:hover, .face.lit { border-color: #7c9bff; }
+.face.quiet { border-color: rgb(255 255 255 / .6); opacity: 0; }
+.framed:hover .face.quiet { opacity: 1; }
+.face:hover, .face.lit, .framed .face.quiet.lit { border-color: #7c9bff; box-shadow: 0 0 0 2px #7c9bff, 0 0 0 4px rgb(0 0 0 / .55); opacity: 1; }
+.person.lit, .card.lit { border-color: #7c9bff; box-shadow: 0 0 0 2px #7c9bff; }
+.person.lit { background: var(--tint); }
+.tag.lit { box-shadow: 0 0 0 2px #7c9bff; }
 .tag { position: absolute; display: flex; align-items: center; gap: 5px; max-width: 100%; padding: 1px 7px; border-radius: 6px; background: var(--bubble); color: #fff; font-size: 13px; white-space: nowrap; cursor: text; }
 .tag .name { min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; overflow: hidden; max-width: 180px; text-overflow: ellipsis; cursor: text; }
 .tag:has(.answers) { padding: 3px 4px 3px 10px; border-radius: 18px; }

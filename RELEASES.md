@@ -2,6 +2,14 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.20 (2026-12-28)
+
+### New
+- Point at a face in the photo and its name lights up in the details, or point at a name and its face lights up in the
+  photo. This also works for faces that still need a name, and for names that relatives suggest.
+- The small photo in the details now also has frames on faces with a name. They show while you point at the photo, and a
+  click on one opens that person.
+
 ## 0.9.19 (2026-12-28)
 
 ### Changed

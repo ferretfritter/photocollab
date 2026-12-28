@@ -107,6 +107,7 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed, but 
 - If it is less sure, it asks, for example **Mary?**, and nothing is written until you agree. The green
   check says yes. The red x says no. No other name is suggested for that face then, and you can still
   type one.
+- Point at a face or at a name in the details to see which belong together.
 - In an enlarged photo, click a name on a frame to type another one, or to remove the name when you do not know yet who
   it is. The small **✕** on the corner of a frame removes a
   face that is not one, or that does not matter. The picture itself is not changed.
