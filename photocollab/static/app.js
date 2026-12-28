@@ -1702,7 +1702,7 @@ function commentSection(photo, draft) {
 function fileSection(photo) {
   const day = (seconds) => new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
   const facts = [['Folder', photo.folder], ['Size', `${photo.width} × ${photo.height}`], ['Added', day(photo.added_at)], ['Changed', day(photo.modified_at)], isOwner() && ['Original', `${photo.original}, never changed`]].filter(Boolean);
-  const source = h('input.field', { id: 'source', value: photo.source, maxLength: 20 });
+  const source = h('input.field', { id: 'source', defaultValue: photo.source, maxLength: 20 });
   return h('section', {}, h('h3', {}, 'File'), h('dl.facts', {}, facts.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
     isOwner() && h('form.row', { style: 'align-items: flex-end', onsubmit: (e) => { e.preventDefault(); act(() => api('POST', '/photos/change', { ids: [photo.id], source: source.value }), 'Source saved.'); } }, h('label.grow', {}, 'Source, added to the filename', source), h('button.button', { type: 'submit' }, 'Save')),
     isOwner() && h('a.link', { href: `/api/photos/${photo.id}/file`, download: photo.name }, 'Download photo'),
@@ -1971,7 +1971,7 @@ async function follow(id, then = {}) {
 
 // Whether the screen can be drawn again without taking away something half done.
 const free = () => !state.edit && !state.selecting && !onSettings() && !$('#dialog').open && !(document.activeElement?.matches('input, textarea, select') && !['search', 'find', 'sort'].includes(document.activeElement.id))
-  && ![...document.querySelectorAll('.right textarea, .right input.field')].some((field) => field.value);
+  && ![...document.querySelectorAll('.right textarea, .right input.field')].some((field) => field.value !== field.defaultValue);
 
 const undoTask = (id, then) => async () => { const { task } = await api('POST', `/tasks/${id}/undo`); await follow(task, { after: then?.undone }); return LATER; };
 
