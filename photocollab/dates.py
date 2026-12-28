@@ -99,6 +99,13 @@ def within(value: dict, wider: dict) -> bool:
             and {**wider, "t": value["t"]} == value)
 
 
+def with_time_of(value: dict | None, old: dict | None) -> dict | None:
+    """A new date with the time of the old one, if only the old one has a time. Only an exact day can have one."""
+    if value and value["k"] == "day" and "t" not in value and old and "t" in old:
+        return {**value, "t": old["t"]}
+    return value
+
+
 def partial(value: dict) -> str:
     """The date as XMP allows it: only the parts that are known."""
     if value["k"] == "day":

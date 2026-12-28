@@ -334,6 +334,7 @@ function sharedWith(album) {
 }
 
 function renderMain() {
+  if ($('#change-date') && state.photo) $('#change-date').textContent = dateButtonText(state.photo); // the selection may have changed
   const main = $('main'), top = main.scrollTop, album = !state.q && state.view === 'album' && state.library.albums.find((a) => a.id === +state.value);
   if (state.loading) {
     return main.replaceChildren(h('.titlebar', {}, h('h2', {}, title())), h('.empty', { role: 'status' }, state.loading === 'wait'
@@ -1091,7 +1092,7 @@ function bigView() {
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 // A date editor. `value()` returns the date, and `preview` may add a line about it. A birth date has no season or time.
-function dateEditor(start, preview, birth) {
+function dateEditor(start, preview, birth, timeLabel = 'Time, if known') {
   const now = { k: 'day', y: '', m: 6, d: 1, s: 7, t: '', to: '', ...start }, fields = h('.row', { style: 'align-items: flex-end' }), note = h('p.small.muted.wrap', { 'aria-live': 'polite' }), choices = h('.choices');
   let turn = 0;
   const value = () => { const { k, y, m, d, s, t } = now; return { k, y: +y, ...(k === 'day' ? { m: +m, d: +d, t } : k === 'month' ? { m: +m } : k === 'season' ? { s: +s } : k === 'range' ? { to: +now.to } : {}) }; };
@@ -1113,7 +1114,7 @@ function dateEditor(start, preview, birth) {
       now.k === 'day' && control('d', 'Day', h('input', { inputMode: 'numeric', maxLength: 2 }), '0 1 64px'),
       control('y', now.k === 'range' ? 'First year' : 'Year', h('input', { inputMode: 'numeric', maxLength: 4 }), '0 1 84px'),
       now.k === 'range' && control('to', 'Last year', h('input', { inputMode: 'numeric', maxLength: 4 }), '0 1 84px'),
-      now.k === 'day' && !birth && control('t', 'Time, if known', h('input', { type: 'time' }), '0 1 130px')].filter(Boolean));
+      now.k === 'day' && !birth && control('t', timeLabel, h('input', { type: 'time' }), '0 1 130px')].filter(Boolean));
     say();
   };
   draw();
@@ -1395,12 +1396,27 @@ function reviewSection(photo, pending) {
 
 const withdraw = (s) => s.mine && button('Withdraw', () => act(() => api('DELETE', '/suggestions/' + s.id), 'Withdrawn.'), 'link');
 
+// The selected photos, if a new date is for them and not just for the photo in the details.
+const datesMany = (photo) => isOwner() && state.selecting && state.selected.size > 0 && !(state.selected.size === 1 && state.selected.has(photo.id));
+const dateButtonText = (photo) => (!isOwner() ? 'Suggest a date' : datesMany(photo) ? `Set date of ${plural(state.selected.size, 'photo')}` : photo.date ? 'Change' : 'Set date');
+
+// Sets the date of the selected photos from the details of one of them, starting with `date`.
+function dateSelected(date) {
+  bulkDate([...state.selected], () => { state.selecting = false; state.selected.clear(); state.edit = null; render(); }, date);
+}
+
 function dateSection(photo, pending) {
   const editing = state.edit?.date;
   const editor = editing && dateEditor(photo.date, isOwner() ? wouldFile(photo) : null);
-  const save = () => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], date: editor.value() }), (r) => `Saved as ${r.path}.`)
-    : act(() => api('POST', `/photos/${photo.id}/suggestions/date`, { value: editor.value() }), 'Sent to the owner for approval.'));
-  return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Date taken'), !editing && maySuggest() && button(isOwner() ? (photo.date ? 'Change' : 'Set date') : 'Suggest a date', () => edit({ date: true }), 'link')),
+  const save = () => {
+    if (datesMany(photo)) { // they were selected while this form was open
+      const date = editor.value();
+      return dateSelected({ ...date, t: date.t === photo.date?.t ? '' : date.t });
+    }
+    return isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], date: editor.value() }), (r) => `Saved as ${r.path}.`)
+      : act(() => api('POST', `/photos/${photo.id}/suggestions/date`, { value: editor.value() }), 'Sent to the owner for approval.');
+  };
+  return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Date taken'), !editing && maySuggest() && button(dateButtonText(photo), () => (datesMany(photo) ? dateSelected({ ...photo.date, t: '' }) : edit({ date: true })), 'link', { id: 'change-date' })),
     h('p.value', {}, photo.date_label || 'No date yet'),
     !isOwner() && pending.filter((s) => s.kind === 'date').map((s) => h('.row.pending', {}, `${s.mine ? 'You' : s.by} suggested ${s.label}, pending.`, withdraw(s))),
     editing && editor.node, editing && h('.row', {}, button(isOwner() ? 'Save to photo' : 'Send suggestion', save, 'button.primary'), button('Cancel', () => edit(null)),
@@ -1539,12 +1555,12 @@ function ask(heading, text, start, label, action) {
 const newAlbum = () => ask('New album', 'Name', '', 'Create album', async (name) => { const { id } = await api('POST', '/albums', { name }); state.library = await api('GET', '/library'); await go('album', id); });
 const renamePerson = () => ask('Rename person', "Name. This changes it in all their photos, and using another person's name joins the two. To correct one photo, click the face in that photo.", title(), 'Rename everywhere', async (name) => { const { id, task } = await api('PATCH', '/people/' + state.value, { name }); state.library = await api('GET', '/library'); await loadPhoto(state.photo?.id); await go('person', id); if (task) await follow(task); });
 
-function bulkDate(ids, given) {
-  const best = bestDate(ids), editor = dateEditor(best ?? { k: 'year' }), error = h('p.error', { role: 'alert' });
-  const box = dialog(`Set the date of ${plural(ids.length, 'photo')}`, editor.node, best && h('p.small.muted', {}, `This starts with ${best.label}, the most exact date among these photos.`), h('p.small.muted', {}, 'Photos with the same date are filed a second apart, in the order shown.'), error, button('Save to photos', async (e) => {
+function bulkDate(ids, given, start) {
+  const best = !start && bestDate(ids), editor = dateEditor(start?.k ? start : best || { k: 'year' }, null, false, 'New time'), error = h('p.error', { role: 'alert' });
+  const box = dialog(`Set the date of ${plural(ids.length, 'photo')}`, editor.node, best && h('p.small.muted', {}, `This starts with ${best.label}, the most exact date among these photos.`), h('p.small.muted', {}, 'With an exact day, each photo keeps the time it has, unless you enter a new one. Photos with the same date and time are filed a second apart, in the order shown.'), error, button('Save to photos', async (e) => {
     e.target.disabled = true;
-    const order = state.photos.map((p) => p.id).filter((id) => ids.includes(id));
-    try { await startTask('change', { ids: order, date: editor.value() }); box.close(); given(); } catch (x) { error.textContent = x.message; e.target.disabled = false; }
+    const order = [...new Set([...state.photos.map((p) => p.id).filter((id) => ids.includes(id)), ...ids])]; // some may not be shown now
+    try { await startTask('change', { ids: order, date: editor.value(), keep_time: true }); box.close(); given(); } catch (x) { error.textContent = x.message; e.target.disabled = false; }
   }, 'button.primary', { style: 'align-self: flex-start' }));
 }
 
