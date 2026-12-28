@@ -225,6 +225,22 @@ def name_mary(folder):
     app.state.tasks.look()
 
 
+def test_stopped_while_taking_old_groups_apart(folder, tmp_path):
+    """A stranger that an older version put in someone's group never gets their name."""
+    in_child(lambda: name_mary(folder))
+    con = database(folder)
+    con.execute("UPDATE faces SET group_id = (SELECT max(group_id) FROM faces WHERE person_id IS NOT NULL)")
+    con.execute("PRAGMA user_version = 0")
+    con.commit()
+    con.close()
+
+    def apart(f):
+        con, _ = check(f)
+        assert [tuple(row) for row in con.execute("SELECT count(*), count(person_id) FROM faces GROUP BY group_id ORDER BY 1")] == [(1, 0), (2, 2)]
+
+    stopped_everywhere(folder, tmp_path, lambda f: start(f).finder.look(), apart)
+
+
 def test_stopped_while_writing_details(folder, tmp_path):
     def describe():
         name_mary(folder)

@@ -107,6 +107,8 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed, but 
 - If it is less sure, it asks, for example **Mary?**, and nothing is written until you agree. The green
   check says yes. The red x says no. No other name is suggested for that face then, and you can still
   type one.
+- Matching is strict, because a wrong name is worse than a missing one. The same person can therefore be in the list more
+  than once, for example as a child and as an adult. Give each the same name.
 - **Settings > System > Clear all suggested faces** removes all these unsure names at once, to name faces by hand without
   them. Names that are already on a face stay. Photos added later can get suggestions, and **Suggest names again** brings
   the cleared ones back.
