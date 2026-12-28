@@ -1,17 +1,19 @@
 import io
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import time
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from photocollab import addresses, dates, maps, metadata, places
+from photocollab import addresses, dates, main, maps, metadata, places
 from photocollab.config import Config
 from photocollab.main import create_app
 
@@ -428,6 +430,29 @@ def test_suggest_and_approve_a_place(site):
     {"name": "x" * 201}])
 def test_places_that_make_no_sense_are_refused(site, bad):
     assert suggest(site.carol, site.first, "location", bad).status_code == 400
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node.js")
+def test_typed_coordinates():
+    """What the place field takes for coordinates."""
+    script = (Path(main.__file__).parent / "static/app.js").read_text()
+    code = script[script.index("function coordinates("):script.index("const OFF_MAP")]
+    spot, west = {"lat": 39.758944, "lon": -84.191611}, {"lat": 39.75895, "lon": -84.19161}
+    wanted = {
+        "39.75895, -84.19161": west, "39.75895 -84.19161": west, "(39.75895, -84.19161)": west, "39.75895° N, 84.19161° W": west,
+        "39.75895N 84.19161W": west, "N39.75895 W84.19161": west, "84.19161 W, 39.75895 N": west, "39.75895°, −84.19161°": west,
+        "39.75895° -84.19161°": west, "Lat: 39.75895, Long: -84.19161": west, "Latitude 39.75895 Longitude -84.19161": west,
+        "39°45'32.2\"N 84°11'29.8\"W": spot, "39°45′32.2″N, 84°11′29.8″W": spot, "39° 45' 32.2'' N 84° 11' 29.8'' W": spot,
+        "39°45’32.2”N84°11’29.8”W": spot, "39 45 32.2 N 84 11 29.8 W": spot, "39°45'32.2\" -84°11'29.8\"": spot,
+        "39 45 32.2, -84 11 29.8": spot, "N 39° 45.537' W 84° 11.497'": {"lat": 39.75895, "lon": -84.191617},
+        "33.85 S 151.21 E": {"lat": -33.85, "lon": 151.21}, "-0.5, 0.25": {"lat": -.5, "lon": .25}, "0, 0": {"lat": 0, "lon": 0},
+        "95.1, 20": False, "39.7, 181.5": False, "39°75'N 84°11'W": None, "39.7 N, 84.1 N": None, "100 N 200 W": None,
+        "39.75895": None, "": None, "Dayton, Ohio": None, "412 Maple St, Dayton, Ohio 45402": None, "45402": None, "1 Elm": None,
+        "221b Baker St": None, "100 N 200 W, Provo": None, "Highway 61, Exit 5": None, "1978-07-01": None,
+    }
+    code += f"console.log(JSON.stringify({json.dumps(list(wanted))}.map(coordinates)))"
+    found = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
+    assert dict(zip(wanted, found)) == wanted
 
 
 def test_place_search(site):

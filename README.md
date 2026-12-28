@@ -128,8 +128,8 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed, but 
 - A name you gave or confirmed never changes by itself, not when faces are looked for again and not when someone else
   is named. Only you change it. The same goes for a face you removed.
 - **Faces to confirm**, at the bottom of the **People** page, goes through the photos with unnamed faces one by one,
-  those with a suggested name first. **Next** skips a photo until another time, and **Leave unnamed** is for strangers,
-  who are not asked about again.
+  those with a suggested name first. **Next** skips a photo until another time, and for a stranger, click
+  **Who is this?** in the details and then **Don't ask again**.
 - Naming or changing a face inside a photo changes only that photo, and the app never uses that face to
   tag others. **Name in all photos instead** names it everywhere. Removing a person with **✕** is also for
   that photo only, and that face is not given the name again.
@@ -208,7 +208,9 @@ record the day of the scan there, so dates from 2000 on are ignored unless
 A place is a pin on the map, a name such as "Grandma's house", or both. The pin can come from an address, which is kept
 beside the name. The coordinates are written into the photo, with the name, or the address if there is no name. Places used before are
 offered first, with their name and pin, from the photos that person may see. A new pin comes from an
-address, from a town in a list inside the app, or from coordinates pasted from any map. **Open map** opens OpenStreetMap at the pin, so that site then sees the coordinates.
+address, from a town in a list inside the app, or from coordinates.
+Those can be typed or pasted the way maps, phones and GPS devices write them, such as `39.75895, -84.19161`,
+`39°45'32.2"N 84°11'29.8"W` or `N 39 45.537 W 84 11.497`. **Open map** opens OpenStreetMap at the pin, so that site then sees the coordinates.
 
 An address is looked up online when you choose **Look up** or save it, not while you type. The app asks
 [OpenStreetMap](https://www.openstreetmap.org/copyright) first and then, if it does not know the house and the address can

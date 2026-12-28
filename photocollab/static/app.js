@@ -1049,15 +1049,6 @@ async function nextUnnamed() {
   toast(waiting.length ? `That was the last one. ${plural(waiting.length, 'photo still has', 'photos still have')} faces to confirm.` : 'All faces are done.');
 }
 
-// Leaves the other faces of this photo without a name, for strangers and people nobody remembers.
-async function leaveRest() {
-  const ids = [];
-  for (const face of state.photo.faces.filter((f) => !f.name)) ids.push(...(await api('POST', `/faces/${face.id}/hide`, { group: false })).ids);
-  state.library = await api('GET', '/library');
-  await nextUnnamed();
-  toast(`${plural(ids.length, 'face')} left without a name.`, () => api('POST', '/faces/show', { ids }));
-}
-
 function emptyView() {
   const [head, text] = state.q ? ['No photos match', `Try a name, a year, or something in the photo, such as beach.${state.library.contents?.running ? ' Not every photo has been looked at yet.' : ''}`]
     : state.view === 'review' ? ['All caught up', isOwner() ? 'New suggestions from relatives will show up here.' : 'Nothing is waiting for the owner.']
@@ -1243,10 +1234,10 @@ async function showBig(id) { if (id !== state.photo?.id) await loadPhoto(id); st
 function bigView() {
   const picture = () => withFaces(state.photo, h('img', { src: `/api/photos/${state.photo.id}/image?size=large`, alt: state.photo.description || state.photo.name }), true);
   if (onUnnamed() && state.queue) {
-    const place = state.queue.indexOf(state.photo.id), left = state.photo.faces.filter((f) => !f.name).length;
+    const place = state.queue.indexOf(state.photo.id);
     const once = (action) => (event) => { event.target.disabled = true; return attempt(action).finally(() => { event.target.disabled = false; }); };
     return h('.big', {}, h('.row', {}, button(state.fromPeople ? 'Back to People' : 'Back to photos', stopGoing), h('span.muted.grow', {}, `${(place + 1).toLocaleString()} of ${state.queue.length.toLocaleString()}`),
-      button('Details', () => $('.right').classList.add('open'), 'button.phone'), boxesButton(state.photo), isOwner() && left > 0 && button(left < state.photo.faces.length ? 'Leave the rest unnamed' : left > 1 ? 'Leave all unnamed' : 'Leave unnamed', once(leaveRest)),
+      button('Details', () => $('.right').classList.add('open'), 'button.phone'), boxesButton(state.photo),
       button('Previous', once(() => open(state.queue[place - 1])), 'button', { disabled: place < 1 }), button('Next', once(nextUnnamed), 'button.primary')), picture(), missingFaces(state.photo));
   }
   const step = (by) => async () => {
@@ -1295,13 +1286,32 @@ function dateEditor(start, preview, birth, timeLabel = 'Time, if known') {
 
 // ---- places ---------------------------------------------------------------
 
-// Coordinates as maps give them: "39.75895, -84.19161" or "39.75895° N, 84.19161° W".
+// Coordinates the way maps, phones and GPS devices write them, such as "39.75895, -84.19161", "39.75895° N, 84.19161° W",
+// "39°45'32.2"N 84°11'29.8"W" or "N 39 45.537 W 84 11.497". Gives null for anything else, and false if there is no such
+// spot on the map.
 function coordinates(text) {
-  const found = /^\s*(-?\d+(?:\.\d+)?)\s*°?\s*([NS])?[\s,]+(-?\d+(?:\.\d+)?)\s*°?\s*([EW])?\s*$/i.exec(text);
-  if (!found) return null;
-  const [, lat, south, lon, west] = found, pin = { lat: /s/i.test(south) ? -lat : +lat, lon: /w/i.test(west) ? -lon : +lon };
-  return Math.abs(pin.lat) <= 90 && Math.abs(pin.lon) <= 180 ? pin : null;
+  const plain = text.replace(/[−–]/g, '-').replace(/[º˚]/g, '°').replace(/[′’‘ʹ]/g, "'").replace(/[″”“ʺ]|''/g, '"')
+    .replace(/\b(latitude|longitude|lat|long|lon|lng)\b\.?\s*[:=]?/gi, ' ').replace(/^[\s([]+|[\s)\],;.]+$/g, '');
+  const half = (part) => {
+    const found = /^([NSEW])?\s*([-+]?\d{1,3}(?:\.\d+)?)(?:(?:\s*°\s*|\s+)(\d{1,2}(?:\.\d+)?)(?:(?:\s*'\s*|\s+)(\d{1,2}(?:\.\d+)?)\s*"?|\s*'?))?\s*°?\s*([NSEW])?$/i.exec(part.trim());
+    if (!found) return null;
+    const [, before, degrees, minutes, seconds, after] = found, side = (before || after || '').toUpperCase();
+    if ((before && after) || (minutes && degrees.includes('.')) || (seconds && minutes.includes('.')) || minutes >= 60 || seconds >= 60) return null;
+    const size = Math.abs(degrees) + (minutes || 0) / 60 + (seconds || 0) / 3600;
+    return { side, value: +(/[SW]/.test(side) || (!side && degrees.startsWith('-')) ? -size : size).toFixed(6) };
+  };
+  // Where the first half can end: at a comma, after or before the letters, before the second degrees, or at a space.
+  for (const split of [/^([^,;]+)[,;]([^,;]+)$/, /^([^NSEW]+[NSEW])([^NSEW]+[NSEW])$/i, /^([NSEW][^NSEW]+)([NSEW][^NSEW]+)$/i, /^(.+?)\s+([-+]?\d+(?:\.\d+)?\s*°.*)$/, /^(\S+)\s+(\S+)$/]) {
+    let [a, b] = (split.exec(plain) || []).slice(1).map(half);
+    if (!a || !b) continue;
+    if (/[EW]/.test(a.side) || /[NS]/.test(b.side)) [a, b] = [b, a];
+    if (/[EW]/.test(a.side) || /[NS]/.test(b.side)) return null;
+    if (Math.abs(a.value) <= 90 && Math.abs(b.value) <= 180) return { lat: a.value, lon: b.value };
+    return /[.°]/.test(plain) ? false : null; // two whole numbers can be something else, such as "100 N 200 W"
+  }
+  return null;
 }
+const OFF_MAP = 'There is no such spot on the map. Coordinates start with the latitude, from -90 to 90, such as 39.75895, -84.19161.';
 
 // Whether text is an address, with a number or a street, and not just a name.
 const isAddress = (text) => /\p{L}/u.test(text) && (/\d/.test(text) || /\b(street|ave|avenue|rd|road|ln|lane|dr|drive|blvd|boulevard|hwy|highway|court|ct|circle)\b|\bst\b\.?\s*(,|$)/i.test(text));
@@ -1342,7 +1352,7 @@ async function googleMap(view, options) {
 function pinOnMap(start, address) {
   return new Promise((done) => {
     const box = h('dialog.pin-map', { 'aria-label': 'Put a pin on the map' }), view = h('div.canvas'), hint = h('p.small.muted.wrap', { 'aria-live': 'polite' }, 'Opening the map…');
-    const find = h('input.field', { type: 'search', maxLength: 100, autocomplete: 'off', placeholder: 'Go to a town or place', 'aria-label': 'Go to a town or place' }), results = h('.results');
+    const find = h('input.field', { type: 'search', maxLength: 100, autocomplete: 'off', placeholder: 'Go to a town, place or coordinates', 'aria-label': 'Go to a town, place or coordinates' }), results = h('.results');
     const keep = address && h('label.check', {}, h('input', { type: 'checkbox', checked: true }), `Keep the address “${address}”`);
     let map = null, result = null, timer, turn = 0;
     const use = button('Use this pin', () => { const { lat, lon } = map.pin(); result = { lat: +lat.toFixed(6), lon: +lon.toFixed(6), keep: Boolean(keep && keep.firstChild.checked) }; box.close(); }, 'button.primary', { disabled: true });
@@ -1353,6 +1363,9 @@ function pinOnMap(start, address) {
       const mine = ++turn, q = find.value.trim();
       clearTimeout(timer);
       if (q.length < 2) return results.replaceChildren();
+      const spot = coordinates(q);
+      if (spot === false) return results.replaceChildren(h('p.small.muted.wrap', {}, OFF_MAP));
+      if (spot) return results.replaceChildren(h('button', { type: 'button', onclick: () => { if (!map) return; find.value = ''; results.replaceChildren(); map.show(spot, 16); map.put(spot); } }, `Put the pin at ${spot.lat}, ${spot.lon}`));
       timer = setTimeout(async () => {
         const found = await api('GET', '/places?' + new URLSearchParams({ q })).catch((error) => { failed(error.message); return null; });
         if (mine !== turn || !found) return;
@@ -1385,7 +1398,7 @@ function placeEditor(start) {
   const HOUSE = /^\d+\w?\s/, old = !start?.address && HOUSE.test(start?.name || '');
   let area = start?.area, shown = {}, address = (old ? start.name : start?.address) || '', addressed = address || null, said = ''; // the list, the address of the pin, what was looked up, and what was found
   const results = h('.results'), note = h('p.small.muted.wrap', { 'aria-live': 'polite' });
-  const where = h('input.field', { id: 'place-where', value: address || (!start?.pin || start.pin.startsWith('Near ') ? '' : start.pin), maxLength: 200, autocomplete: 'off', placeholder: '412 Maple St, Dayton, Ohio' });
+  const where = h('input.field', { id: 'place-where', value: address || (exact(start) && !start.also ? `${start.lat}, ${start.lon}` : exact(start) ? '' : start?.pin || ''), maxLength: 200, autocomplete: 'off', placeholder: '412 Maple St, Dayton, Ohio' });
   const name = h('input.field', { id: 'place-name', value: (!old && start?.name) || '', maxLength: 200, autocomplete: 'off', placeholder: "Grandma's house" });
   const pick = (place) => {
     pin = place.lat === null ? null : { lat: place.lat, lon: place.lon };
@@ -1408,7 +1421,7 @@ function placeEditor(start) {
       p.used && h('span.small.muted', {}, [p.name && p.address, pinText(p), plural(p.used, 'photo')].filter(Boolean).join(', '))))] : []);
     results.replaceChildren(...group('Used before', used), ...group('Towns', towns),
       ...(q.length > 3 && /\p{L}/u.test(q) ? [h('p.small.muted', {}, 'Address'), h('button', { type: 'button', onclick: () => attempt(() => lookUp(q)) }, `Look up “${q}”`, state.library.lookup && h('span.small.muted', {}, 'Asks OpenStreetMap and the U.S. Census Bureau'))] : []));
-    note.textContent = pin && !where.value ? `The pin is at ${pin.lat}, ${pin.lon}. Enter an address to move it there.` : '';
+    note.textContent = pin && !where.value ? `The pin is at ${pin.lat}, ${pin.lon}. Enter an address or coordinates to move it there.` : '';
   };
   // Takes an address with the pin that was found for it.
   const HOW = { house: 'The pin is on this address', estimated: 'The pin is about where this number is on the street', street: 'The pin is on the street, because the house was not found', place: 'The pin is on', town: 'The pin is in the middle of' };
@@ -1441,14 +1454,15 @@ function placeEditor(start) {
   where.addEventListener('input', () => {
     const mine = ++turn;
     clearTimeout(timer);
-    pin = coordinates(where.value);
+    const spot = coordinates(where.value);
+    pin = spot || null;
     address = '';
     area = null;
     addressed = null;
     results.replaceChildren();
-    note.textContent = pin ? 'Using these coordinates.' : '';
+    note.replaceChildren(...(pin ? [`The pin goes on ${pin.lat}, ${pin.lon}. `, mapLink(pin)] : spot === false ? [OFF_MAP] : []));
     const q = where.value.trim();
-    if (!pin && q.length !== 1) timer = setTimeout(() => look(mine, q), 200);
+    if (!pin && spot !== false && q.length !== 1) timer = setTimeout(() => look(mine, q), 200);
   });
   where.addEventListener('paste', (event) => { // an address on several lines
     const text = event.clipboardData.getData('text').trim();
@@ -1457,7 +1471,7 @@ function placeEditor(start) {
     where.setRangeText(text.split(/[\s,]*[\r\n]+\s*/).join(', '), where.selectionStart, where.selectionEnd, 'end');
     where.dispatchEvent(new Event('input'));
   });
-  where.addEventListener('keydown', (event) => { if (event.key === 'Enter' && isAddress(where.value) && !pin) { event.preventDefault(); attempt(() => lookUp(where.value.trim())); } });
+  where.addEventListener('keydown', (event) => { if (event.key === 'Enter' && isAddress(where.value) && !pin && coordinates(where.value) !== false) { event.preventDefault(); attempt(() => lookUp(where.value.trim())); } });
   // Uses what was typed but not chosen: a place in the list with just that name, an address, or else a name.
   const settle = async (q) => {
     if (shown.q !== q) { clearTimeout(timer); await look(++turn, q); }
@@ -1470,12 +1484,13 @@ function placeEditor(start) {
   };
   const value = async () => {
     const q = where.value.trim();
+    if (!pin && coordinates(q) === false) throw new Error(OFF_MAP);
     if (q && !pin && addressed !== where.value) await settle(q);
     if (!pin && !address && !name.value.trim()) throw new Error('Enter an address, a town or a name.');
     return { name: name.value, address, area, lat: pin?.lat ?? null, lon: pin?.lon ?? null };
   };
   const byMap = state.library.map && button('Find it on a map', () => attempt(async () => {
-    const typed = where.value.trim(), known = address || (isAddress(typed) && !coordinates(typed) ? typed : ''), spot = await pinOnMap(pin, known);
+    const typed = where.value.trim(), known = address || (isAddress(typed) && coordinates(typed) === null ? typed : ''), spot = await pinOnMap(pin, known);
     if (!spot) return;
     clearTimeout(timer);
     turn += 1;
@@ -1493,11 +1508,13 @@ function placeEditor(start) {
   return { node, value, said: () => said };
 }
 
-const mapLink = (place) => place.lat !== null && h('a.link', { href: `https://www.openstreetmap.org/?mlat=${place.lat}&mlon=${place.lon}#map=13/${place.lat}/${place.lon}`, target: '_blank', rel: 'noreferrer' }, 'Open map');
+// Whether a pin is on a spot of its own, and not just in the middle of a town.
+const exact = (place) => (place?.lat ?? null) !== null && (!place.pin || /^(Near |-?\d)/.test(place.pin));
+const mapLink = (place) => place.lat !== null && h('a.link', { href: `https://www.openstreetmap.org/?mlat=${place.lat}&mlon=${place.lon}#map=${exact(place) ? 17 : 13}/${place.lat}/${place.lon}`, target: '_blank', rel: 'noreferrer' }, 'Open map');
 // What to say about a pin. With an exact address there is nothing to add, and without one only the closest town is known.
 const onlyNear = (place) => !place.address && place.pin.startsWith('Near ') && (place.label ?? place.name) === place.pin;
 const pinText = (place) => (onlyNear(place) ? 'No address yet, so this is the closest town' : place.central && (place.label ?? place.name) !== place.pin ? `Pin in the middle of ${place.pin}` : '');
-const placeDetail = (place) => [place.name && place.address, pinText(place)].filter(Boolean).map((text) => h('p.small.muted.wrap', {}, text));
+const placeDetail = (place) => [place.name && place.address, exact(place) && !place.address && place.label !== `${place.lat}, ${place.lon}` && `${place.lat}, ${place.lon}`, pinText(place)].filter(Boolean).map((text) => h('p.small.muted.wrap', {}, text));
 
 function placeSection(photo, pending) {
   const editing = state.edit?.place, place = photo.location, editor = editing && placeEditor(place);
