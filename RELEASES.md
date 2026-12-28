@@ -14,6 +14,9 @@ The newest release is first. The version that is running is shown at the bottom 
 - Only the owner can use this. It needs a key from the Claude Console, which is paid by use and apart from a Claude
   subscription. The button shows how to connect it, and the README has the details. Without a key nothing is sent.
 
+### Changed
+- **Open map** now opens Google Maps at the pin, instead of OpenStreetMap.
+
 ## 0.9.29 (2026-12-28)
 
 ### New

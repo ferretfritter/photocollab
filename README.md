@@ -210,7 +210,7 @@ beside the name. The coordinates are written into the photo, with the name, or t
 offered first, with their name and pin, from the photos that person may see. A new pin comes from an
 address, from a town in a list inside the app, or from coordinates.
 Those can be typed or pasted the way maps, phones and GPS devices write them, such as `39.75895, -84.19161`,
-`39°45'32.2"N 84°11'29.8"W` or `N 39 45.537 W 84 11.497`. **Open map** opens OpenStreetMap at the pin, so that site then sees the coordinates.
+`39°45'32.2"N 84°11'29.8"W` or `N 39 45.537 W 84 11.497`. **Open map** opens Google Maps at the pin, so that site then sees the coordinates.
 
 An address is looked up online when you choose **Look up** or save it, not while you type. The app asks
 [OpenStreetMap](https://www.openstreetmap.org/copyright) first and then, if it does not know the house and the address can

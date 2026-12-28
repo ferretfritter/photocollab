@@ -1521,7 +1521,9 @@ function placeEditor(start) {
 
 // Whether a pin is on a spot of its own, and not just in the middle of a town.
 const exact = (place) => (place?.lat ?? null) !== null && (!place.pin || /^(Near |-?\d)/.test(place.pin));
-const mapLink = (place) => place.lat !== null && h('a.link', { href: `https://www.openstreetmap.org/?mlat=${place.lat}&mlon=${place.lon}#map=${exact(place) ? 17 : 13}/${place.lat}/${place.lon}`, target: '_blank', rel: 'noreferrer' }, 'Open map');
+// Google Maps with a pin on these coordinates. It chooses itself how close to show them.
+const googleMaps = (spot) => `https://www.google.com/maps/search/?${new URLSearchParams({ api: 1, query: `${spot.lat},${spot.lon}` })}`;
+const mapLink = (place) => place.lat !== null && h('a.link', { href: googleMaps(place), target: '_blank', rel: 'noreferrer' }, 'Open map');
 // What to say about a pin. With an exact address there is nothing to add, and without one only the closest town is known.
 const onlyNear = (place) => !place.address && place.pin.startsWith('Near ') && (place.label ?? place.name) === place.pin;
 const pinText = (place) => (onlyNear(place) ? 'No address yet, so this is the closest town' : place.central && (place.label ?? place.name) !== place.pin ? `Pin in the middle of ${place.pin}` : '');
@@ -1542,7 +1544,6 @@ function placeSection(photo, pending) {
 
 // ---- asking Claude for the place --------------------------------------------
 
-const googleMaps = (spot) => `https://www.google.com/maps/search/?${new URLSearchParams({ api: 1, query: `${spot.lat},${spot.lon}` })}`;
 const kmBetween = (a, b) => 111.2 * Math.hypot(a.lat - b.lat, (((a.lon - b.lon + 540) % 360) - 180) * Math.cos(a.lat * Math.PI / 180));
 const SURE = { sure: 'Claude is quite sure', likely: 'Claude thinks this is likely', guess: 'This is only a guess' };
 
