@@ -274,7 +274,7 @@ function buildShell() {
 // ---- dragging a photo to the computer --------------------------------------
 
 // Dragging a picture out of the page saves the photo's own file, not the small copy that is shown. Only the owner may
-// download files, so for relatives the browser does what it always does.
+// download files, so for other users the browser does what it always does.
 const asFile = (photo) => isOwner() && !onDeleted() && !photo.deleted && { 'data-file': `/api/photos/${photo.id}/file/${encodeURIComponent(photo.name)}`, 'data-filename': photo.name };
 
 // Chrome and browsers made from it fetch the file when it is dropped. Safari and Firefox can only save the picture that
@@ -591,7 +591,7 @@ function placePicture(place) {
   return box;
 }
 
-// Photos without a place are grouped by their original folder for the owner, and by year for relatives.
+// Photos without a place are grouped by their original folder for the owner, and by year for other users.
 const groupName = (key) => (isOwner() ? key.replace(/\/$/, '').replaceAll('/', ' / ') || 'Not in a folder' : key || 'Undated');
 
 const placeGroup = () => attempt(async () => {
@@ -646,7 +646,7 @@ function placesView() {
       h('.places', {}, unplaced.map((g) => card(groupName(g.key), g.count, h('img.map', { src: pictureOf(g.photo), 'data-photo': g.photo, alt: '', loading: 'lazy' }), () => go('unplaced', g.key))))) : '');
 }
 
-// Names a face in its own photo, or its whole group with `all`. A relative suggests it.
+// Names a face in its own photo, or its whole group with `all`. Another user suggests it.
 async function giveName(face, name, all) {
   if (!isOwner()) {
     await api('POST', `/photos/${face.photo}/suggestions/person`, { value: name, face: face.id, everywhere: all });
@@ -1106,7 +1106,7 @@ async function nextUnnamed() {
 
 function emptyView() {
   const [head, text] = state.q ? ['No photos match', `Try a name, a year, or something in the photo, such as beach.${state.library.contents?.running ? ' Not every photo has been looked at yet.' : ''}`]
-    : state.view === 'review' ? ['All caught up', isOwner() ? 'New suggestions from relatives will show up here.' : 'Nothing is waiting for the owner.']
+    : state.view === 'review' ? ['All caught up', isOwner() ? 'New suggestions from users will show up here.' : 'Nothing is waiting for the owner.']
       : state.view === 'album' && isOwner() ? ['This album is empty', 'Open All photos, choose Select, and add photos to it.']
         : state.view === 'unnamed' ? [onlyGuesses() ? 'No suggested names to confirm' : 'No faces to confirm', state.library.finder?.running ? 'Photos are still being looked at.' : '']
         : state.view === 'event' ? ['These photos are gone', '']
@@ -1852,7 +1852,7 @@ function detailsDialog(person) {
     return `Saved the notes about ${person.name}. ${state.library.writer.left ? `They are being written into ${plural(state.library.writer.left, 'photo')}.` : ''}`;
   }, () => put({ description: person.description, links: person.links }));
   const box = dialog(`Notes about ${person.name}`, labelled('Description', description), labelled('Links that say exactly who this is, such as a family tree page, one per line', links),
-    h('p.small.muted', {}, `Saved into ${person.count === 1 ? 'the photo' : `all ${person.count.toLocaleString()} photos`} of ${person.name}, together with the name. Relatives do not see this here, but anyone you give a photo file to can read it.`), error,
+    h('p.small.muted', {}, `Saved into ${person.count === 1 ? 'the photo' : `all ${person.count.toLocaleString()} photos`} of ${person.name}, together with the name. Other users do not see this here, but anyone you give a photo file to can read it.`), error,
     button('Save to photos', save, 'button.primary', { style: 'align-self: flex-start' }));
 }
 
@@ -1938,7 +1938,7 @@ function commentSection(photo, draft) {
     describe ? h('.stack', {}, labelled('Description, written into the photo', describe), h('.row', {}, button('Save to photo', () => act(() => api('POST', '/photos/change', { ids: [photo.id], description: describe.value }), 'Description saved.'), 'button.primary'), button('Cancel', () => edit(null))))
       : (photo.description || isOwner()) && h('div', {}, h('.spread', {}, h('strong.small', {}, 'Description in the photo'), isOwner() && button(photo.description ? 'Edit' : 'Add', () => edit({ description: true }), 'link')), photo.description && h('p.wrap', {}, photo.description)),
     photo.suggestions.filter((s) => s.kind === 'comment').map((s) => h('div', {}, h('.row', {}, h('strong', {}, s.mine ? 'You' : s.by), h('span.small.muted', {}, { pending: 'pending', approved: 'added to description' }[s.status] || ''), ['pending', 'note'].includes(s.status) && withdraw(s)), h('p.wrap', {}, s.value))),
-    mayComment() && [labelled(isOwner() ? 'Reply to your relatives' : 'What do you remember?', input), post]);
+    mayComment() && [labelled(isOwner() ? 'Reply' : 'What do you remember?', input), post]);
 }
 
 function fileSection(photo) {
@@ -2009,7 +2009,7 @@ const albumDialog = (album) => attempt(async () => {
     await api('DELETE', '/albums/' + album.id); box.close(); state.library = await api('GET', '/library'); await go('all');
   }), 'button.danger');
   const box = dialog('Album settings', labelled('Name', name), h('strong', {}, 'Who can see this album?'),
-    users.length ? h('ul', {}, users.map((u) => h('li', {}, h('label.check', {}, h('input', { type: 'checkbox', checked: chosen.has(u.id), onchange: (e) => (e.target.checked ? chosen.add(u.id) : chosen.delete(u.id)) }), u.name, !u.active && h('span.muted', {}, 'no access'))))) : h('p.muted', {}, 'Add relatives in Settings first. Open it from your picture at the top.'),
+    users.length ? h('ul', {}, users.map((u) => h('li', {}, h('label.check', {}, h('input', { type: 'checkbox', checked: chosen.has(u.id), onchange: (e) => (e.target.checked ? chosen.add(u.id) : chosen.delete(u.id)) }), u.name, !u.active && h('span.muted', {}, 'no access'))))) : h('p.muted', {}, 'Add users in Settings first. Open it from your picture at the top.'),
     error, h('.row', {}, button('Save', async () => { try { await api('PATCH', '/albums/' + album.id, { name: name.value, users: [...chosen] }); box.close(); await refresh(); } catch (e) { error.textContent = e.message; } }, 'button.primary'), h('span.grow'), remove));
 });
 
@@ -2056,7 +2056,7 @@ function profileFields(user) {
   const id = user.id === state.user.id ? 'my' : 'user-' + user.id;
   const box = (key, props) => h('input.field', { id: `${id}-${key}`, value: user[key], maxLength: 100, autocomplete: 'off', ...props });
   const fields = { first_name: box('first_name'), middle_name: box('middle_name'), last_name: box('last_name'), email: box('email', { type: 'email', maxLength: 254 }) };
-  return { node: h('.stack', {}, h('.names', {}, labelled('First name', fields.first_name), labelled('Middle name', fields.middle_name), labelled('Last name', fields.last_name)), labelled('Email', fields.email)),
+  return { node: h('.stack', {}, h('.name-fields', {}, labelled('First name', fields.first_name), labelled('Middle name', fields.middle_name), labelled('Last name', fields.last_name)), labelled('Email', fields.email)),
     value: () => Object.fromEntries(Object.entries(fields).map(([key, input]) => [key, input.value])) };
 }
 
@@ -2099,19 +2099,19 @@ function profileSettings() {
   const secret = (id, autocomplete, minLength) => h('input.field', { id, type: 'password', autocomplete, required: true, minLength, maxLength: 200 });
   const current = secret('current', 'current-password', 1), next = secret('next', 'new-password', 8);
   return [layoutSection(), pictureSection(),
-    h('section.card', {}, h('h3', {}, 'Your details'), h('p.small.muted', {}, `You sign in as ${user.username}. Your comments and suggestions show your first and last name, or your username while those are empty. ${isOwner() ? 'Relatives cannot see your middle name, email or picture.' : 'Only you and the owner can see your middle name, email and picture.'}`),
+    h('section.card', {}, h('h3', {}, 'Your details'), h('p.small.muted', {}, `You sign in as ${user.username}. Your comments and suggestions show your first and last name, or your username while those are empty. ${isOwner() ? 'Other users cannot see your middle name, email or picture.' : 'Only you and the owner can see your middle name, email and picture.'}`),
       settingsForm(async () => { await api('PATCH', '/me', fields.value()); await reloadUser(); }, 'Save details', fields.node)),
     h('section.card', {}, h('h3', {}, 'Password'), settingsForm(async (form) => { await api('POST', '/password', { current: current.value, new: next.value }); form.reset(); return 'Password changed. Other devices were signed out.'; }, 'Change password',
       h('input', { type: 'text', autocomplete: 'username', value: user.username, hidden: true }), labelled('Current password', current), labelled('New password, at least 8 characters', next)))];
 }
 
-// One relative: a line that opens to their details, albums and permissions.
-function relativeSection(user, open) {
+// One user: a line that opens to their details, albums and permissions.
+function userSection(user, open) {
   const albums = state.library.albums, seen = new Set(albums.filter((a) => a.users.includes(user.id)).map((a) => a.id)), fields = profileFields(user);
   const check = (text, checked, onchange) => h('label.check', {}, h('input', { type: 'checkbox', checked, onchange: (e) => onchange(e.target.checked) }), text);
   const may = { can_suggest: user.can_suggest, can_comment: user.can_comment };
   const can = [user.can_suggest && 'suggest changes', user.can_comment && 'comment'].filter(Boolean);
-  const redraw = () => showRelatives(user.id);
+  const redraw = () => showUsers(user.id);
   return h('details.card', { open, 'data-user': user.id }, h('summary', {}, profilePicture(user), h('span', {}, h('strong', {}, user.name), h('span.small.muted', {}, [user.name !== user.username && user.username, !user.active ? 'no access' : `${plural(seen.size, 'album')}, ${can.length ? 'can ' + can.join(' and ') : 'can only look'}`].filter(Boolean).join(', ')))),
     settingsForm(async () => { await api('PATCH', '/users/' + user.id, { ...fields.value(), ...may, albums: [...seen] }); state.library = await api('GET', '/library'); renderNav(); await redraw(); toast(`Saved ${user.username}.`); }, 'Save',
       h('h3', {}, 'Details'), fields.node,
@@ -2121,23 +2121,23 @@ function relativeSection(user, open) {
       button(user.active ? 'Remove access' : 'Give access back', () => attempt(async () => { await api('PATCH', '/users/' + user.id, { active: !user.active }); await redraw(); toast(user.active ? `${user.username} can no longer sign in.` : `${user.username} can sign in again.`); }), user.active ? 'button.danger' : 'button')));
 }
 
-// Fills in the relatives, opening the one with this id.
-async function showRelatives(open) {
-  const users = await loadNames(), list = $('#relatives');
+// Fills in the users, opening the one with this id.
+async function showUsers(open) {
+  const users = await loadNames(), list = $('#users');
   if (!list) return;
-  list.replaceChildren(...(users.length ? users.map((u) => relativeSection(u, u.id === open)) : [h('p.muted', {}, 'No relatives yet.')]));
+  list.replaceChildren(...(users.length ? users.map((u) => userSection(u, u.id === open)) : [h('p.muted', {}, 'No users yet.')]));
 }
 
-function relativesSettings() {
+function usersSettings() {
   const username = h('input.field', { id: 'new-username', autocomplete: 'off', autocapitalize: 'none', required: true, maxLength: 100 }), password = h('input.field', { id: 'new-password', autocomplete: 'off', required: true, minLength: 8, maxLength: 200 });
-  attempt(showRelatives);
-  return [h('p.muted', {}, 'Each relative signs in with their own username and password, and sees only the albums you share.'), h('.stack', { id: 'relatives' }),
-    h('section.card', {}, h('h3', {}, 'Add a relative'), settingsForm(async (form) => {
+  attempt(showUsers);
+  return [h('p.muted', {}, 'Each user signs in with their own username and password, and sees only the albums you share.'), h('.stack', { id: 'users' }),
+    h('section.card', {}, h('h3', {}, 'Add a user'), settingsForm(async (form) => {
       const { id } = await api('POST', '/users', { username: username.value, password: password.value });
       form.reset();
-      await showRelatives(id);
+      await showUsers(id);
       return 'Added. Now choose their albums above.';
-    }, 'Add relative', labelled('Username', username), labelled('First password, at least 8 characters', password)))];
+    }, 'Add user', labelled('Username', username), labelled('First password, at least 8 characters', password)))];
 }
 
 // Whether the graphics card is used, in one line and an explanation.
@@ -2183,7 +2183,7 @@ function guessesSection() {
 }
 
 // Each tab is a name, a heading and what it shows. Only the owner gets those after the first.
-const SETTINGS = [['profile', 'Your profile', profileSettings], ['relatives', 'Relatives', relativesSettings], ['system', 'System', systemSettings]];
+const SETTINGS = [['profile', 'Your profile', profileSettings], ['users', 'Users', usersSettings], ['system', 'System', systemSettings]];
 
 function settingsView() {
   const tabs = isOwner() ? SETTINGS : SETTINGS.slice(0, 1), [name, , show] = tabs.find(([tab]) => tab === state.value) ?? tabs[0];

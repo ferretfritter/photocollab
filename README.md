@@ -1,6 +1,6 @@
 # PhotoCollab
 
-Label and date old family photos together. Relatives sign in, add comments, dates
+Label and date old family photos together. The people you invite sign in, add comments, dates
 ("summer 1978" is fine), places and names. The owner approves, edits or disapproves each
 suggestion, and approved ones are written into the photo files.
 
@@ -57,7 +57,7 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
 
 - New photos are copied in at startup, every hour, and with **Check for new photos**.
   Exact duplicates are skipped.
-- Relatives see only albums shared with them. Use **Select** to put photos into an album,
+- Users other than the owner see only albums shared with them. Use **Select** to put photos into an album,
   then **Album settings** to choose who sees it.
 - To choose several photos, hold Command on a Mac, or Ctrl on Windows and Linux, and click them. With Shift, a click
   chooses everything in between. **Select** does the same without a key.
@@ -97,7 +97,7 @@ square, and nothing else in the uploaded file is kept.
 **Photo details** there chooses where the date, place, people and comments of a photo are shown: to the right of the
 photos, or below them with the fields side by side. Everyone chooses this for themselves.
 
-The owner also gets **Relatives** there, to add people and choose for each one which albums they see, whether
+The owner also gets **Users** there, to add people and choose for each one which albums they see, whether
 they can suggest dates, places and names, and whether they can comment. Others see someone's first and last
 name, or the username while those are empty. Only that person and the owner see the rest. PhotoCollab does not
 send any email.
@@ -136,7 +136,7 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed, but 
   tag others. **Name in all photos instead** names it everywhere. Removing a person with **✕** is also for
   that photo only, and that face is not given the name again.
 - The same person as a child and as an adult is often listed twice. Give both the same name.
-- A relative can suggest a name for a face in the albums they see. Approving a name suggested on the
+- A user can suggest a name for a face in the albums they see. Approving a name suggested on the
   **People** page names every photo, and one suggested inside a photo names only that photo.
 
 Set `FIND_FACES` to `false` to turn this off.
@@ -150,7 +150,7 @@ and the person do not fit.
 In a photo without a date, click a person and enter how old they are. That sets the date, and shows the ages
 of the others. Someone born on March 14, 1950 is 2 from March 1952 to March 1953, so the date is **1952 to 1953**.
 
-Only the owner sees birth dates and ages, and they are never written into photos. A relative can say how old
+Only the owner sees birth dates and ages, and they are never written into photos. Other users can say how old
 someone is in an undated photo, which the owner approves like any other suggestion.
 
 ### People's details
@@ -178,7 +178,7 @@ their date or place or add them to an album. **Done** takes the group off the pa
 comes back when another photo is found that fits it.
 
 **Find similar photos**, below a photo in the right pane and in its right-click menu, does the same for one photo.
-Relatives have it too, for the photos they may see.
+Other users have it too, for the photos they may see.
 
 The box is the ScanCafe order in names such as `19591227-120100_s_sc_12abc_d1-2`, here `12abc`. For other names it is
 the folder. Photos are compared by what they show and who is in them, and photos with dates more than a year apart are
@@ -257,7 +257,7 @@ above, for a more exact pin. `CLAUDE_MODEL` chooses another model than `claude-o
 
 **Remove** next to a photo's place takes it off again, and **Select** then **Remove place** does that for many photos.
 It also takes the coordinates and place names out of the app's copy, and later checks for photos do not bring them back.
-Relatives can suggest removing a place. The original keeps what it had.
+Other users can suggest removing a place. The original keeps what it had.
 
 GPS coordinates and place names already in a photo are read when it is copied in. Photos
 copied in by an earlier version are read once, at the next scan. A pin set by choosing a town is in the
@@ -280,7 +280,7 @@ another place, the two become one.
 Moving the mouse from left to right across a map shows the photos taken there, the oldest first.
 
 Below them are the photos without a place. The owner sees them by the folder they came from, those with the
-most photos first, and can set the place of a whole folder at once. Relatives see their shared photos by year,
+most photos first, and can set the place of a whole folder at once. Other users see their shared photos by year,
 because folder names are only shown to the owner. **All photos** shows them all together instead.
 
 The towns are from [GeoNames](https://www.geonames.org), licensed

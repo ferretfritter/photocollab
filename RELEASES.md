@@ -2,6 +2,16 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.32 (2026-12-28)
+
+### Changed
+- The app now says **Users** instead of **Relatives**, in the settings and everywhere else it means the people who sign
+  in. The family of someone in the photos is still called family.
+
+### Fixed
+- In the settings, the boxes for first, middle and last name no longer lie on top of the email address and the albums
+  when you open a user. The same is fixed for **Your details** in your own profile.
+
 ## 0.9.31 (2026-12-28)
 
 ### New

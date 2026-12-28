@@ -316,7 +316,7 @@ dialog ul { margin: 0; padding: 0; list-style: none; }
 .settings .card { gap: 14px; padding: 20px; border-radius: 12px; }
 .settings section .portrait { width: 84px; height: 84px; margin-right: 6px; font-size: 36px; }
 .settings .error { flex: 1; }
-.names { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.name-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
 .settings details.card { display: block; padding: 0; }
 .settings summary { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-radius: 12px; cursor: pointer; list-style: none; }
 .settings summary::-webkit-details-marker { display: none; }
