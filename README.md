@@ -61,6 +61,8 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
   then **Album settings** to choose who sees it.
 - To choose several photos, hold Command on a Mac, or Ctrl on Windows and Linux, and click them. With Shift, a click
   chooses everything in between. **Select** does the same without a key.
+- While photos are selected, the details show what can be changed in all of them together: date, place, people, album
+  and deleting. **Cancel selection** above the photos brings back the details of one photo.
 - The slider at the bottom right of the photos makes the thumbnails smaller or larger. Each browser remembers its size.
 - The details of a photo always keep their place beside the photos, so that the thumbnails do not move when you choose a
   photo or let go of it. Drag the line between them to change the size, or double-click it to fit the details to the

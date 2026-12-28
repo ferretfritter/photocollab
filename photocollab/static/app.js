@@ -139,6 +139,11 @@ async function loadPhoto(id) {
 async function refresh() {
   const before = state.photos.map((p) => p.id), id = state.photo?.id;
   [state.library] = await Promise.all([api('GET', '/library'), loadPhotos()]);
+  if (state.selecting) { // photos that left the list are not selected any more, and with none left there is nothing to select
+    const shown = new Set(state.photos.map((p) => p.id)), had = state.selected.size;
+    state.selected = new Set([...state.selected].filter((x) => shown.has(x)));
+    if (!state.photos.length || (had && !state.selected.size)) stopSelecting();
+  }
   let next = id;
   if (id && !(onUnnamed() && state.big) && !state.photos.some((p) => p.id === id)) { // going through faces, Next moves on
     const now = new Set(state.photos.map((p) => p.id)), at = before.indexOf(id);
@@ -446,7 +451,7 @@ function sharedWith(album) {
 }
 
 function renderMain() {
-  if ($('#change-date') && state.photo) $('#change-date').textContent = dateButtonText(state.photo); // the selection may have changed
+  if (state.selecting || $('.right .together')) renderDetails(); // it shows what can be done with the selected photos
   const main = $('main'), top = main.scrollTop, album = !state.q && state.view === 'album' && state.library.albums.find((a) => a.id === +state.value);
   if (state.loading) {
     return main.replaceChildren(h('.titlebar', {}, h('h2', {}, title())), h('.empty', { role: 'status' }, state.loading === 'wait'
@@ -474,7 +479,7 @@ function renderMain() {
       !state.q && shown && isOwner() && [button('Birth date', () => lifeDialog(shown, 'born')), button('Death date', () => lifeDialog(shown, 'died')), button('Family', () => familyDialog(shown)), button('Notes', () => detailsDialog(shown)), button('Rename', renamePerson)],
       !state.q && state.view === 'unplaced' && isOwner() && state.total > 0 && !state.selecting && button(state.total === 1 ? 'Set place' : `Set the place of all ${state.total.toLocaleString()}`, placeGroup, 'button.primary'),
       !state.q && state.view === 'place' && isOwner() && state.total > 0 && !state.selecting && button('Edit place', editPlace),
-      isOwner() && state.total > 0 && !onUnnamed() && button(state.selecting ? 'Cancel selection' : 'Select', () => { state.selecting = !state.selecting; state.selected.clear(); state.anchor = null; renderMain(); }),
+      isOwner() && state.total > 0 && !onUnnamed() && !state.selecting && button('Select', () => { stopSelecting(); state.selecting = true; renderMain(); }),
       onUnnamed() ? unnamedTools() : onEvent() ? eventTools() : onSimilar() ? similarTools() : [!state.q && state.view === 'placeless' && placelessTools(), h('label.row', {}, 'Sort by', sort)],
       !onUnnamed() && !onEvent() && !onSimilar() && sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
     !state.q && state.view === 'face' && state.face && !state.face.name ? h('.whois', {}, faceForm(state.face, { everyone: true })) : '',
@@ -1215,7 +1220,9 @@ async function choose(id, event) {
   if (onUnnamed() || onPeople()) return attempt(() => goThrough(id));
   if (!state.selecting && picking(event)) { // the photo that was already chosen is part of it
     const chosen = state.photos.some((p) => p.id === state.photo?.id) ? state.photo.id : null;
+    stopSelecting();
     state.selecting = true;
+    state.edit = null;
     state.selected = new Set(chosen === id ? [] : [chosen].filter(Boolean));
     state.anchor = chosen;
   }
@@ -1231,7 +1238,7 @@ async function choose(id, event) {
   if (event.shiftKey && state.anchor) { const [a, b] = [ids.indexOf(state.anchor), ids.indexOf(id)].sort((x, y) => x - y); range = ids.slice(a, b + 1); }
   range.forEach((x) => (adding ? state.selected.add(x) : state.selected.delete(x)));
   state.anchor = id;
-  if (!state.selected.size && picking(event)) state.selecting = false; // the last one was let go
+  if (!state.selected.size && picking(event)) stopSelecting(); // the last one was let go
   renderAround(id);
 }
 
@@ -1266,25 +1273,50 @@ function eraseDialog(ids, given) {
     h('p.muted', {}, `The original${many ? 's stay' : ' stays'} in your photo folder, and will not be copied in again.`), error, h('.row', {}, sure, button('Cancel', () => box.close())));
 }
 
+function stopSelecting() {
+  state.selecting = false;
+  state.selected.clear();
+  state.anchor = null;
+  $('.right')?.classList.remove('open');
+}
+
+// Says how many photos are selected. What can be done with them is only in the details, so that there is one place for it.
 function selectionBar() {
-  const ids = [...state.selected], none = !ids.length, album = !state.q && state.view === 'album' && +state.value;
-  const add = h('select.field', { id: 'add-to-album', style: 'width: auto', disabled: none, 'aria-label': 'Add to album', onchange: () => attempt(async () => {
-    const chosen = state.library.albums.find((a) => a.id === +add.value);
-    await api('PATCH', '/albums/' + chosen.id, { add: ids });
-    done(`Added ${plural(ids.length, 'photo')} to ${chosen.name}.`);
-  }) }, h('option', { value: '' }, 'Add to album'), state.library.albums.map((a) => h('option', { value: a.id }, a.name)));
-  const done = async (text, undo) => { state.selecting = false; state.selected.clear(); await refresh(); toast(text, undo); };
-  const given = () => { state.selecting = false; state.selected.clear(); renderMain(); }; // the rest is a task
-  const start = [h('strong', {}, `${ids.length.toLocaleString()} selected`),
-    button(`Select all ${state.total.toLocaleString()}`, () => attempt(async () => { if (!await loadPhotos({ all: true })) return; state.photos.forEach((p) => state.selected.add(p.id)); renderMain(); }))];
+  const count = state.selected.size;
+  return h('.selection.row', {}, h('strong', { role: 'status' }, count ? `${count.toLocaleString()} selected` : 'Click the photos to select'),
+    count < state.total && button(`Select all ${state.total.toLocaleString()}`, () => attempt(async () => { if (!await loadPhotos({ all: true })) return; state.photos.forEach((p) => state.selected.add(p.id)); renderMain(); })),
+    count > 0 && button(onDeleted() ? 'Restore or delete' : 'Change these photos', () => $('.right').classList.add('open'), 'button.primary.phone'),
+    h('span.grow'), button('Cancel selection', () => { stopSelecting(); renderMain(); }));
+}
+
+// Takes the place of the details while photos are being selected, so that nothing there is about only one of them.
+function selectedDetails() {
+  const chosen = state.photos.filter((p) => state.selected.has(p.id)).map((p) => p.id), ids = [...state.selected], count = ids.length, many = plural(count, 'photo');
+  if (!count) return [h('p.muted.nothing.together', {}, 'Select one or more photos. What you can change in them shows up here.')];
+  const album = !state.q && state.view === 'album' && +state.value;
+  const done = async (text, undo) => { stopSelecting(); await refresh(); toast(text, undo); };
+  const given = () => { stopSelecting(); renderMain(); }; // the rest is a task
+  const top = h('.photo.together', {}, button('Back to photos', () => $('.right').classList.remove('open'), 'button.phone'), h('h2', {}, `${many} selected`),
+    h('.few', { 'aria-hidden': 'true' }, chosen.slice(0, 8).map((id) => h('img', { src: `/api/photos/${id}/image`, alt: '' })), count > 8 && h('span', {}, `+${(count - 8).toLocaleString()}`)),
+    !onDeleted() && h('p.small.muted', {}, count === 1 ? 'Changes here are saved to this photo.' : `Changes here are saved to all ${many}.`));
+  const section = (heading, ...content) => h('section', {}, h('h3', {}, heading), h('.row', {}, content));
   if (onDeleted()) {
-    return h('.selection.row', {}, start, button('Restore', () => attempt(async () => done(await restorePhotos(ids))), 'button', { disabled: none }),
-      button('Delete for good', () => eraseDialog(ids, given), 'button.danger', { disabled: none }));
+    return [top, h('.fields', {}, section('Deleted', button('Restore', () => attempt(async () => done(await restorePhotos(ids))), 'button.primary'), button('Delete for good', () => eraseDialog(ids, given), 'button.danger')))];
   }
-  return h('.selection.row', {}, start, add,
-    button('Set date', () => bulkDate(ids, given), 'button', { disabled: none }), button('Set place', () => bulkPlace(ids, given), 'button', { disabled: none }), button('Remove place', (e) => removePlaces(ids, given, e.target), 'button', { disabled: none }), button('Tag person', () => bulkPerson(ids, given), 'button', { disabled: none }),
-    album && button('Remove from album', () => attempt(async () => { await api('PATCH', '/albums/' + album, { remove: ids }); await done(`Removed ${plural(ids.length, 'photo')} from the album.`); }), 'button', { disabled: none }),
-    button('Delete', () => attempt(async () => done(...await deletePhotos(ids))), 'button.danger', { disabled: none }));
+  // Starts with the date of the photo whose details were open, if that is one of them.
+  const { photo } = state, start = photo?.date && state.selected.has(photo.id) && !onEvent() && !onSimilar() ? { ...photo.date, t: '' } : undefined;
+  const add = h('select.field', { id: 'add-to-album', 'aria-label': 'Add to album', onchange: () => attempt(async () => {
+    const to = state.library.albums.find((a) => a.id === +add.value);
+    await api('PATCH', '/albums/' + to.id, { add: ids });
+    await done(`Added ${many} to ${to.name}.`);
+  }) }, h('option', { value: '' }, 'Add to album'), state.library.albums.map((a) => h('option', { value: a.id }, a.name)));
+  return [top, h('.fields', {},
+    section('Date taken', button('Set date', () => bulkDate(ids, given, start))),
+    section('Place', button('Set place', () => bulkPlace(ids, given)), button('Remove place', (e) => removePlaces(ids, given, e.target))),
+    section('People', button('Tag person', () => bulkPerson(ids, given))),
+    section('Album', state.library.albums.length ? add : h('p.muted', {}, 'No albums yet'),
+      album && button('Remove from album', () => attempt(async () => { await api('PATCH', '/albums/' + album, { remove: ids }); await done(`Removed ${many} from the album.`); }))),
+    section('Delete', button(`Delete ${many}`, () => attempt(async () => done(...await deletePhotos(ids))), 'button.danger')))];
 }
 
 async function showBig(id) { if (id !== state.photo?.id) await loadPhoto(id); state.big = true; $('.right').classList.remove('open'); render(); }
@@ -1807,8 +1839,14 @@ function findLocation(photo) {
 
 // ---- photo details --------------------------------------------------------
 
+let unsent = null; // a comment that was being written when photos were selected
+
 function renderDetails() {
-  const pane = $('.right'), photo = state.photo, top = pane.scrollTop, draft = $('#comment')?.dataset.photo === String(photo?.id) ? $('#comment').value : '';
+  const pane = $('.right'), photo = state.photo, top = pane.scrollTop, comment = $('#comment');
+  if (comment) unsent = { photo: comment.dataset.photo, text: comment.value };
+  if (state.selecting && !state.big) { pane.replaceChildren(...selectedDetails()); pane.scrollTop = top; return; }
+  const draft = unsent?.photo === String(photo?.id) ? unsent.text : '';
+  unsent = null;
   // Without a photo this pane keeps its room, so that the photos beside it stay where they are.
   if (!photo) { pane.classList.remove('open'); return pane.replaceChildren(h('p.muted.nothing', {}, 'Choose a photo to see its details here.')); }
   const pending = photo.suggestions.filter((s) => s.status === 'pending');
@@ -1860,27 +1898,12 @@ function reviewSection(photo, pending) {
 
 const withdraw = (s) => s.mine && button('Withdraw', () => act(() => api('DELETE', '/suggestions/' + s.id), 'Withdrawn.'), 'link');
 
-// The selected photos, if a new date is for them and not just for the photo in the details.
-const datesMany = (photo) => isOwner() && state.selecting && state.selected.size > 0 && !(state.selected.size === 1 && state.selected.has(photo.id));
-const dateButtonText = (photo) => (!isOwner() ? 'Suggest a date' : datesMany(photo) ? `Set date of ${plural(state.selected.size, 'photo')}` : photo.date ? 'Change' : 'Set date');
-
-// Sets the date of the selected photos from the details of one of them, starting with `date`.
-function dateSelected(date) {
-  bulkDate([...state.selected], () => { state.selecting = false; state.selected.clear(); state.edit = null; render(); }, date);
-}
-
 function dateSection(photo, pending) {
   const editing = state.edit?.date;
   const editor = editing && dateEditor(photo.date, isOwner() ? wouldFile(photo) : null);
-  const save = () => {
-    if (datesMany(photo)) { // they were selected while this form was open
-      const date = editor.value();
-      return dateSelected({ ...date, t: date.t === photo.date?.t ? '' : date.t });
-    }
-    return isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], date: editor.value() }), (r) => `Saved as ${r.path}.`)
-      : act(() => api('POST', `/photos/${photo.id}/suggestions/date`, { value: editor.value() }), 'Sent to the owner for approval.');
-  };
-  return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Date taken'), !editing && maySuggest() && button(dateButtonText(photo), () => (datesMany(photo) ? dateSelected({ ...photo.date, t: '' }) : edit({ date: true })), 'link', { id: 'change-date' })),
+  const save = () => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], date: editor.value() }), (r) => `Saved as ${r.path}.`)
+    : act(() => api('POST', `/photos/${photo.id}/suggestions/date`, { value: editor.value() }), 'Sent to the owner for approval.'));
+  return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Date taken'), !editing && maySuggest() && button(!isOwner() ? 'Suggest a date' : photo.date ? 'Change' : 'Set date', () => edit({ date: true }), 'link')),
     h('p.value', {}, photo.date_label || 'No date yet'),
     !isOwner() && pending.filter((s) => s.kind === 'date').map((s) => h('.row.pending', {}, `${s.mine ? 'You' : s.by} suggested ${s.label}, pending.`, withdraw(s))),
     editing && editor.node, editing && h('.row', {}, button(isOwner() ? 'Save to photo' : 'Send suggestion', save, 'button.primary'), button('Cancel', () => edit(null)),
