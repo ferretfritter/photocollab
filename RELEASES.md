@@ -2,6 +2,13 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.21 (2026-12-28)
+
+### New
+- **Clear all suggested faces**, under **Settings > System**, removes all unsure names such as "Mary?" at once, so that you
+  can type names without them. It asks first. Names that are already on a face do not change, and cleared names do not come
+  back by themselves. Photos added later can still get suggestions, and **Suggest names again** brings all of them back.
+
 ## 0.9.20 (2026-12-28)
 
 ### New

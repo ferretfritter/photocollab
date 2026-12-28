@@ -107,6 +107,9 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed, but 
 - If it is less sure, it asks, for example **Mary?**, and nothing is written until you agree. The green
   check says yes. The red x says no. No other name is suggested for that face then, and you can still
   type one.
+- **Settings > System > Clear all suggested faces** removes all these unsure names at once, to name faces by hand without
+  them. Names that are already on a face stay. Photos added later can get suggestions, and **Suggest names again** brings
+  the cleared ones back.
 - Point at a face or at a name in the details to see which belong together.
 - In an enlarged photo, click a name on a frame to type another one, or to remove the name when you do not know yet who
   it is. The small **✕** on the corner of a frame removes a

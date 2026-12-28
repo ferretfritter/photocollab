@@ -1760,7 +1760,25 @@ function systemDetails() {
 
 function systemSettings() {
   wake?.();
-  return [h('section.card', { id: 'system' }, systemDetails())];
+  return [h('section.card', { id: 'system' }, systemDetails()), guessesSection()];
+}
+
+// Clearing all suggested names, so that people can name faces by hand without them.
+function guessesSection() {
+  const section = h('section.card', { id: 'guesses' }), draw = () => section.replaceChildren(...[h('h3', {}, 'Suggested names'),
+    h('p.small.muted', {}, 'Names with a question mark, such as “Mary?”, that PhotoCollab suggests for faces it is not sure about.'),
+    state.library.quiet > 0 && h('p', { role: 'status' }, `No names are suggested for ${plural(state.library.quiet, 'face')} without a name.`),
+    h('.row', {}, button('Clear all suggested faces', clear, 'button.danger'), state.library.quiet > 0 && button('Suggest names again', () => attempt(async () => { await save('DELETE'); toast('Names are suggested again.'); })))].filter(Boolean));
+  const save = async (method) => { await api(method, '/faces/quiet'); state.library = await api('GET', '/library'); draw(); renderNav(); };
+  const clear = () => attempt(async () => {
+    const { guesses } = await api('GET', '/faces/photos?guesses=true');
+    if (!guesses) return toast('There are no suggested names to clear.');
+    const sure = button('Clear all', () => attempt(async () => { sure.disabled = true; try { await save('POST'); box.close(); toast('All suggested names are cleared.'); } finally { sure.disabled = false; } }), 'button.danger');
+    const box = dialog('Clear all suggested faces?', h('p', {}, `The suggested names in ${plural(guesses, 'photo')} will be removed. The faces stay, so you can type their names yourself.`),
+      h('p.small.muted', {}, 'Names that are already on a face do not change. Photos added later can get suggestions again, and “Suggest names again” in the settings brings these back.'), h('.row', {}, sure, button('Cancel', () => box.close())));
+  });
+  draw();
+  return section;
 }
 
 // Each tab is a name, a heading and what it shows. Only the owner gets those after the first.
