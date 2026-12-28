@@ -2,6 +2,14 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.36 (2026-12-28)
+
+### New
+- The details of a photo with a pin now show a Google **Satellite map** of the spot, under **Place**. Move around and zoom
+  in it, or press its heading to close it. The app remembers that in each browser.
+- It uses the same `GOOGLE_MAPS_KEY` as the map to put pins on. The **Maps Embed API** has to be turned on for that key
+  too, which is free however often the map is shown. The README has the steps.
+
 ## 0.9.35 (2026-12-28)
 
 ### Changed

@@ -236,12 +236,16 @@ With a key in `GOOGLE_MAPS_KEY` it is Google Maps, which also has satellite pict
 
 1. In the [Google Cloud console](https://console.cloud.google.com/google/maps-apis), make a project and link a billing
    account to it. Google asks for a payment card. See [its prices](https://developers.google.com/maps/billing/pricing).
-2. Enable the **Maps JavaScript API**, then choose **Keys & Credentials**, **Create credentials** and **API key**.
-3. Limit the key to that API, and to **Websites** with every address at which people open PhotoCollab, such as
+2. Enable the **Maps JavaScript API** and the **Maps Embed API**, then choose **Keys & Credentials**, **Create credentials** and **API key**.
+3. Limit the key to those two APIs, and to **Websites** with every address at which people open PhotoCollab, such as
    `https://photos.example.org` and `http://nas.local:8080`. The key can be seen by everyone who signs in, so do not skip this.
-4. Under **Quotas**, set a limit of map loads a day, so that it stays within what is free. A budget only sends a warning.
+4. Under **Quotas**, set a limit of map loads a day for the Maps JavaScript API, so that it stays within what is free. A budget only sends a warning.
 
-Without a key the map is from [OpenStreetMap](https://www.openstreetmap.org/copyright), with streets but no satellite
+The key also gives a **Satellite map** under the place of each photo with a pin, through the Maps Embed API, which
+[is free](https://developers.google.com/maps/documentation/embed/usage-and-billing) however often it is shown. While it is
+open, Google gets the coordinates of each photo whose details someone opens. Close it to send nothing.
+
+Without a key the map to put pins on is from [OpenStreetMap](https://www.openstreetmap.org/copyright), with streets but no satellite
 pictures. Either map comes straight to the browser, so Google or OpenStreetMap sees the internet address of whoever opens
 it, the address of your PhotoCollab, and which part of the map they look at, but nothing about the photos. Set `MAP_TILES` to `off` to leave both maps out, or to the address of other tiles made
 from OpenStreetMap, such as `https://tiles.example.org/{z}/{x}/{y}.png`.

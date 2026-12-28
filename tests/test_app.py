@@ -821,7 +821,8 @@ def test_the_map_to_put_pins_on(site):
     assert shown(map_tiles="http://maps.lan:81/{z}/{x}/{y}.png")[1].count("http://maps.lan:81;") == 1
     plain = "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'"
     assert shown(map_tiles="off", google_maps_key="abc-1_2") == (None, plain)
-    assert shown(google_maps_key="abc-1_2") == ({"google": "abc-1_2"}, plain)  # only the page with the map lets Google in
+    assert shown(google_maps_key="abc-1_2") == (
+        {"google": "abc-1_2"}, plain.replace("frame-anc", "frame-src 'self' https://www.google.com; frame-anc"))  # its scripts only run in the page with the map
     google = TestClient(create_app(Config(source=site.source, data=site.data, scan_minutes=0, google_maps_key="abc-1_2")))
     page = google.get("/google-map.html").headers
     assert "https://*.googleapis.com" in page["content-security-policy"] and "frame-ancestors 'self'" in page["content-security-policy"]

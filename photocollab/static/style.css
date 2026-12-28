@@ -178,6 +178,8 @@ body:has(.app:not(.below) .big) #toast { bottom: 66px; } /* above the buttons */
 .results button:hover, .results button:focus-visible { background: var(--tint); }
 .results button:focus-visible { outline-offset: -3px; }
 .results span { display: block; }
+.satellite .fold { align-self: flex-start; }
+.satellite iframe { display: block; width: 100%; height: 260px; margin-top: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--sea); }
 .facts { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 6px 10px; font-size: 14px; }
 .facts dt { color: var(--muted); }
 .facts dd { overflow-wrap: anywhere; }

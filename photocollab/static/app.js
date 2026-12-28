@@ -1716,6 +1716,24 @@ const onlyNear = (place) => !place.address && place.pin.startsWith('Near ') && (
 const pinText = (place) => (onlyNear(place) ? 'No address yet, so this is the closest town' : place.central && (place.label ?? place.name) !== place.pin ? `Pin in the middle of ${place.pin}` : '');
 const placeDetail = (place) => [place.name && place.address, exact(place) && !place.address && place.label !== `${place.lat}, ${place.lon}` && `${place.lat}, ${place.lon}`, pinText(place)].filter(Boolean).map((text) => h('p.small.muted.wrap', {}, text));
 
+// Google's satellite pictures around a pin, in a part that opens and closes. Whether it is open is remembered in this
+// browser, and closed it asks Google for nothing. This is the Maps Embed API, which is free however often it is shown.
+function satellite(place) {
+  const map = state.library.map, list = 'satellite map';
+  if (place.lat === null || !map || (!map.google && !isOwner())) return '';
+  const inside = h('div', { id: 'satellite' }), fold = h('button.link.fold', { type: 'button', 'aria-controls': 'satellite', onclick: () => { localStorage.setItem('open ' + list, isOpen(list, 'yes') ? 'no' : 'yes'); show(); } }, h('span.name', {}, 'Satellite map'));
+  const show = () => {
+    const open = isOpen(list, 'yes');
+    fold.setAttribute('aria-expanded', String(open));
+    inside.replaceChildren(...(!open ? [] : [map.google
+      ? h('iframe', { title: `Satellite map of ${place.label}`, loading: 'lazy', allowfullscreen: '', referrerpolicy: 'strict-origin-when-cross-origin', // Google checks which site uses the key
+        src: `https://www.google.com/maps/embed/v1/place?${new URLSearchParams({ key: map.google, q: `${place.lat},${place.lon}`, zoom: exact(place) || place.address && !place.central ? 18 : 13, maptype: 'satellite' })}` })
+      : h('p.small.muted.wrap', {}, 'This needs a key for Google Maps in the settings of the app, as GOOGLE_MAPS_KEY. The README says how to get one. Only you see this message.')]));
+  };
+  show();
+  return h('div.satellite', {}, fold, inside);
+}
+
 function placeSection(photo, pending) {
   const editing = state.edit?.place, place = photo.location, editor = editing && placeEditor(place);
   const save = () => (isOwner() ? act(async () => api('POST', '/photos/change', { ids: [photo.id], location: await editor.value() }), () => `Place saved to the photo. ${editor.said()}`.trim())
@@ -1725,6 +1743,7 @@ function placeSection(photo, pending) {
   return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Place'), !editing && maySuggest() && h('span.row', { style: 'gap: 14px' }, button(isOwner() ? (place ? 'Change' : 'Set place') : 'Suggest a place', () => edit({ place: true }), 'link'),
     isOwner() && button('Find location', () => findLocation(photo), 'link', { title: 'Ask Claude where this photo was taken' }), isOwner() && place && button('Remove', remove, 'link', { 'aria-label': 'Remove place' }))),
     place ? h('div', {}, h('p.value.wrap', {}, place.label), placeDetail(place), mapLink(place), !isOwner() && !editing && maySuggest() && !pending.some((s) => s.mine && s.kind === 'location' && !s.value) && h('div', {}, button('Suggest removing this place', remove, 'link'))) : h('p.value', {}, 'No place yet'),
+    place && satellite(place),
     !isOwner() && pending.filter((s) => s.kind === 'location').map((s) => h('.row.pending', {}, `${s.mine ? 'You' : s.by} suggested ${s.value ? s.label : 'removing the place'}, pending.`, withdraw(s))),
     editing && editor.node, editing && h('.row', {}, button(isOwner() ? 'Save to photo' : 'Send suggestion', save, 'button.primary'), button('Cancel', () => edit(null))));
 }
@@ -1850,13 +1869,18 @@ function renderDetails() {
   // Without a photo this pane keeps its room, so that the photos beside it stay where they are.
   if (!photo) { pane.classList.remove('open'); return pane.replaceChildren(h('p.muted.nothing', {}, 'Choose a photo to see its details here.')); }
   const pending = photo.suggestions.filter((s) => s.status === 'pending');
-  pane.replaceChildren(
+  const before = [...pane.childNodes], map = $('#satellite iframe');
+  pane.append(...[
     h('.photo', {}, button('Back to photos', () => pane.classList.remove('open'), 'button.phone'),
       withFaces(photo, h('img', { src: `/api/photos/${photo.id}/image`, ...asFile(photo), width: photo.width, height: photo.height, style: 'width: auto; height: auto', alt: photo.description || photo.name })),
       h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), button('Enlarge', () => showBig(photo.id), 'link')),
       !photo.deleted && h('.row', { style: 'gap: 0 18px' }, !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'), boxesButton(photo, 'link'))),
     ...(photo.deleted ? [deletedSection(photo)] : [
-    h('.fields', {}, isOwner() && pending.length > 0 && reviewSection(photo, pending), h('.column', {}, dateSection(photo, pending), placeSection(photo, pending)), peopleSection(photo, pending), h('.column', {}, commentSection(photo, draft), fileSection(photo)))]));
+    h('.fields', {}, isOwner() && pending.length > 0 && reviewSection(photo, pending), h('.column', {}, dateSection(photo, pending), placeSection(photo, pending)), peopleSection(photo, pending), h('.column', {}, commentSection(photo, draft), fileSection(photo)))])]);
+  // A map of the same spot moves along, where the browser can do that, so that it does not load again after every change.
+  const next = [...pane.querySelectorAll('#satellite iframe')].at(-1);
+  if (map && next && map !== next && map.src === next.src && next.parentNode.moveBefore) { next.parentNode.moveBefore(map, next); next.remove(); }
+  for (const node of before) node.remove();
   pane.scrollTop = top;
 }
 
