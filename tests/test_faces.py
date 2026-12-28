@@ -320,6 +320,47 @@ def test_after_a_wrong_name_no_more_are_suggested(site, everyone):
     assert len(name(site, face(), "Bob").json()["changes"]) == 1
 
 
+def test_clearing_all_suggested_names(site):
+    away = np.eye(8)
+    site.looks.update({3: [like(MARY, away[3], .42)], 5: [away[4]], 6: []})
+    site.finder.look()
+    ids = site.ids
+    name(site, faces(site.owner, ids[1])[0], "Mary")  # also names her in photo 2 by itself
+    site.owner.post("/api/photos/change", json={"ids": [ids[5]], "add_person": "Bob"})  # the only face there may be Bob
+    face = lambda shade: faces(site.owner, ids[shade])[0]
+    guessed = lambda: set(site.owner.get("/api/faces/photos", params={"guesses": True}).json()["ids"])
+    listed = lambda: {f["guess"] for f in site.owner.get("/api/faces").json()["faces"]} - {None}
+    quiet = lambda: site.owner.get("/api/library").json()["quiet"]
+    with site.app.state.db.read() as con:
+        named = lambda: [tuple(row) for row in con.execute("SELECT id, person_id FROM faces WHERE person_id IS NOT NULL")]
+        before = named()
+        assert guessed() == {ids[3], ids[5]} and listed() == {"Mary"} and quiet() == 0 and len(before) == 2
+
+        assert site.carol.post("/api/faces/quiet").status_code == site.carol.delete("/api/faces/quiet").status_code == 403
+        assert "quiet" not in site.carol.get("/api/library").json()
+        assert site.owner.post("/api/faces/quiet").status_code == 200
+        assert guessed() == listed() == set() and face(3)["guess"] is face(5)["guess"] is None
+        assert quiet() == 3 and named() == before
+    assert {ids[3], ids[5]} <= set(site.owner.get("/api/faces/photos").json()["ids"])  # still there to name by hand
+
+    # They do not come back by themselves, not even when someone else is named or a photo is looked at again.
+    name(site, next(f for f in faces(site.owner, ids[2]) if not f["name"]), "Jun")
+    site.finder._catch_up()
+    site.finder.find_more(ids[3])
+    assert guessed() == listed() == set()
+    # A new photo can get suggestions.
+    site.looks[7] = [like(MARY, away[6], .42)]
+    make_photo(site.source / "7.jpg", 140)
+    site.app.state.library.scan()
+    site.finder.look()
+    new = next(p["id"] for p in site.owner.get("/api/photos").json()["photos"] if p["name"].startswith("7"))
+    assert guessed() == {new} and faces(site.owner, new)[0]["guess"] == "Mary"
+
+    assert name(site, face(5), "Bob").status_code == 200 and face(5)["name"] == "Bob"
+    assert site.owner.delete("/api/faces/quiet").status_code == 200
+    assert guessed() == {ids[3], new} and face(3)["guess"] == "Mary" and quiet() == 0
+
+
 def test_looking_at_a_photo_again(site):
     site.finder.look()
     name(site, faces(site.owner, site.ids[1])[0], "Mary")

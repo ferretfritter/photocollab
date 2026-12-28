@@ -251,7 +251,8 @@ def not_these(con) -> dict[int, set[str]]:
 
 
 def guesses(con, groups: list[int]) -> dict[int, list[str]]:
-    """Names of people that unnamed groups look like, likeliest first. After one that was wrong, a group gets no more."""
+    """Names of people that unnamed groups look like, likeliest first. A group gets no more after one that
+    was wrong, or after the owner cleared all suggested names."""
     if not groups:
         return {}
     named, known = _averages(con.execute(
@@ -264,13 +265,14 @@ def guesses(con, groups: list[int]) -> dict[int, list[str]]:
         lambda row: row["group_id"])
     if not named or not unnamed:
         return {}
-    result, wrong = {group: {} for group in unnamed}, not_these(con)
+    result = {group: {} for group in unnamed}
+    silent = {*not_these(con), *(row[0] for row in con.execute("SELECT group_id FROM faces WHERE quiet AND person_id IS NULL"))}
     for start in range(0, len(unnamed), 1000):  # few pairs are alike, so only those are looked at one by one
         alike = looks[start:start + 1000] @ known.T
         rows, columns = np.nonzero(alike >= MAYBE)
         for at in np.argsort(-alike[rows, columns], kind="stable").tolist():
             group = unnamed[start + rows[at]]
-            if group not in wrong:
+            if group not in silent:
                 result[group][named[columns[at]][0]] = True  # a name with several groups counts once, where it is likeliest
     return {group: list(names) for group, names in result.items()}
 

@@ -492,6 +492,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                                            + visible(user, "photo_id")[0], args).fetchone()[0]}
             if is_owner:
                 result["deleted"] = con.execute("SELECT count(*) FROM deleted").fetchone()[0]
+                result["quiet"] = con.execute(f"SELECT count(*) FROM faces WHERE quiet AND {UNNAMED}").fetchone()[0]
                 result["scan"] = library.status
                 result["failed"], result["version"] = library.failed(con), __version__
                 result["gpu_image"] = processor.made_for_gpu()
@@ -809,18 +810,18 @@ def create_app(config: Config | None = None) -> FastAPI:
             f" WHERE o.group_id = f.group_id AND NOT o.hidden AND {where}) AS photos FROM faces f"
             " LEFT JOIN people ON people.id = person_id WHERE f.photo_id = ? AND NOT hidden ORDER BY x", (*args, photo_id))]
         maybe = likely(con, user, [face["group_id"] for face in faces if not face["name"]])
-        wrong = {row[0] for row in con.execute(
-            "SELECT face_id FROM face_rejects JOIN faces ON faces.id = face_id WHERE photo_id = ?", (photo_id,))}
-        add_guesses(faces, people, maybe, wrong)
+        silent = {row[0] for row in con.execute(
+            "SELECT id FROM faces WHERE photo_id = ? AND (quiet OR id IN (SELECT face_id FROM face_rejects))", (photo_id,))}
+        add_guesses(faces, people, maybe, silent)
         return [{key: value for key, value in face.items() if key != "group_id"} for face in faces]
 
-    def add_guesses(faces: list[dict], people: list[str], maybe: dict[int, list[str]], wrong: set[int]) -> None:
+    def add_guesses(faces: list[dict], people: list[str], maybe: dict[int, list[str]], silent: set[int]) -> None:
         """Say who each unnamed face of one photo may be: someone it looks like and who is not in the photo already."""
         unnamed = [face for face in faces if not face["name"]]
         taken = {face["name"] for face in faces}
         loose = [name for name in people if name not in taken]  # tagged by typing, without choosing a face
         for face in faces:
-            if face["name"] or face["id"] in wrong:  # after one wrong name, no more are suggested
+            if face["name"] or face["id"] in silent:  # after one wrong name, or after clearing all, no more are suggested
                 face["guess"] = None
                 continue
             names = maybe.get(face["group_id"], [])
@@ -847,9 +848,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             people.setdefault(row["photo_id"], []).append(row["name"])
         photos = {photo: photos[photo] for photo in set(waiting.values())}
         maybe = likely(con, user, list({face["group_id"] for faces in photos.values() for face in faces if not face["name"]}))
-        wrong = {row[0] for row in con.execute("SELECT face_id FROM face_rejects")}
+        silent = {row[0] for row in con.execute("SELECT face_id FROM face_rejects UNION SELECT id FROM faces WHERE quiet")}
         for photo, faces in photos.items():
-            add_guesses(faces, people.get(photo, []), maybe, wrong)
+            add_guesses(faces, people.get(photo, []), maybe, silent)
         return {photo for photo, faces in photos.items() if any(face["guess"] and face["id"] in waiting for face in faces)}
 
     @app.get("/api/faces/photos")
@@ -955,6 +956,18 @@ def create_app(config: Config | None = None) -> FastAPI:
     def unreject_name(body: NotThemAfterAll, _=Depends(owner)):
         with db.write() as con:
             con.executemany("DELETE FROM face_rejects WHERE face_id = ? AND name = ?", [(i, body.name) for i in body.ids])
+
+    @app.post("/api/faces/quiet")
+    def clear_guesses(_=Depends(owner)):
+        """Clear all suggested names. They are worked out when they are shown, so this keeps them from being suggested
+        again for the faces without a name that are there now. Names that faces have do not change."""
+        with db.write() as con:
+            con.execute("UPDATE faces SET quiet = 1 WHERE person_id IS NULL AND NOT quiet")
+
+    @app.delete("/api/faces/quiet")
+    def suggest_again(_=Depends(owner)):
+        with db.write() as con:
+            con.execute("UPDATE faces SET quiet = 0 WHERE quiet")
 
     @app.post("/api/faces/{face_id}/hide")
     def hide_face(face_id: int, body: Hide, user=Depends(owner)):
