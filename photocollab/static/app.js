@@ -613,10 +613,79 @@ function missingFaces(photo) {
   return row;
 }
 
+// People whose name, or a later word of it, starts with `typed`. Names that start with it come first, and then whoever is
+// in the most photos. `starts` says whether the first one can complete what was typed.
+function namesLike(typed) {
+  const plain = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(), wanted = plain(typed);
+  const rank = (name) => (plain(name) === wanted ? 0 : plain(name.slice(0, typed.length)) === wanted ? 1 : plain(name).split(/[\s-]+/).some((word, i, all) => all.slice(i).join(' ').startsWith(wanted)) ? 2 : 3);
+  const found = state.library.people.map((p) => ({ name: p.name, count: p.count, rank: rank(p.name) })).filter((p) => p.rank < 3).sort((a, b) => a.rank - b.rank || b.count - a.count);
+  return { names: found.slice(0, 8).map((p) => p.name), starts: found[0]?.rank < 2 };
+}
+
+// A box to type someone's name in. It completes the name of a known person while typing, with the added part selected, so
+// that typing on replaces it and Backspace takes it off. Enter takes the marked name, and then saves as the form does.
+function nameInput(props) {
+  let names = [], at = -1;
+  const list = h('.names', { id: 'names', role: 'listbox', popover: 'manual', 'aria-label': 'People', onpointerdown: (event) => event.preventDefault(), onmousedown: (event) => event.preventDefault() }); // keeps the cursor in the box
+  const close = () => { list.remove(); names = []; at = -1; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); };
+  const place = () => { // stays at the box, which can move when something is added near it
+    if (!list.isConnected) return;
+    const box = input.getBoundingClientRect(), below = innerHeight - box.bottom, up = below < list.offsetHeight + 8 && box.top > below;
+    Object.assign(list.style, { left: `${Math.max(4, Math.min(box.left, innerWidth - list.offsetWidth - 4))}px`, top: `${up ? box.top - list.offsetHeight - 4 : box.bottom + 4}px`, minWidth: `${box.width}px` });
+    requestAnimationFrame(place);
+  };
+  const mark = (to) => {
+    at = to;
+    [...list.children].forEach((option, i) => option.setAttribute('aria-selected', String(i === at)));
+    if (at < 0) input.removeAttribute('aria-activedescendant'); else input.setAttribute('aria-activedescendant', `names-${at}`);
+  };
+  const open = (found, first) => {
+    if (!found.length) return close();
+    names = found;
+    list.replaceChildren(...names.map((name, i) => h('.option', { id: `names-${i}`, role: 'option', onclick: (event) => { event.preventDefault(); input.value = name; close(); } }, name)));
+    mark(first);
+    if (list.isConnected) return;
+    input.after(list);
+    list.showPopover?.();
+    input.setAttribute('aria-expanded', 'true');
+    place();
+  };
+  const typed = (event) => {
+    const text = input.value, adding = ['insertText', 'insertCompositionText'].includes(event.inputType) && input.selectionStart === text.length;
+    if (!text.trim()) return close();
+    const { names: found, starts } = namesLike(text), complete = adding && starts;
+    open(found, complete ? 0 : -1);
+    if (!complete || event.isComposing) return; // changing the text would confuse the keyboards of phones, so there it is only marked
+    input.value = found[0];
+    input.setSelectionRange(text.length, found[0].length);
+  };
+  const pressed = (event) => {
+    if (event.keyCode === 229) return; // still choosing a character
+    if (event.key === 'Enter') { if (at >= 0) input.value = names[at]; close(); }
+    else if (event.key === 'Escape' && list.isConnected) { // only closes the list, not what the box is in
+      event.preventDefault();
+      event.stopPropagation();
+      if (input.selectionEnd > input.selectionStart) input.setRangeText('');
+      close();
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!list.isConnected) open(namesLike(input.value).names, -1);
+      if (!names.length) return;
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      mark(at < 0 ? (step > 0 ? 0 : names.length - 1) : (at + step + names.length) % names.length);
+      input.value = names[at];
+    }
+  };
+  const { onkeydown, ...rest } = props;
+  const input = h('input.field', { maxLength: 100, autocomplete: 'off', autocapitalize: 'words', spellcheck: false, role: 'combobox', 'aria-autocomplete': 'both', 'aria-expanded': 'false', 'aria-controls': 'names', oninput: typed, onkeydown: pressed, onblur: close, ...rest });
+  if (onkeydown) input.addEventListener('keydown', onkeydown); // after a name was taken
+  return input;
+}
+
 // Asks for the name of a face as soon as its frame is drawn, while the face is saved and recognized behind it.
 // What was found is offered beside the name box, so that it never gets in the way of typing.
 function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
-  const input = h('input.field', { list: 'people', maxLength: 100, required: true, autocomplete: 'off', placeholder: 'Type a name', 'aria-label': 'Who is this?' });
+  const input = nameInput({ required: true, placeholder: 'Type a name', 'aria-label': 'Who is this?' });
   const save = h('button.button.primary', { type: 'submit' }, 'Save'), hint = h('span.hint', { role: 'status' }, 'Checking who this could be...');
   const open = () => sheet.isConnected; // not after going to another photo, which leaves the face without a name
   let face, saving, busy = false, cancelled = false, left = false;
@@ -702,7 +771,7 @@ function yesOrNo(face, all, onFrame) {
 
 // Asks for the name of a face: in its own photo, or of everyone in the group with `everyone`.
 function faceForm(face, { everyone = false, cancel } = {}) {
-  const id = everyone ? 'group-name' : 'face-name', input = h('input.field', { id, list: 'people', maxLength: 100, required: true, placeholder: face.guess ? 'Or type another name' : '', autocomplete: 'off' });
+  const id = everyone ? 'group-name' : 'face-name', input = nameInput({ id, required: true, placeholder: face.guess ? 'Or type another name' : '' });
   const give = (all) => {
     if (!form.reportValidity()) return;
     const name = input.value.trim(), buttons = [...form.querySelectorAll('button')];
@@ -758,7 +827,7 @@ function withFaces(photo, image, all) {
   // The name box of the right pane, on the frame itself. Escape, or leaving it empty, closes it.
   const typeName = (face) => {
     const { node } = labels.find((l) => l.face === face), was = [...node.childNodes];
-    const input = h('input.field', { list: 'people', maxLength: 100, required: true, autocomplete: 'off', placeholder: 'Type a name', 'aria-label': face.name ? `Who is this, if not ${face.name}?` : 'Who is this?' });
+    const input = nameInput({ required: true, placeholder: 'Type a name', 'aria-label': face.name ? `Who is this, if not ${face.name}?` : 'Who is this?' });
     const save = h('button.button.primary', { type: 'submit' }, isOwner() ? 'Save' : 'Suggest'), place = () => placeLabels(framed, image, labels);
     const close = () => { node.classList.remove('typing'); node.replaceChildren(...was); place(); };
     const form = h('form', { onsubmit: (event) => { event.preventDefault(); save.disabled = true; return attempt(() => giveName(face, input.value.trim(), false)).finally(() => { save.disabled = false; }); },
@@ -1396,9 +1465,10 @@ function reviewSection(photo, pending) {
     const head = h('p.small.muted.row', {}, s.face && faceImage(s.face), `${s.by} ${{ date: 'suggests a date', age: 'says how old someone is', location: s.value ? 'suggests a place' : 'suggests removing the place', person: 'tagged a person', comment: 'left a comment' }[s.kind]}`);
     if (state.edit?.id === s.id) {
       const editor = ['date', 'age'].includes(s.kind) ? dateEditor(s.kind === 'age' ? s.date : s.value, wouldFile(photo)) : s.kind === 'location' ? placeEditor(s.value) : null;
-      const input = editor ? null : s.kind === 'person' ? h('input.field', { id: 'edit-text', value: s.value, list: 'people' }) : h('textarea.field', { id: 'edit-text', rows: 3, value: s.value });
+      const input = editor ? null : s.kind === 'person' ? nameInput({ id: 'edit-text', value: s.value, onkeydown: (event) => { if (event.key === 'Enter' && event.keyCode !== 229) { event.preventDefault(); approve(); } } }) : h('textarea.field', { id: 'edit-text', rows: 3, value: s.value });
+      const approve = () => attempt(async () => decide(s, true, editor ? await editor.value() : input.value));
       return h('.card', { 'data-face': s.face }, head, editor ? editor.node : labelled(s.kind === 'person' ? 'Name' : 'Description text', input),
-        h('.row', {}, button('Save and approve', () => attempt(async () => decide(s, true, editor ? await editor.value() : input.value)), 'button.primary'), button('Cancel', () => edit(null))));
+        h('.row', {}, button('Save and approve', approve, 'button.primary'), button('Cancel', () => edit(null))));
     }
     return h('.card', { 'data-face': s.face }, head, h('p.value.wrap', {}, s.kind === 'location' && !s.value ? 'No place' : s.label), s.kind === 'location' && s.value && [placeDetail(s.value), mapLink(s.value)], h('p.small.muted.wrap', {}, s.kind === 'date' ? `Files as ${s.path}` : s.kind === 'age' ? s.problem || ageResult(s) : s.kind === 'location' ? (s.value ? "Approving replaces the photo's place" : photo.location ? `Approving removes ${photo.location.label}` : 'This photo has no place now') : s.kind === 'person' ? s.everywhere && others(s) > 0 ? `Names the same face in ${others(s) + 1} photos` : 'Approving tags this person in the photo' : "Approving adds this to the photo's description"),
       h('.row', {}, button('Approve', () => decide(s, true), 'button.primary', { disabled: !!s.problem }), button(s.kind === 'age' ? 'Edit date' : 'Edit', () => edit({ id: s.id })), button('Disapprove', () => decide(s, false))));
@@ -1511,14 +1581,12 @@ function personCard(photo, name) {
     button(`See all photos of ${name} (${person.count.toLocaleString()})`, () => go('person', person.id), 'link', { style: 'align-self: flex-start' }));
 }
 
-const peopleList = () => h('datalist', { id: 'people' }, state.library.people.map((p) => h('option', { value: p.name })));
-
 function peopleSection(photo, pending) {
-  const input = state.edit?.person && h('input.field', { id: 'person', list: 'people', maxLength: 100 });
+  const input = state.edit?.person && nameInput({ id: 'person', required: true });
   const save = (event) => { event.preventDefault(); return isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], add_person: input.value }), 'Saved to the photo.') : act(() => api('POST', `/photos/${photo.id}/suggestions/person`, { value: input.value }), 'Sent to the owner for approval.'); };
   const faceOf = (name) => photo.faces.find((f) => f.name === name), facesOf = (name) => photo.faces.filter((f) => f.name === name).map((f) => f.id).join(' '), unnamed = photo.faces.filter((f) => !f.name && maySuggest()), chosen = unnamed.find((f) => f.id === state.edit?.face);
   if (input || chosen) setTimeout(() => (input || $('#face-name'))?.focus());
-  return h('section', {}, h('h3', {}, 'People'), peopleList(),
+  return h('section', {}, h('h3', {}, 'People'),
     h('.row', {}, photo.people.map((name) => h('span.person', { 'data-face': facesOf(name) || null }, faceOf(name) && faceImage(faceOf(name).id), button([name, photo.ages?.[name] && h('span.small.muted', {}, `, ${photo.ages[name]}`)], () => edit(state.edit?.who === name ? null : { who: name }), '', { 'aria-expanded': String(state.edit?.who === name) }),
       isOwner() && button('✕', () => act(() => api('POST', '/photos/change', { ids: [photo.id], remove_person: name }), `${name} was removed from this photo.`), '', { 'aria-label': `Remove ${name}` }))),
       unnamed.filter((f) => f !== chosen).map((f) => h('span.person.unnamed', { 'data-face': f.id }, faceImage(f.id), button(f.guess ? `${f.guess}?` : 'Who is this?', () => edit({ face: f.id }), ''), f.guess && yesOrNo(f, false)))),
@@ -1559,9 +1627,9 @@ function dialog(heading, ...content) {
   return box;
 }
 
-// Asks for one line of text, keeping the dialog open while the answer is refused.
-function ask(heading, text, start, label, action) {
-  const input = h('input.field', { id: 'answer', value: start, maxLength: 100, required: true }), error = h('p.error', { role: 'alert' });
+// Asks for one line of text, keeping the dialog open while the answer is refused. `field` makes another kind of box for it.
+function ask(heading, text, start, label, action, field = (props) => h('input.field', { maxLength: 100, ...props })) {
+  const input = field({ id: 'answer', value: start, required: true }), error = h('p.error', { role: 'alert' });
   const box = dialog(heading, h('form.stack', { onsubmit: async (e) => { e.preventDefault(); try { await action(input.value); box.close(); } catch (x) { error.textContent = x.message; } } }, labelled(text, input), error, h('button.button.primary', { type: 'submit', style: 'align-self: flex-start' }, label)));
   input.focus();
 }
@@ -1591,7 +1659,7 @@ function removePlaces(ids, given, pressed) {
   return attempt(async () => { await startTask('change', { ids, clear_location: true }); given(); }).finally(() => { pressed.disabled = false; });
 }
 
-const bulkPerson = (ids, given) => ask(`Tag someone in ${plural(ids.length, 'photo')}`, 'Name', '', 'Save to photos', async (name) => { await startTask('change', { ids, add_person: name }); given(); });
+const bulkPerson = (ids, given) => ask(`Tag someone in ${plural(ids.length, 'photo')}`, 'Name', '', 'Save to photos', async (name) => { await startTask('change', { ids, add_person: name }); given(); }, nameInput);
 
 async function loadNames() {
   const users = await api('GET', '/users');
