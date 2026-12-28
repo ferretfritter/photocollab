@@ -203,6 +203,7 @@ form .avatar { width: 64px; height: 64px; }
 .tag .answers .answer { width: 28px; height: 28px; }
 .face.target, .spot { border: 3px solid #ffd23f; }
 .tag.target { background: #ffd23f; color: #1b1c1e; font-weight: 600; }
+.spot, .closeup { pointer-events: none; } /* so that the photo under them can be dragged */
 .spot { position: absolute; border-radius: 8px; box-shadow: 0 0 0 1px rgb(0 0 0 / .5), 0 0 0 2000px rgb(0 0 0 / .4); }
 .tile .closeup { position: absolute; right: 8px; bottom: 8px; width: calc(72px * var(--size)); height: calc(72px * var(--size)); border: 3px solid #ffd23f; border-radius: 50%; }
 .tile .closeup.left-side { right: auto; left: 8px; }

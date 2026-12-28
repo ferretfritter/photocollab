@@ -65,6 +65,8 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
 - The details of a photo always keep their place beside the photos, so that the thumbnails do not move when you choose a
   photo or let go of it. Drag the line between them to change the size, or double-click it to fit the details to the
   photo. Each browser remembers it.
+- The owner can drag a photo out of the browser to the desktop or a folder, which saves the full-size file. In Safari and
+  Firefox, let the pointer rest on the photo for a moment first. **Download photo** in the details does the same.
 - **Changes to review** holds every photo with a suggestion. Each change can be undone
   from the message that follows it.
 

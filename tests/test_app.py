@@ -160,6 +160,10 @@ def test_relatives_see_only_shared_albums(site):
     assert suggest(site.carol, hidden, "comment", "hello").status_code == 404
     assert site.carol.get(f"/api/photos/{site.first}/image").status_code == 200
     assert site.carol.get(f"/api/photos/{site.first}/file").status_code == 403
+    assert site.carol.get(f"/api/photos/{site.first}/file/scan_0147.jpg").status_code == 403
+    dragged = site.owner.get(f"/api/photos/{site.first}/file/scan_0147.jpg?v=1")
+    assert dragged.content == (site.library / "Undated/scan_0147.jpg").read_bytes()
+    assert 'filename="scan_0147.jpg"' in dragged.headers["content-disposition"]
     library = site.carol.get("/api/library").json()
     assert library["all"] == 2 and "scan" not in library and "users" not in library["albums"][0]
     site.owner.patch(f"/api/albums/{site.album}", json={"users": [site.users["Ray"]]})
