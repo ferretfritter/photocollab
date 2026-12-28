@@ -2,6 +2,13 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.23 (2026-12-28)
+
+### New
+- **Hide face boxes** takes the boxes, names and buttons off the faces in a photo, so that you can see small faces. The
+  button is above an enlarged photo and below the small photo in the details. The boxes stay hidden on the next photos too,
+  until you press **Show face boxes**. While they are hidden, pointing at a name in the details still shows whose face it is.
+
 ## 0.9.22 (2026-12-28)
 
 ### New

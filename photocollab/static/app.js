@@ -842,6 +842,16 @@ function withFaces(photo, image, all) {
   return framed;
 }
 
+// Hides the boxes, names and buttons on the faces in photos, to see small faces. This browser remembers it. Pointing at a
+// name in the details still shows whose face it is.
+const boxesHidden = () => document.documentElement.classList.contains('no-boxes');
+document.documentElement.classList.toggle('no-boxes', localStorage.getItem('face boxes') === 'hidden');
+const boxesText = () => (boxesHidden() ? 'Show face boxes' : 'Hide face boxes');
+const boxesButton = (photo, kind = 'button') => photo.faces.some((f) => f.name || maySuggest()) && button(boxesText(), () => {
+  localStorage.setItem('face boxes', document.documentElement.classList.toggle('no-boxes') ? 'hidden' : 'shown');
+  for (const node of document.querySelectorAll('.boxes')) node.textContent = boxesText();
+}, kind + '.boxes');
+
 // Puts each label at its face, where it covers no other label and as little as possible of the other faces.
 function placeLabels(framed, image, labels) {
   const width = image.clientWidth, height = image.clientHeight, placed = [];
@@ -1157,7 +1167,7 @@ function bigView() {
     const place = state.queue.indexOf(state.photo.id), left = state.photo.faces.filter((f) => !f.name).length;
     const once = (action) => (event) => { event.target.disabled = true; return attempt(action).finally(() => { event.target.disabled = false; }); };
     return h('.big', {}, h('.row', {}, button(state.fromPeople ? 'Back to People' : 'Back to photos', stopGoing), h('span.muted.grow', {}, `${(place + 1).toLocaleString()} of ${state.queue.length.toLocaleString()}`),
-      button('Details', () => $('.right').classList.add('open'), 'button.phone'), isOwner() && left > 0 && button(left < state.photo.faces.length ? 'Leave the rest unnamed' : left > 1 ? 'Leave all unnamed' : 'Leave unnamed', once(leaveRest)),
+      button('Details', () => $('.right').classList.add('open'), 'button.phone'), boxesButton(state.photo), isOwner() && left > 0 && button(left < state.photo.faces.length ? 'Leave the rest unnamed' : left > 1 ? 'Leave all unnamed' : 'Leave unnamed', once(leaveRest)),
       button('Previous', once(() => open(state.queue[place - 1])), 'button', { disabled: place < 1 }), button('Next', once(nextUnnamed), 'button.primary')), picture(), missingFaces(state.photo));
   }
   const step = (by) => async () => {
@@ -1166,7 +1176,7 @@ function bigView() {
   };
   const at = state.photos.findIndex((p) => p.id === state.photo.id);
   return h('.big', {}, h('.row', {}, button('Back to photos', () => { state.big = false; renderMain(); showChosen(); }), h('span.grow'),
-    button('Details', () => $('.right').classList.add('open'), 'button.phone'), button('Previous', step(-1), 'button', { disabled: at < 1 }), button('Next', step(1), 'button', { disabled: at < 0 || at >= state.photos.length - 1 })),
+    button('Details', () => $('.right').classList.add('open'), 'button.phone'), boxesButton(state.photo), button('Previous', step(-1), 'button', { disabled: at < 1 }), button('Next', step(1), 'button', { disabled: at < 0 || at >= state.photos.length - 1 })),
   picture(), missingFaces(state.photo));
 }
 
@@ -1435,7 +1445,7 @@ function renderDetails() {
     h('.photo', {}, button('Back to photos', () => pane.classList.remove('open'), 'button.phone'),
       withFaces(photo, h('img', { src: `/api/photos/${photo.id}/image`, width: photo.width, height: photo.height, style: 'width: auto; height: auto', alt: photo.description || photo.name })),
       h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), button('Enlarge', () => showBig(photo.id), 'link')),
-      !photo.deleted && h('.row', { style: 'gap: 0 18px' }, !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'))),
+      !photo.deleted && h('.row', { style: 'gap: 0 18px' }, !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'), boxesButton(photo, 'link'))),
     ...(photo.deleted ? [deletedSection(photo)] : [
     h('.fields', {}, isOwner() && pending.length > 0 && reviewSection(photo, pending), h('.column', {}, dateSection(photo, pending), placeSection(photo, pending)), peopleSection(photo, pending), h('.column', {}, commentSection(photo, draft), fileSection(photo)))]));
   pane.scrollTop = top;

@@ -111,6 +111,8 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed, but 
   them. Names that are already on a face stay. Photos added later can get suggestions, and **Suggest names again** brings
   the cleared ones back.
 - Point at a face or at a name in the details to see which belong together.
+- **Hide face boxes**, above an enlarged photo and below the small one in the details, takes the boxes and names off the
+  photo to see small faces. Your browser remembers it until you press **Show face boxes**.
 - In an enlarged photo, click a name on a frame to type another one, or to remove the name when you do not know yet who
   it is. The small **✕** on the corner of a frame removes a
   face that is not one, or that does not matter. The picture itself is not changed.
