@@ -271,6 +271,61 @@ function buildShell() {
   drawAccount();
 }
 
+// ---- dragging a photo to the computer --------------------------------------
+
+// Dragging a picture out of the page saves the photo's own file, not the small copy that is shown. Only the owner may
+// download files, so for relatives the browser does what it always does.
+const asFile = (photo) => isOwner() && !onDeleted() && !photo.deleted && { 'data-file': `/api/photos/${photo.id}/file/${encodeURIComponent(photo.name)}`, 'data-filename': photo.name };
+
+// Chrome and browsers made from it fetch the file when it is dropped. Safari and Firefox can only save the picture that
+// is shown, so there the file takes the place of the small copy while the pointer rests on it.
+const fetchesOnDrop = /Chrome\//.test(navigator.userAgent);
+let resting = null; // the picture under the pointer, where the file has to be loaded first
+
+function rest(image) {
+  const { src } = image, { width, height } = image.style, full = new Image(), url = `${image.dataset.file}?v=${Date.now()}`;
+  const timer = setTimeout(() => { full.src = url; }, 150); // not for every photo the pointer passes
+  resting = { image, state: 'loading', leave: () => {
+    clearTimeout(timer);
+    full.onload = full.onerror = null;
+    if (resting.state === 'loading') full.src = ''; // stops it
+    if (image.getAttribute('src') === url) { image.src = src; Object.assign(image.style, { width, height }); }
+    resting = null;
+  } };
+  const mine = resting;
+  full.onerror = () => { mine.state = 'failed'; };
+  full.onload = () => {
+    const box = getComputedStyle(image);
+    Object.assign(image.style, { width: box.width, height: box.height }); // the file has more pixels, and must not look larger
+    image.onload = () => { image.onload = null; mine.state = 'ready'; };
+    image.src = url;
+  };
+}
+
+if (!fetchesOnDrop) {
+  document.addEventListener('pointerover', (event) => {
+    if (event.pointerType !== 'mouse' || event.target === resting?.image) return;
+    resting?.leave();
+    if (event.target.matches?.('img[data-file]')) rest(event.target);
+  });
+  document.documentElement.addEventListener('pointerleave', () => resting?.leave());
+}
+
+document.addEventListener('dragstart', (event) => {
+  const image = event.target;
+  if (!image.matches?.('img[data-file]')) return;
+  if (fetchesOnDrop) {
+    const url = new URL(image.dataset.file, location.href).href, name = image.dataset.filename.replaceAll(':', '-'), kind = name.split('.').at(-1).toLowerCase();
+    event.dataTransfer.items.clear(); // the small copy, which clearData leaves
+    event.dataTransfer.setData('DownloadURL', `image/${{ jpg: 'jpeg', tif: 'tiff' }[kind] || kind}:${name}:${url}`);
+    event.dataTransfer.setData('text/uri-list', url);
+    event.dataTransfer.effectAllowed = 'copy';
+  } else if (resting?.image !== image || resting.state !== 'ready') { // better than saving the small copy
+    event.preventDefault();
+    toast(resting?.image === image && resting.state === 'failed' ? 'This browser cannot drag this photo. Use Download photo in its details.' : 'The full photo is still loading. Try again in a moment.');
+  }
+});
+
 // ---- the size of the thumbnails -------------------------------------------
 
 const SIZES = { min: .6, max: 2, step: .05 };
@@ -1090,7 +1145,7 @@ function tile(photo) {
   const alt = `${photo.date_label || 'No date yet'}, ${photo.name}`;
   return h('.tile', { style: whole ? `flex: none; width: min(100%, ${Math.round(230 * whole)}px * var(--size))` : `--ratio: ${ratio}; flex-grow: ${ratio}`, 'data-id': photo.id },
     h('button', { type: 'button', style: whole ? `height: auto; aspect-ratio: ${whole}` : null, 'aria-pressed': String(on), 'aria-label': alt, onclick: (e) => choose(photo.id, e), ondblclick: (e) => !state.selecting && !picking(e) && showBig(photo.id), oncontextmenu: (e) => photoMenu(e, photo.id) },
-      h('img', { src: pictureOf(photo.id), 'data-photo': photo.id, alt: '', loading: 'lazy', decoding: 'async' }), photo.face && pointOut(photo.face),
+      h('img', { src: pictureOf(photo.id), 'data-photo': photo.id, ...asFile(photo), alt: '', loading: 'lazy', decoding: 'async' }), photo.face && pointOut(photo.face),
       photo.pending > 0 && h('span.badge', {}, plural(photo.pending, 'change')), state.selecting && h('span.tick', { 'aria-hidden': 'true' }, on ? '✓' : '')),
     h('p', {}, photo.date_label || 'No date yet', photo.age && `, ${photo.age}`), onSimilar() && photo.box && h('p.small.muted.from', {}, photo.box));
 }
@@ -1232,7 +1287,7 @@ function selectionBar() {
 async function showBig(id) { if (id !== state.photo?.id) await loadPhoto(id); state.big = true; $('.right').classList.remove('open'); render(); }
 
 function bigView() {
-  const picture = () => withFaces(state.photo, h('img', { src: `/api/photos/${state.photo.id}/image?size=large`, alt: state.photo.description || state.photo.name }), true);
+  const picture = () => withFaces(state.photo, h('img', { src: `/api/photos/${state.photo.id}/image?size=large`, ...asFile(state.photo), alt: state.photo.description || state.photo.name }), true);
   if (onUnnamed() && state.queue) {
     const place = state.queue.indexOf(state.photo.id);
     const once = (action) => (event) => { event.target.disabled = true; return attempt(action).finally(() => { event.target.disabled = false; }); };
@@ -1538,7 +1593,7 @@ function renderDetails() {
   const pending = photo.suggestions.filter((s) => s.status === 'pending');
   pane.replaceChildren(
     h('.photo', {}, button('Back to photos', () => pane.classList.remove('open'), 'button.phone'),
-      withFaces(photo, h('img', { src: `/api/photos/${photo.id}/image`, width: photo.width, height: photo.height, style: 'width: auto; height: auto', alt: photo.description || photo.name })),
+      withFaces(photo, h('img', { src: `/api/photos/${photo.id}/image`, ...asFile(photo), width: photo.width, height: photo.height, style: 'width: auto; height: auto', alt: photo.description || photo.name })),
       h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), button('Enlarge', () => showBig(photo.id), 'link')),
       !photo.deleted && h('.row', { style: 'gap: 0 18px' }, !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'), boxesButton(photo, 'link'))),
     ...(photo.deleted ? [deletedSection(photo)] : [

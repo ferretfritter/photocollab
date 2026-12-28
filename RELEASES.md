@@ -2,6 +2,16 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.30 (2026-12-28)
+
+### New
+- Drag a photo out of the browser to your desktop or a folder to save it there. You get the full-size file with its own
+  name and everything written into it, the same as **Download photo**. It works with the thumbnails, the enlarged photo
+  and the small one in the details, one photo at a time. On a photo with face boxes, start beside a box.
+- Chrome and Edge fetch the file when you drop it. Safari and Firefox load it while the pointer rests on the photo, so
+  for a large photo wait a moment before you drag. The app says so if you were too quick.
+- Like **Download photo**, this is only for the owner.
+
 ## 0.9.29 (2026-12-28)
 
 ### New

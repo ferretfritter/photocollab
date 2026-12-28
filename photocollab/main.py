@@ -809,12 +809,15 @@ def create_app(config: Config | None = None) -> FastAPI:
                             headers={"Cache-Control": "private, max-age=86400"})
 
     @app.get("/api/photos/{photo_id}/file")
-    def download(photo_id: int, user=Depends(owner)):
+    @app.get("/api/photos/{photo_id}/file/{name}")  # some browsers name a dragged photo after its address
+    def download(photo_id: int, name: str = "", v: str = "", user=Depends(owner)):
+        """The photo's own file. With `v`, which is new each time, a browser may use what it loaded a moment ago."""
         with db.read() as con:
             row = find(con, user, photo_id)
         if row["unwritten"] == 1:  # someone was named a moment ago
             library.write_file(photo_id)
-        return FileResponse(config.library / row["path"], filename=row["name"])
+        return FileResponse(config.library / row["path"], filename=row["name"],
+                            headers={"Cache-Control": "private, max-age=600" if v else "no-store"})
 
     # ---- faces -----------------------------------------------------------
 
