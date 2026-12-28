@@ -2,6 +2,18 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.24 (2026-12-28)
+
+### Changed
+- Faces are matched more strictly, so that different people are mixed up less often. A face now has to look like the faces
+  of a person one by one. Before, it was compared with a blend of them all, and the more photos someone had, the easier it
+  was for a relative or a blurry face to be taken for them.
+- The same person is now more often in **Faces to name** more than once, for example as a child and as an adult. Give each
+  the same name.
+- Names with a question mark, such as "Mary?", are only suggested for faces that look more like that person than before.
+- When this version starts for the first time, it takes apart the groups of faces that were put together too easily.
+  Names that are already on a face do not change, also not wrong ones that the app gave by itself.
+
 ## 0.9.23 (2026-12-28)
 
 ### New
