@@ -62,6 +62,9 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
 - To choose several photos, hold Command on a Mac, or Ctrl on Windows and Linux, and click them. With Shift, a click
   chooses everything in between. **Select** does the same without a key.
 - The slider at the bottom right of the photos makes the thumbnails smaller or larger. Each browser remembers its size.
+- The details of a photo always keep their place beside the photos, so that the thumbnails do not move when you choose a
+  photo or let go of it. Drag the line between them to change the size, or double-click it to fit the details to the
+  photo. Each browser remembers it.
 - **Changes to review** holds every photo with a suggestion. Each change can be undone
   from the message that follows it.
 

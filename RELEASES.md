@@ -2,6 +2,18 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.27 (2026-12-28)
+
+### New
+- Drag the line between the photos and the details to make the details wider or narrower. Double-click the line to fit
+  them to the photo that is open, or to go back to the usual size when no photo is open. With the details below the
+  photos, the same line changes their height. Each browser remembers the size.
+
+### Changed
+- The details of a photo now always keep their place, also when no photo is chosen, so that the thumbnails no longer
+  move when you choose a photo or let go of it. Only the settings still use the whole width, and on a phone the details
+  still have their own page.
+
 ## 0.9.26 (2026-12-28)
 
 ### Changed
