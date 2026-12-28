@@ -683,7 +683,8 @@ function nameInput(props) {
 }
 
 // Asks for the name of a face as soon as its frame is drawn, while the face is saved and recognized behind it.
-// What was found is offered beside the name box, so that it never gets in the way of typing.
+// What was found is offered beside the name box, so that it never gets in the way of typing. A click anywhere else keeps
+// the face without a name, unless a name is half typed.
 function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
   const input = nameInput({ required: true, placeholder: 'Type a name', 'aria-label': 'Who is this?' });
   const save = h('button.button.primary', { type: 'submit' }, 'Save'), hint = h('span.hint', { role: 'status' }, 'Checking who this could be...');
@@ -696,7 +697,7 @@ function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
     face = { id, photo: photo.id };
     if (cancelled) return attempt(() => api('DELETE', `/faces/${id}`));
     const seen = await api('POST', `/faces/${id}/recognize`).catch(() => null), guess = seen?.name || seen?.guess;
-    if (left && guess && state.big && state.photo?.id === photo.id && !$('.tag.typing')) return refresh(); // shows the suggestion
+    if (left && guess && !$('.tag.typing, .sheet')) return show(await latest()); // the suggestion, but not while the next face is drawn or named
     if (busy || !open()) return;
     hint.replaceChildren(guess ? button(`✓ ${guess}`, () => give(guess), 'button', { 'aria-label': `Yes, this is ${guess}` }) : seen?.clear ? 'Nobody known looks like this.' : seen ? 'Not clear enough to recognize.' : '');
     put();
@@ -715,9 +716,34 @@ function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
       if (open()) hint.replaceChildren(error.message); else toast(`${name} was not saved. ${error.message}`);
     }
   };
-  const close = () => { node.remove(); framed.style.marginBottom = ''; stop(); };
+  const close = () => { node.remove(); framed.style.marginBottom = ''; stop(); document.removeEventListener('pointerdown', press, true); document.removeEventListener('click', click, true); };
   const cancel = () => { if (busy) return; cancelled = true; close(); if (face) attempt(() => api('DELETE', `/faces/${face.id}`)); };
-  const leave = async () => { if (busy) return; busy = left = true; try { await (saving ?? add()); await refresh(); close(); } catch { busy = left = false; } }; // the hint says what went wrong
+  const latest = () => Promise.all([api('GET', `/photos/${photo.id}`), api('GET', '/library')]);
+  // Shows the face without loading the list again, as the click may have gone to another photo or into a form.
+  const show = ([now, library]) => {
+    state.library = library;
+    const here = state.big && state.photo?.id === photo.id;
+    if (here) state.photo = now;
+    if (here && free()) return render();
+    if (here) renderMain();
+    renderNav();
+  };
+  const leave = async () => {
+    if (busy) return;
+    busy = left = true;
+    try {
+      await (saving ?? add());
+      const now = await latest();
+      close();
+      show(now);
+      toast('The face was saved without a name.', () => api('DELETE', `/faces/${face.id}`));
+    } catch (error) { busy = left = false; if (!open()) toast(error.message); } // otherwise the hint says what went wrong
+  };
+  // Only a click that also began outside, so not the end of drawing the frame or of selecting text in the name box.
+  let outside = false;
+  const away = (event) => !node.contains(event.target) && !row.contains(event.target);
+  const press = (event) => { outside = open() && !event.button && away(event); };
+  const click = (event) => { if (outside && away(event) && !input.value.trim()) leave(); outside = false; };
   const node = h('.tag.typing.new', { onkeydown: (event) => { if (event.key === 'Escape') cancel(); } },
     h('form', { onsubmit: (event) => { event.preventDefault(); give(input.value.trim()); } }, input, save), hint);
   const put = () => { // below the frame, or above it where there is no room
@@ -728,6 +754,8 @@ function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
   sheet.onpointerdown = sheet.onpointermove = sheet.onpointerup = null;
   sheet.classList.add('drawn-on');
   framed.append(node);
+  document.addEventListener('pointerdown', press, true);
+  document.addEventListener('click', click, true);
   put();
   input.focus();
   add();

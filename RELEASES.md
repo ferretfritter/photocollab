@@ -2,6 +2,12 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.26 (2026-12-28)
+
+### Changed
+- After you draw a frame around a face, a click anywhere else saves the face without a name, so that you can name it
+  later. **Undo** takes it back. If you already typed something, the name box stays open, so that no name gets lost.
+
 ## 0.9.25 (2026-12-28)
 
 ### New

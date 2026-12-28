@@ -118,7 +118,8 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed, but 
 - In an enlarged photo, click a name on a frame to type another one, or to remove the name when you do not know yet who
   it is. The small **✕** on the corner of a frame removes a
   face that is not one, or that does not matter. The picture itself is not changed.
-- If a face was missed, press **Draw a frame** below an enlarged photo and drag a frame around it. **Look again**
+- If a face was missed, press **Draw a frame** below an enlarged photo and drag a frame around it. Type a name,
+  or click anywhere else to save the face without one. **Look again**
   searches that photo harder, also for small, blurred and sideways faces, so it may also find things that are not faces.
   Faces that are there already, or that you removed, stay as they are. Both go ahead of the work on other photos.
 - A name you gave or confirmed never changes by itself, not when faces are looked for again and not when someone else
