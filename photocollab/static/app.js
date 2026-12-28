@@ -828,7 +828,7 @@ function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
       if (open()) hint.replaceChildren(error.message); else toast(`${name} was not saved. ${error.message}`);
     }
   };
-  const close = () => { node.remove(); framed.style.marginBottom = ''; stop(); document.removeEventListener('pointerdown', press, true); document.removeEventListener('click', click, true); };
+  const close = () => { node.remove(); stop(); document.removeEventListener('pointerdown', press, true); document.removeEventListener('click', click, true); };
   const cancel = () => { if (busy) return; cancelled = true; close(); if (face) attempt(() => api('DELETE', `/faces/${face.id}`)); };
   const latest = () => Promise.all([api('GET', `/photos/${photo.id}`), api('GET', '/library')]);
   // Shows the face without loading the list again, as the click may have gone to another photo or into a form.
@@ -853,15 +853,15 @@ function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
   };
   // Only a click that also began outside, so not the end of drawing the frame or of selecting text in the name box.
   let outside = false;
-  const away = (event) => !node.contains(event.target) && !row.contains(event.target);
+  const away = (event) => !node.contains(event.target) && !event.target.closest?.('.zoom') && !row.contains(event.target);
   const press = (event) => { outside = open() && !event.button && away(event); };
   const click = (event) => { if (outside && away(event) && !input.value.trim()) leave(); outside = false; };
   const node = h('.tag.typing.new', { onkeydown: (event) => { if (event.key === 'Escape') cancel(); } },
     h('form', { onsubmit: (event) => { event.preventDefault(); give(input.value.trim()); } }, input, save), hint);
-  const put = () => { // below the frame, or above it where there is no room
+  const put = () => { // below the frame, or above it where there is no room, or else over the lower part of it
     const { clientWidth: width, clientHeight: height } = framed, below = (drawn.y + drawn.h) * height + 5, above = drawn.y * height - node.offsetHeight - 5;
     node.style.left = `${Math.max(0, Math.min(width - node.offsetWidth, (drawn.x + drawn.w / 2) * width - node.offsetWidth / 2))}px`;
-    node.style.top = `${below + node.offsetHeight > height && above >= 0 ? above : below}px`;
+    node.style.top = `${below + node.offsetHeight <= height + LABEL_ROOM ? below : above >= 0 ? above : Math.max(0, height + LABEL_ROOM - node.offsetHeight)}px`;
   };
   sheet.onpointerdown = sheet.onpointermove = sheet.onpointerup = null;
   sheet.classList.add('drawn-on');
@@ -869,6 +869,7 @@ function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
   document.addEventListener('pointerdown', press, true);
   document.addEventListener('click', click, true);
   put();
+  new ResizeObserver(put).observe(framed); // it stays at the frame when the photo is zoomed
   input.focus();
   add();
   row.replaceChildren(h('span', {}, 'Who is this?'), button('Leave without a name', leave), button('Cancel', cancel));
@@ -992,6 +993,9 @@ const boxesButton = (photo, kind = 'button') => photo.faces.some((f) => f.name |
   for (const node of document.querySelectorAll('.boxes')) node.textContent = boxesText();
 }, kind + '.boxes');
 
+// How far names can go below an enlarged photo, which leaves this room.
+const LABEL_ROOM = 30;
+
 // Puts each label at its face, where it covers no other label and as little as possible of the other faces.
 function placeLabels(framed, image, labels) {
   const width = image.clientWidth, height = image.clientHeight, placed = [];
@@ -1011,13 +1015,12 @@ function placeLabels(framed, image, labels) {
       if (y < 0) continue;
       const at = { x: Math.max(0, Math.min(width - w, box.x + box.w / 2 - w / 2 + aside * w)), y, w, h: tall };
       const cost = 1000 * [...placed, ...corners].reduce((sum, other) => sum + shared(at, other), 0) + boxes.reduce((sum, other) => sum + shared(at, other), 0)
-        + 3 * Math.abs(at.x + w / 2 - box.x - box.w / 2) + 12 * row * tall + (y < box.y ? tall : 0) + 4 * Math.max(0, y + tall - height);
+        + 3 * Math.abs(at.x + w / 2 - box.x - box.w / 2) + 12 * row * tall + (y < box.y ? tall : 0) + 4 * Math.max(0, y + tall - height) + (y + tall > height + LABEL_ROOM ? 1e7 : 0);
       if (!best || cost < best.cost) best = { ...at, cost };
     }
     placed.push(best);
     Object.assign(node.style, { left: `${best.x}px`, top: `${best.y}px` });
   });
-  framed.style.marginBottom = `${Math.max(0, ...placed.map((at) => at.y + at.h - height))}px`; // room for labels below the photo
 }
 
 // ---- photos of the same event ----------------------------------------------
@@ -1286,14 +1289,111 @@ function selectionBar() {
 
 async function showBig(id) { if (id !== state.photo?.id) await loadPhoto(id); state.big = true; $('.right').classList.remove('open'); render(); }
 
+// The zoom of the enlarged photo: `scale` is in screen pixels for each pixel of the photo, or null to fit it in, and
+// `x` and `y` are the part of the photo that is in the middle. It stays when the page is drawn again, not for another photo.
+let zoom = { id: null, scale: null, x: .5, y: .5 };
+
+// An enlarged photo that never needs to scroll, and the bar to zoom it. A photo that is larger than its room can be
+// moved with the mouse. One that fits can be dragged to the computer instead.
+function zoomable(photo) {
+  if (zoom.id !== photo.id) zoom = { id: photo.id, scale: null, x: .5, y: .5 };
+  const picture = (size) => `/api/photos/${photo.id}/image?size=${size}`, small = Math.min(1, 2000 / Math.max(photo.width, photo.height)); // what `large` has of the photo
+  const file = asFile(photo), image = h('img', { src: picture(zoom.sharp ? 'full' : 'large'), ...file, alt: photo.description || photo.name, style: `aspect-ratio: ${photo.width} / ${photo.height}` });
+  const framed = withFaces(photo, image, true), stage = h('.stage', {}, framed);
+  let fit = 1, low = 1, high = 3, at = { x: 0, y: 0, w: 0, h: 0 }, loose = false;
+
+  const sharpen = () => { // the copy with all pixels is only loaded when it shows more
+    if (zoom.sharp || zoom.loading || small === 1 || (zoom.scale ?? fit) <= small) return;
+    const mine = zoom, full = new Image();
+    mine.loading = true;
+    full.onload = () => { mine.sharp = true; const shown = $('.stage img'); if (zoom === mine && shown) { if (resting?.image === shown) resting.leave(); shown.src = full.src; } };
+    full.onerror = () => { mine.loading = false; };
+    full.src = picture('full');
+  };
+  const lay = () => {
+    const { clientWidth: width, clientHeight: height } = stage, room = height - LABEL_ROOM;
+    if (!width || room <= 0) return;
+    fit = Math.min(width / photo.width, room / photo.height, small) * devicePixelRatio;
+    low = Math.min(fit, 1);
+    high = Math.max(3, fit * 3);
+    const scale = zoom.scale ?? fit, w = photo.width * scale / devicePixelRatio, tall = photo.height * scale / devicePixelRatio;
+    const x = w <= width ? (width - w) / 2 : Math.max(width - w, Math.min(0, width / 2 - zoom.x * w)), y = tall <= room ? 0 : Math.max(room - tall, Math.min(0, room / 2 - zoom.y * tall));
+    if (resting?.image === image && Math.abs(w - at.w) > .5) resting.leave();
+    at = { x, y, w, h: tall };
+    Object.assign(zoom, { x: w <= width ? .5 : (width / 2 - x) / w, y: tall <= room ? .5 : (room / 2 - y) / tall });
+    image.style.width = `${w}px`;
+    framed.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+    loose = w > width + 1 || tall > room + 1;
+    stage.classList.toggle('loose', loose);
+    stage.classList.toggle('larger', loose);
+    image.draggable = !loose;
+    if (file) { if (loose) delete image.dataset.file; else image.dataset.file = file['data-file']; }
+    slider.value = Math.log(scale / low) / Math.log(high / low);
+    percent.textContent = `${Math.round(scale * 100)}%`;
+    slider.setAttribute('aria-valuetext', percent.textContent);
+    sharpen();
+  };
+  // Changes the size around a point of the stage, which is the middle unless the pointer says otherwise.
+  const to = (scale, px = stage.clientWidth / 2, py = (stage.clientHeight - LABEL_ROOM) / 2) => {
+    const partX = Math.max(0, Math.min(1, (px - at.x) / at.w)), partY = Math.max(0, Math.min(1, (py - at.y) / at.h));
+    scale = scale && Math.max(low, Math.min(high, scale));
+    zoom.scale = !scale || Math.abs(scale / fit - 1) < .01 ? null : scale;
+    const real = (zoom.scale ?? fit) / devicePixelRatio, w = photo.width * real, tall = photo.height * real;
+    zoom.x = partX + (stage.clientWidth / 2 - px) / w;
+    zoom.y = partY + ((stage.clientHeight - LABEL_ROOM) / 2 - py) / tall;
+    lay();
+  };
+  const move = (x, y) => { zoom.x -= x / at.w; zoom.y -= y / at.h; lay(); };
+  const spot = (event) => { const box = stage.getBoundingClientRect(); return [event.clientX - box.left, event.clientY - box.top]; };
+
+  const slider = h('input', { type: 'range', min: 0, max: 1, step: .001, title: 'Zoom', 'aria-label': 'Zoom', oninput: () => to(low * (high / low) ** slider.value) }), percent = h('output');
+  const bar = h('.zoom', { role: 'group', 'aria-label': 'Zoom' }, slider, percent, button('Fit', () => to(null), 'button', { title: 'Show the whole photo' }), button('100%', () => to(1), 'button', { title: 'Show every pixel of the photo' }));
+
+  let from = null, moved = false;
+  stage.addEventListener('pointerdown', (event) => {
+    moved = false;
+    if (loose && !event.button && event.isPrimary && !event.target.closest('.typing, .sheet, .looking:not(.done)')) from = [event.clientX, event.clientY];
+  });
+  stage.addEventListener('pointermove', (event) => {
+    if (!from || !event.isPrimary) return;
+    if (!event.buttons) { from = null; return; } // let go outside the window
+    const x = event.clientX - from[0], y = event.clientY - from[1];
+    if (!moved && Math.hypot(x, y) < 4) return; // still a click, perhaps on a face
+    if (!moved) { moved = true; stage.setPointerCapture(event.pointerId); stage.classList.add('held'); }
+    from = [event.clientX, event.clientY];
+    move(x, y);
+  });
+  for (const end of ['pointerup', 'pointercancel']) stage.addEventListener(end, () => { from = null; stage.classList.remove('held'); });
+  stage.addEventListener('click', (event) => { if (moved) { event.preventDefault(); event.stopPropagation(); moved = false; } }, true);
+  stage.addEventListener('dblclick', (event) => { if (!event.target.closest('button, .tag, .sheet, .looking:not(.done)')) to(zoom.scale ? null : fit < .99 ? 1 : fit * 2, ...spot(event)); });
+  // Pinching on a trackpad, or the wheel with Control, zooms. Without it the wheel moves a photo that is larger than its room.
+  stage.addEventListener('wheel', (event) => {
+    if (!event.ctrlKey && !loose) return;
+    event.preventDefault();
+    const step = event.deltaMode ? 20 : 1;
+    if (event.ctrlKey) to((zoom.scale ?? fit) * Math.exp(-Math.max(-50, Math.min(50, event.deltaY * step)) / 100), ...spot(event));
+    else move(-event.deltaX * step, -event.deltaY * step);
+  }, { passive: false });
+  // Brings a face or a name box that gets the cursor into sight.
+  stage.addEventListener('focusin', (event) => {
+    if (!loose || !event.target.matches(':focus-visible')) return;
+    const box = (event.target.closest('.typing') ?? event.target).getBoundingClientRect(), room = stage.getBoundingClientRect();
+    const shift = (start, end, first, last) => (start < first ? first - start : end > last ? Math.max(last - end, first - start) : 0);
+    const x = shift(box.left, box.right, room.left, room.right), y = shift(box.top, box.bottom, room.top, room.bottom);
+    if (x || y) move(x, y);
+  });
+  new ResizeObserver(lay).observe(stage);
+  return { stage, bar };
+}
+
 function bigView() {
-  const picture = () => withFaces(state.photo, h('img', { src: `/api/photos/${state.photo.id}/image?size=large`, ...asFile(state.photo), alt: state.photo.description || state.photo.name }), true);
+  const { stage, bar } = zoomable(state.photo), under = () => h('.row', {}, bar, missingFaces(state.photo));
   if (onUnnamed() && state.queue) {
     const place = state.queue.indexOf(state.photo.id);
     const once = (action) => (event) => { event.target.disabled = true; return attempt(action).finally(() => { event.target.disabled = false; }); };
     return h('.big', {}, h('.row', {}, button(state.fromPeople ? 'Back to People' : 'Back to photos', stopGoing), h('span.muted.grow', {}, `${(place + 1).toLocaleString()} of ${state.queue.length.toLocaleString()}`),
       button('Details', () => $('.right').classList.add('open'), 'button.phone'), boxesButton(state.photo),
-      button('Previous', once(() => open(state.queue[place - 1])), 'button', { disabled: place < 1 }), button('Next', once(nextUnnamed), 'button.primary')), picture(), missingFaces(state.photo));
+      button('Previous', once(() => open(state.queue[place - 1])), 'button', { disabled: place < 1 }), button('Next', once(nextUnnamed), 'button.primary')), stage, under());
   }
   const step = (by) => async () => {
     const at = state.photos.findIndex((p) => p.id === state.photo.id), next = state.photos[at + by];
@@ -1302,7 +1402,7 @@ function bigView() {
   const at = state.photos.findIndex((p) => p.id === state.photo.id);
   return h('.big', {}, h('.row', {}, button('Back to photos', () => { state.big = false; renderMain(); showChosen(); }), h('span.grow'),
     button('Details', () => $('.right').classList.add('open'), 'button.phone'), boxesButton(state.photo), button('Previous', step(-1), 'button', { disabled: at < 1 }), button('Next', step(1), 'button', { disabled: at < 0 || at >= state.photos.length - 1 })),
-  picture(), missingFaces(state.photo));
+  stage, under());
 }
 
 // ---- dates ----------------------------------------------------------------

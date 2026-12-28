@@ -66,7 +66,9 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
   photo or let go of it. Drag the line between them to change the size, or double-click it to fit the details to the
   photo. Each browser remembers it.
 - The owner can drag a photo out of the browser to the desktop or a folder, which saves the full-size file. In Safari and
-  Firefox, let the pointer rest on the photo for a moment first. **Download photo** in the details does the same.
+  Firefox, let the pointer rest on the photo for a moment first. An enlarged photo has to be zoomed out with **Fit**. **Download photo** in the details does the same.
+- Below an enlarged photo is a bar to zoom in. **100%** shows every pixel, and **Fit** the whole photo. While the photo is
+  larger than its room, drag it with the mouse to move around. A double click or a pinch on a trackpad also zooms.
 - **Changes to review** holds every photo with a suggestion. Each change can be undone
   from the message that follows it.
 

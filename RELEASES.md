@@ -2,6 +2,18 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.33 (2026-12-28)
+
+### New
+- Zoom in on an enlarged photo with the bar below it. **100%** shows every pixel of the photo, and **Fit** shows the
+  whole photo again. A double click zooms in on that spot and back out, and so does pinching on a trackpad.
+- While a photo is larger than its room, drag it with the mouse to move around. Face boxes and names follow, and you can
+  also draw a frame around a small face while zoomed in. To drag a photo to your computer, press **Fit** first.
+
+### Changed
+- An enlarged photo and its buttons now always fit in the window, so the middle of the page no longer scrolls behind
+  them. This works in both layouts, and also when you change the size of the details.
+
 ## 0.9.32 (2026-12-28)
 
 ### Changed
