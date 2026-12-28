@@ -154,7 +154,7 @@ def test_relatives_see_only_shared_albums(site):
     hidden = site.ids["19811225_091500_sc.jpg"]
     assert site.carol.get("/api/photos").json()["total"] == 2
     assert site.carol.get("/api/photos", params={"q": "19811225"}).json()["total"] == 0
-    for path in (f"/api/photos/{hidden}", f"/api/photos/{hidden}/image", f"/api/photos/{hidden}/image?size=medium", f"/api/photos/{hidden}/image?size=large"):
+    for path in (f"/api/photos/{hidden}", f"/api/photos/{hidden}/image", f"/api/photos/{hidden}/image?size=medium", f"/api/photos/{hidden}/image?size=large", f"/api/photos/{hidden}/image?size=full"):
         assert site.carol.get(path).status_code == 404
         assert site.client(None).get(path).status_code == 401
     assert suggest(site.carol, hidden, "comment", "hello").status_code == 404
@@ -821,7 +821,8 @@ def test_the_map_to_put_pins_on(site):
     assert shown(map_tiles="http://maps.lan:81/{z}/{x}/{y}.png")[1].count("http://maps.lan:81;") == 1
     plain = "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'"
     assert shown(map_tiles="off", google_maps_key="abc-1_2") == (None, plain)
-    assert shown(google_maps_key="abc-1_2") == ({"google": "abc-1_2"}, plain)  # only the page with the map lets Google in
+    assert shown(google_maps_key="abc-1_2") == (
+        {"google": "abc-1_2"}, plain.replace("frame-anc", "frame-src 'self' https://www.google.com; frame-anc"))  # its scripts only run in the page with the map
     google = TestClient(create_app(Config(source=site.source, data=site.data, scan_minutes=0, google_maps_key="abc-1_2")))
     page = google.get("/google-map.html").headers
     assert "https://*.googleapis.com" in page["content-security-policy"] and "frame-ancestors 'self'" in page["content-security-policy"]

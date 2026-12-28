@@ -115,7 +115,25 @@ main { background: var(--well); padding: 18px 20px 90px; }
 .empty { padding: 70px 20px; text-align: center; }
 .empty strong { font-size: 20px; }
 .waiting { max-width: 260px; margin: 0 auto; }
-.big img { display: block; max-width: 100%; max-height: calc(100dvh - 240px); margin: 12px auto 0; border-radius: 6px; }
+/* An enlarged photo gets the room that the buttons around it leave, so that nothing has to scroll. Its size is set in app.js. */
+main:has(> .big) { overflow: clip; padding-bottom: 16px; }
+.big { display: flex; flex-direction: column; height: 100%; }
+.big > .row { flex: none; }
+.big > .row:last-child { justify-content: center; gap: 8px 20px; }
+.stage { position: relative; flex: 1; min-height: 110px; margin: 12px 0 8px; }
+.stage .framed { position: absolute; top: 0; left: 0; max-width: none; margin: 0; }
+.stage img { display: block; border-radius: 6px; }
+.stage.larger { overflow: clip; }
+.stage.loose { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.stage.loose .face { cursor: inherit; }
+.stage.loose .field { user-select: text; -webkit-user-select: text; }
+.stage.held, .stage.held * { cursor: grabbing; }
+.zoom { display: flex; flex: 0 1 240px; align-items: center; gap: 8px; }
+.zoom input { flex: 1 1 60px; width: 60px; min-width: 60px; height: 20px; margin: 0; accent-color: var(--link); cursor: pointer; }
+.zoom output { min-width: 40px; font-size: 14px; text-align: right; }
+.zoom .button { padding: 0 10px; }
+body:has(.app:not(.below) .big) #toast { bottom: 66px; } /* above the buttons */
+@media (max-height: 460px) { main:has(> .big) { overflow: auto; } } /* such as a phone on its side */
 
 .right { border-left: 1px solid var(--line); padding-bottom: 90px; }
 .nothing { padding: 70px 20px; text-align: center; }
@@ -128,6 +146,10 @@ main { background: var(--well); padding: 18px 20px 90px; }
 .fitting :is(p, form, .facts, .row, .results, .card, .field, .more-about) { width: 0; min-width: 100%; }
 .right .photo { padding: 16px 20px; }
 .right .photo img { display: block; max-width: 100%; max-height: 380px; margin: 0 auto; border-radius: 6px; background: var(--blank); }
+.together h2 { margin-bottom: 10px; }
+.few { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 5px; margin-bottom: 10px; }
+.right .few img, .few span { width: 100%; height: 52px; border-radius: 4px; object-fit: cover; }
+.few span { display: grid; place-items: center; background: var(--well); color: var(--muted); font-weight: 600; }
 .right section { display: flex; flex-direction: column; gap: 12px; padding: 18px 20px; border-top: 1px solid var(--line); }
 .right section.review { background: var(--peach); border: 0; }
 .card { display: flex; flex-direction: column; gap: 9px; padding: 13px 14px; border-radius: 8px; background: var(--paper); }
@@ -156,6 +178,8 @@ main { background: var(--well); padding: 18px 20px 90px; }
 .results button:hover, .results button:focus-visible { background: var(--tint); }
 .results button:focus-visible { outline-offset: -3px; }
 .results span { display: block; }
+.satellite .fold { align-self: flex-start; }
+.satellite iframe { display: block; width: 100%; height: 260px; margin-top: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--sea); }
 .facts { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 6px 10px; font-size: 14px; }
 .facts dt { color: var(--muted); }
 .facts dd { overflow-wrap: anywhere; }
@@ -166,8 +190,6 @@ main { background: var(--well); padding: 18px 20px 90px; }
 .person.unnamed { border-style: dashed; }
 form .avatar { width: 64px; height: 64px; }
 .framed { position: relative; width: fit-content; max-width: 100%; margin: 0 auto; }
-.big .framed { margin-top: 12px; }
-.big .framed img { margin: 0; }
 .face { position: absolute; padding: 0; border: 2px solid #fff; border-radius: 8px; background: none; box-shadow: 0 0 0 1px rgb(0 0 0 / .45); }
 .face.quiet { border-color: rgb(255 255 255 / .6); opacity: 0; }
 .framed:hover .face.quiet { opacity: 1; }
@@ -186,7 +208,7 @@ form .avatar { width: 64px; height: 64px; }
 .looking > span { display: grid; gap: 8px; min-width: 190px; padding: 12px 18px; border-radius: 10px; background: var(--bubble); color: #fff; text-align: center; }
 .looking.done { background: none; pointer-events: none; animation: leave 6s forwards; }
 @keyframes leave { 80% { opacity: 1; } 100% { opacity: 0; visibility: hidden; } }
-.missing { justify-content: center; margin-top: 14px; }
+.missing { justify-content: center; }
 .drawing .tag, .drawing .drop { visibility: hidden; }
 .drawing .tag.new { visibility: visible; z-index: 4; }
 .no-boxes .framed:not(.drawing) :is(.face:not(.lit), .drop, .tag:not(.typing)) { visibility: hidden; }
@@ -316,7 +338,7 @@ dialog ul { margin: 0; padding: 0; list-style: none; }
 .settings .card { gap: 14px; padding: 20px; border-radius: 12px; }
 .settings section .portrait { width: 84px; height: 84px; margin-right: 6px; font-size: 36px; }
 .settings .error { flex: 1; }
-.names { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.name-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
 .settings details.card { display: block; padding: 0; }
 .settings summary { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-radius: 12px; cursor: pointer; list-style: none; }
 .settings summary::-webkit-details-marker { display: none; }
@@ -348,7 +370,6 @@ legend { padding: 0; font-size: 17px; font-weight: 600; }
   .below .right section { gap: 8px; padding: 12px 18px; border: 0; }
   .below .fields h3 { line-height: 33px; }
   .below .right section.review { margin: 12px 0 0 18px; padding: 0 10px 10px; border-radius: 8px; }
-  .below .big img { max-height: calc(100dvh - var(--details) - 200px); }
 }
 
 .layouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }

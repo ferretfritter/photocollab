@@ -2,6 +2,57 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.36 (2026-12-28)
+
+### New
+- The details of a photo with a pin now show a Google **Satellite map** of the spot, under **Place**. Move around and zoom
+  in it, or press its heading to close it. The app remembers that in each browser.
+- It uses the same `GOOGLE_MAPS_KEY` as the map to put pins on. The **Maps Embed API** has to be turned on for that key
+  too, which is free however often the map is shown. The README has the steps.
+
+## 0.9.35 (2026-12-28)
+
+### Changed
+- **Find location** now sends Claude a larger and sharper picture, made from the full photo instead of from the copy on
+  the screen. It is as large as Claude can use, so that small signs and license plates are easier to read. For photos
+  that were already looked up, press **Ask again**.
+
+## 0.9.34 (2026-12-28)
+
+### Changed
+- With several photos selected, there is now one place to change them. The details show how many are selected, with small
+  pictures of them, and everything there is for all of them: date, place, person, album and deleting. Before, the bar
+  above the photos had some of these buttons too, and **Set place** in the details only changed one photo.
+- The bar above the photos now only says how many are selected, with **Select all** and **Cancel selection**. It stays in
+  sight while you scroll. On a phone, **Change these photos** in that bar opens the page with the changes.
+
+### Fixed
+- Selecting could not be ended when the last photo left the list, such as after giving the last photos under **Photos
+  without a place** a place. Selecting now ends by itself then, and **Cancel selection** is always there.
+- A photo that leaves the list is no longer counted as selected.
+
+## 0.9.33 (2026-12-28)
+
+### New
+- Zoom in on an enlarged photo with the bar below it. **100%** shows every pixel of the photo, and **Fit** shows the
+  whole photo again. A double click zooms in on that spot and back out, and so does pinching on a trackpad.
+- While a photo is larger than its room, drag it with the mouse to move around. Face boxes and names follow, and you can
+  also draw a frame around a small face while zoomed in. To drag a photo to your computer, press **Fit** first.
+
+### Changed
+- An enlarged photo and its buttons now always fit in the window, so the middle of the page no longer scrolls behind
+  them. This works in both layouts, and also when you change the size of the details.
+
+## 0.9.32 (2026-12-28)
+
+### Changed
+- The app now says **Users** instead of **Relatives**, in the settings and everywhere else it means the people who sign
+  in. The family of someone in the photos is still called family.
+
+### Fixed
+- In the settings, the boxes for first, middle and last name no longer lie on top of the email address and the albums
+  when you open a user. The same is fixed for **Your details** in your own profile.
+
 ## 0.9.31 (2026-12-28)
 
 ### New

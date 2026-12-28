@@ -240,6 +240,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         raise ValueError("GOOGLE_MAPS_KEY is not a key.")
     pin_map = {"google": config.google_maps_key} if tiles and config.google_maps_key else {"tiles": tiles} if tiles else None
     pictures = f"img-src 'self' blob: data:{' ' + tile_site[0] if pin_map and 'tiles' in pin_map else ''}"
+    # The satellite map in the details is a page of Google in a frame.
+    frames = "frame-src 'self' https://www.google.com; " if pin_map and "google" in pin_map else ""
     lookup = addresses.Lookup("" if config.address_lookup.lower() in ("off", "false", "no", "0") else config.address_lookup)
     locator = locate.Locator(config, db, library, lookup)
     by_address, by_name = auth.Throttle(10), auth.Throttle(50)
@@ -280,7 +282,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "same-origin"
-        response.headers["Content-Security-Policy"] = f"default-src 'self'; {pictures}; frame-ancestors 'none'"
+        response.headers["Content-Security-Policy"] = f"default-src 'self'; {pictures}; {frames}frame-ancestors 'none'"
         if request.url.path == "/google-map.html" and pin_map and "google" in pin_map:
             response.headers["X-Frame-Options"] = "SAMEORIGIN"
             response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"  # Google checks which site uses the key
