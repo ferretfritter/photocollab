@@ -7,7 +7,10 @@ window.openMap = ({ key, lat, lon, zoom, moved, failed }) => new Promise((ready)
     let marker = null;
     const put = (at) => {
       if (marker) marker.setPosition(at);
-      else marker = new google.maps.Marker({ position: at, map, draggable: true, title: 'The pin' });
+      else {
+        marker = new google.maps.Marker({ position: at, map, draggable: true, title: 'The pin' });
+        marker.addListener('dragend', moved);
+      }
       moved();
     };
     const plain = (at) => ({ lat: at.lat(), lon: at.lng() });

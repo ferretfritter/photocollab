@@ -1,0 +1,4 @@
+# What asking Claude needs. It is apart from pyproject.toml, because changing that file makes everyone download the models
+# again. After a change:
+# uv export --frozen --no-dev --no-hashes -o /tmp/base.txt && uv pip compile --generate-hashes --universal --python-version 3.12 -c /tmp/base.txt requirements-claude.in -o requirements-claude.txt
+anthropic==2.25.0

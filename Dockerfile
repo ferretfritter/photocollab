@@ -22,6 +22,8 @@ RUN uv pip uninstall onnxruntime \
  && uv pip install --no-cache --no-deps --require-hashes -r requirements-gpu.txt
 
 FROM ${PROCESSOR}
+COPY requirements-claude.txt ./
+RUN uv pip install --no-cache --no-deps --require-hashes -r requirements-claude.txt
 COPY photocollab photocollab
 
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1

@@ -240,6 +240,19 @@ pictures. Either map comes straight to the browser, so Google or OpenStreetMap s
 it, the address of your PhotoCollab, and which part of the map they look at, but nothing about the photos. Set `MAP_TILES` to `off` to leave both maps out, or to the address of other tiles made
 from OpenStreetMap, such as `https://tiles.example.org/{z}/{x}/{y}.png`.
 
+**Find location** next to a photo's place asks [Claude](https://claude.com) where the photo was taken. It shows a summary
+of what points to that place, how sure Claude is, a link to Google Maps and a map with the pin. Accept it, or put the pin
+somewhere else and use that. Only the owner can ask, and nothing is saved to the photo until then. To connect it:
+
+1. Sign in to the [Claude Console](https://platform.claude.com/), add some credit and make an API key. This is paid by use.
+   A Claude subscription, such as Pro or Max, cannot be used, because Anthropic does not allow that in other apps.
+2. Set a monthly spending limit there, so that it cannot cost more than you want.
+3. Set `ANTHROPIC_API_KEY` to the key in the settings of the app. It stays on the server, and browsers never get it.
+
+Each time you ask, the photo (at most 2000 pixels wide or high, without the details in its file), its date and what you
+typed go to Anthropic. Names, descriptions and filenames do not. If Claude finds an address, it is looked up as described
+above, for a more exact pin. `CLAUDE_MODEL` chooses another model than `claude-opus-5-6`.
+
 **Remove** next to a photo's place takes it off again, and **Select** then **Remove place** does that for many photos.
 It also takes the coordinates and place names out of the app's copy, and later checks for photos do not bring them back.
 Relatives can suggest removing a place. The original keeps what it had.
@@ -331,6 +344,7 @@ Needs [uv](https://docs.astral.sh/uv/) and ExifTool.
 
 ```sh
 uv run python photocollab/models.py models   # once, about 730 MB
+uv pip install --no-deps --require-hashes -r requirements-claude.txt
 uv run pytest -n 4
 SOURCE_DIR=./photos DATA_DIR=./data uv run uvicorn photocollab.main:create_app --factory --reload
 ```

@@ -2,6 +2,18 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.31 (2026-12-28)
+
+### New
+- **Find location**, next to the place of a photo, sends that photo to Claude, the AI of Anthropic, and shows where it was
+  probably taken: a short summary of what in the photo points to that place, how sure it is, a link to Google Maps, and a
+  map with the pin. **Accept this place** saves it. If it is wrong, move the map and click the right spot, or type
+  coordinates, and press **Use my pin**. Nothing is saved to the photo before that.
+- **Ask again** lets you add something you know, such as "our trip to the coast". The last answer is kept, so looking at it
+  again costs nothing.
+- Only the owner can use this. It needs a key from the Claude Console, which is paid by use and apart from a Claude
+  subscription. The button shows how to connect it, and the README has the details. Without a key nothing is sent.
+
 ## 0.9.29 (2026-12-28)
 
 ### New

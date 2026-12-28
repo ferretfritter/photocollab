@@ -27,6 +27,10 @@ class Config:
     # With a key for Google's Maps JavaScript API, that map is used instead.
     google_maps_key: str = field(default_factory=lambda: os.environ.get("GOOGLE_MAPS_KEY", "").strip())
 
+    # A key from the Claude Console, to let the owner ask Claude where a photo was taken. It never leaves the server.
+    anthropic_api_key: str = field(default_factory=lambda: os.environ.get("ANTHROPIC_API_KEY", "").strip(), repr=False)
+    claude_model: str = field(default_factory=lambda: os.environ.get("CLAUDE_MODEL", "").strip() or "claude-opus-5-6")
+
     find_faces: bool = field(default_factory=lambda: _flag("FIND_FACES", "true"))
     find_contents: bool = field(default_factory=lambda: _flag("FIND_CONTENTS", "true"))
     models: Path = field(default_factory=lambda: Path(os.environ.get("MODELS_DIR", Path(__file__).parent.parent / "models")))

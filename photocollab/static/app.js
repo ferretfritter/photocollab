@@ -1331,14 +1331,14 @@ async function openStreetMap(view, { lat, lon, zoom, moved, failed }) {
   const plain = (at) => { const { lat, lng } = at.wrap(); return { lat, lon: lng }; };
   const put = (place) => {
     if (marker) marker.setLatLng([place.lat, place.lon]);
-    else marker = L.marker([place.lat, place.lon], { draggable: true, autoPan: true, title: 'The pin', alt: 'The pin', icon: L.divIcon({ className: 'map-pin', iconSize: [30, 42], iconAnchor: [15, 41], html: '<svg viewBox="-10 -24 20 25" aria-hidden="true"><path d="M0 0C-3-6-8-9-8-14A8 8 0 1 1 8-14C8-9 3-6 0 0Z"/><circle cy="-14" r="2.8"/></svg>' }) }).addTo(map);
+    else marker = L.marker([place.lat, place.lon], { draggable: true, autoPan: true, title: 'The pin', alt: 'The pin', icon: L.divIcon({ className: 'map-pin', iconSize: [30, 42], iconAnchor: [15, 41], html: '<svg viewBox="-10 -24 20 25" aria-hidden="true"><path d="M0 0C-3-6-8-9-8-14A8 8 0 1 1 8-14C8-9 3-6 0 0Z"/><circle cy="-14" r="2.8"/></svg>' }) }).addTo(map).on('dragend', moved);
     moved();
   };
   // OpenStreetMap wants to know which site shows its map.
   L.tileLayer(state.library.map.tiles, { maxZoom: 19, referrerPolicy: 'strict-origin-when-cross-origin', attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors' })
     .on('tileerror', () => failed('Parts of the map could not be loaded. Check the internet connection.')).addTo(map);
   map.on('click', (event) => put(plain(event.latlng)));
-  return { show: (place, near) => map.setView([place.lat, place.lon], near), put, middle: () => plain(map.getCenter()), pin: () => marker && plain(marker.getLatLng()), close: () => map.remove() };
+  return { show: (place, near) => map.setView([place.lat, place.lon], near, { animate: false }), put, middle: () => plain(map.getCenter()), pin: () => marker && plain(marker.getLatLng()), close: () => map.remove() };
 }
 
 async function googleMap(view, options) {
@@ -1347,39 +1347,50 @@ async function googleMap(view, options) {
   return frame.contentWindow.openMap({ ...options, key: state.library.map.google });
 }
 
+// The search box above a map. `map()` gives the map when it is open, and `failed` is called with what went wrong.
+function mapSearch(map, failed) {
+  const find = h('input.field', { type: 'search', maxLength: 100, autocomplete: 'off', placeholder: 'Go to a town, place or coordinates', 'aria-label': 'Go to a town, place or coordinates' }), results = h('.results');
+  let timer, turn = 0;
+  find.addEventListener('input', () => {
+    const mine = ++turn, q = find.value.trim();
+    clearTimeout(timer);
+    if (q.length < 2) return results.replaceChildren();
+    const spot = coordinates(q);
+    if (spot === false) return results.replaceChildren(h('p.small.muted.wrap', {}, OFF_MAP));
+    if (spot) return results.replaceChildren(h('button', { type: 'button', onclick: () => { if (!map()) return; find.value = ''; results.replaceChildren(); map().show(spot, 16); map().put(spot); } }, `Put the pin at ${spot.lat}, ${spot.lon}`));
+    timer = setTimeout(async () => {
+      const found = await api('GET', '/places?' + new URLSearchParams({ q })).catch((error) => { failed(error.message); return null; });
+      if (mine !== turn || !found) return;
+      const go = (p) => { find.value = ''; results.replaceChildren(); map()?.show(p, p.used ? 16 : 13); }, spots = found.filter((p) => p.lat !== null).slice(0, 6);
+      results.replaceChildren(...(spots.length ? spots.map((p) => h('button', { type: 'button', onclick: () => go(p) }, p.label)) : [h('p.small.muted', {}, 'No town or place with that name')]));
+    }, 200);
+  });
+  find.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); results.querySelector('button')?.click(); } });
+  return { node: h('.goto', {}, find, results), stop: () => { clearTimeout(timer); turn = -1; } };
+}
+
+// Where a map opens: at the pin so far, or else where most photos are.
+function mapStart(start, zoom = 16) {
+  const most = state.library.places.filter((p) => p.lat !== null).sort((a, b) => b.count - a.count)[0];
+  return start ? { ...start, zoom } : most ? { lat: most.lat, lon: most.lon, zoom: 9 } : { lat: 39, lon: -96, zoom: 4 };
+}
+const openMap = (...options) => (state.library.map.google ? googleMap : openStreetMap)(...options);
+
 // A map to put a pin on. `start` is the pin so far, and `address` the address that it can keep. Gives the new pin and
 // whether to keep the address, or null if the box was closed.
 function pinOnMap(start, address) {
   return new Promise((done) => {
     const box = h('dialog.pin-map', { 'aria-label': 'Put a pin on the map' }), view = h('div.canvas'), hint = h('p.small.muted.wrap', { 'aria-live': 'polite' }, 'Opening the map…');
-    const find = h('input.field', { type: 'search', maxLength: 100, autocomplete: 'off', placeholder: 'Go to a town, place or coordinates', 'aria-label': 'Go to a town, place or coordinates' }), results = h('.results');
     const keep = address && h('label.check', {}, h('input', { type: 'checkbox', checked: true }), `Keep the address “${address}”`);
-    let map = null, result = null, timer, turn = 0;
+    let map = null, result = null;
     const use = button('Use this pin', () => { const { lat, lon } = map.pin(); result = { lat: +lat.toFixed(6), lon: +lon.toFixed(6), keep: Boolean(keep && keep.firstChild.checked) }; box.close(); }, 'button.primary', { disabled: true });
     const middle = button('Pin the middle of the map', () => map.put(map.middle()), 'button', { disabled: true });
-    const moved = () => { hint.textContent = 'Drag the pin, or click another spot, to move it.'; use.disabled = false; }, failed = (text) => { hint.textContent = text; };
-    box.append(h('.stack', {}, h('.spread', {}, h('h2', {}, 'Put a pin on the map'), button('Close', () => box.close(), 'link')), h('.goto', {}, find, results), view, hint, keep || '', h('.row', {}, use, middle)));
-    find.addEventListener('input', () => {
-      const mine = ++turn, q = find.value.trim();
-      clearTimeout(timer);
-      if (q.length < 2) return results.replaceChildren();
-      const spot = coordinates(q);
-      if (spot === false) return results.replaceChildren(h('p.small.muted.wrap', {}, OFF_MAP));
-      if (spot) return results.replaceChildren(h('button', { type: 'button', onclick: () => { if (!map) return; find.value = ''; results.replaceChildren(); map.show(spot, 16); map.put(spot); } }, `Put the pin at ${spot.lat}, ${spot.lon}`));
-      timer = setTimeout(async () => {
-        const found = await api('GET', '/places?' + new URLSearchParams({ q })).catch((error) => { failed(error.message); return null; });
-        if (mine !== turn || !found) return;
-        const go = (p) => { find.value = ''; results.replaceChildren(); map?.show(p, p.used ? 16 : 13); }, spots = found.filter((p) => p.lat !== null).slice(0, 6);
-        results.replaceChildren(...(spots.length ? spots.map((p) => h('button', { type: 'button', onclick: () => go(p) }, p.label)) : [h('p.small.muted', {}, 'No town or place with that name')]));
-      }, 200);
-    });
-    find.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); results.querySelector('button')?.click(); } });
-    box.addEventListener('close', () => { clearTimeout(timer); turn = -1; map?.close(); box.remove(); done(result); });
+    const moved = () => { hint.textContent = 'Drag the pin, or click another spot, to move it.'; use.disabled = false; }, failed = (text) => { hint.textContent = text; }, search = mapSearch(() => map, failed);
+    box.append(h('.stack', {}, h('.spread', {}, h('h2', {}, 'Put a pin on the map'), button('Close', () => box.close(), 'link')), search.node, view, hint, keep || '', h('.row', {}, use, middle)));
+    box.addEventListener('close', () => { search.stop(); map?.close(); box.remove(); done(result); });
     document.body.append(box);
     box.showModal();
-    const most = state.library.places.filter((p) => p.lat !== null).sort((a, b) => b.count - a.count)[0];
-    const from = start ? { ...start, zoom: 16 } : most ? { lat: most.lat, lon: most.lon, zoom: 9 } : { lat: 39, lon: -96, zoom: 4 };
-    (state.library.map.google ? googleMap : openStreetMap)(view, { ...from, moved, failed }).then((opened) => {
+    openMap(view, { ...mapStart(start), moved, failed }).then((opened) => {
       if (!box.isConnected) return opened.close();
       map = opened;
       middle.disabled = false;
@@ -1523,10 +1534,119 @@ function placeSection(photo, pending) {
   const remove = () => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], clear_location: true }), 'The place was removed.')
     : act(() => api('POST', `/photos/${photo.id}/suggestions/location`, { value: null }), 'Sent to the owner for approval.'));
   return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Place'), !editing && maySuggest() && h('span.row', { style: 'gap: 14px' }, button(isOwner() ? (place ? 'Change' : 'Set place') : 'Suggest a place', () => edit({ place: true }), 'link'),
-    isOwner() && place && button('Remove', remove, 'link', { 'aria-label': 'Remove place' }))),
+    isOwner() && button('Find location', () => findLocation(photo), 'link', { title: 'Ask Claude where this photo was taken' }), isOwner() && place && button('Remove', remove, 'link', { 'aria-label': 'Remove place' }))),
     place ? h('div', {}, h('p.value.wrap', {}, place.label), placeDetail(place), mapLink(place), !isOwner() && !editing && maySuggest() && !pending.some((s) => s.mine && s.kind === 'location' && !s.value) && h('div', {}, button('Suggest removing this place', remove, 'link'))) : h('p.value', {}, 'No place yet'),
     !isOwner() && pending.filter((s) => s.kind === 'location').map((s) => h('.row.pending', {}, `${s.mine ? 'You' : s.by} suggested ${s.value ? s.label : 'removing the place'}, pending.`, withdraw(s))),
     editing && editor.node, editing && h('.row', {}, button(isOwner() ? 'Save to photo' : 'Send suggestion', save, 'button.primary'), button('Cancel', () => edit(null))));
+}
+
+// ---- asking Claude for the place --------------------------------------------
+
+const googleMaps = (spot) => `https://www.google.com/maps/search/?${new URLSearchParams({ api: 1, query: `${spot.lat},${spot.lon}` })}`;
+const kmBetween = (a, b) => 111.2 * Math.hypot(a.lat - b.lat, (((a.lon - b.lon + 540) % 360) - 180) * Math.cos(a.lat * Math.PI / 180));
+const SURE = { sure: 'Claude is quite sure', likely: 'Claude thinks this is likely', guess: 'This is only a guess' };
+
+// What the owner has to do once, before Claude can be asked.
+const connectClaude = () => dialog('Connect Claude', h('p', {}, 'Claude can look at a photo and say where it was probably taken. PhotoCollab asks it with a key of your own Anthropic account, which is paid by use. A Claude subscription cannot be used for this.'),
+  h('ol.steps', {}, h('li', {}, 'Sign in to the ', h('a.link', { href: 'https://platform.claude.com/', target: '_blank', rel: 'noreferrer' }, 'Claude Console'), ', add some credit, and make an API key.'),
+    h('li', {}, 'In the settings of the app on your server, add the environment variable ', h('code', {}, 'ANTHROPIC_API_KEY'), ' with that key.'),
+    h('li', {}, 'Save, so that the app restarts, and reload this page.')),
+  h('p.small.muted', {}, 'The key stays on your server. Set a monthly spending limit in the Console, so that it cannot cost more than you want.'));
+
+// Shows where Claude thinks a photo was taken, on a map where the owner can put the pin somewhere else. Nothing is saved
+// until one of the two is chosen. An answer from before is shown again without asking.
+function findLocation(photo) {
+  if (!state.library.claude) return connectClaude();
+  const path = `/photos/${photo.id}/find-location`, box = h('dialog.pin-map.find-location', { 'aria-label': 'Find location' });
+  const told = h('.stack', { 'aria-live': 'polite' }), view = h('div.canvas'), where = h('p.small.muted.wrap', { 'aria-live': 'polite' }), error = h('p.error', { role: 'alert' });
+  const hint = h('input.field', { id: 'location-hint', maxLength: 1000, autocomplete: 'off', placeholder: 'Our trip to the coast, or Uncle Ray lived nearby' });
+  const name = h('input.field', { id: 'location-name', maxLength: 200, autocomplete: 'off' });
+  let map = null, claude = null, spot = null, open = true; // what Claude found, and where the pin is now
+  const same = () => Boolean(claude && spot && claude.lat === spot.lat && claude.lon === spot.lon);
+  const moved = () => {
+    const { lat, lon } = map.pin();
+    spot = { lat: +lat.toFixed(6), lon: +lon.toFixed(6) };
+    // Claude's name for the place does not go along to somewhere else.
+    if (claude?.name && kmBetween(claude, spot) > 1) { if (name.value === claude.name) name.value = ''; } else if (claude && !name.value) name.value = claude.name;
+    draw();
+  };
+  const failed = (text) => { error.textContent = text; };
+  const draw = () => {
+    use.textContent = same() ? 'Accept this place' : 'Use my pin';
+    use.disabled = !spot;
+    back.hidden = !claude || same();
+    where.replaceChildren(...(spot ? [`${same() ? "Claude's pin" : 'Your pin'}: ${spot.lat}, ${spot.lon}. `, ...(same() ? [] : [h('a.link', { href: googleMaps(spot), target: '_blank', rel: 'noreferrer' }, 'Open in Google Maps'), '. ']), 'To move the pin, drag it or click the map.']
+      : ['Move the map to where the photo was taken and click the spot, or type coordinates above it.']));
+  };
+  const use = button('Use my pin', () => {
+    const place = same() ? { ...claude, name: name.value } : { name: name.value, ...spot };
+    box.close();
+    return act(() => api('POST', '/photos/change', { ids: [photo.id], location: place }), 'Place saved to the photo.');
+  }, 'button.primary', { disabled: true });
+  const back = button("Back to Claude's pin", () => { name.value = claude.name; map.show(claude, 13); map.put(claude); }, 'button', { hidden: true });
+  const again = h('button.button', { type: 'submit' }, 'Ask again');
+  const search = mapSearch(() => map, failed);
+  const onlyCoordinates = () => { // in place of a map that is turned off or cannot be loaded
+    let pin = null;
+    const put = (at) => { pin = at; moved(); };
+    view.hidden = true;
+    return { show: put, put, pin: () => pin, close: () => {} };
+  };
+
+  const show = async (answer) => {
+    const near = answer.within_km;
+    claude = answer.place;
+    spot = null;
+    name.value = claude?.name || '';
+    told.replaceChildren(...[claude ? h('strong.wrap', {}, claude.name || claude.address || `${claude.lat}, ${claude.lon}`) : h('strong', {}, 'Claude could not tell where this is'),
+      claude?.address && claude.address !== claude.name && h('p.wrap', {}, claude.address),
+      h('p.wrap', {}, answer.summary),
+      claude && h('p.small.muted.wrap', {}, `${SURE[answer.certainty]}${near >= 1 ? `. The real spot can be about ${Math.round(near).toLocaleString()} km (${Math.max(1, Math.round(near / 1.609)).toLocaleString()} mi) from the pin` : ''}. `,
+        h('a.link', { href: googleMaps(claude), target: '_blank', rel: 'noreferrer' }, 'Open in Google Maps'))].filter(Boolean));
+    rest.hidden = false;
+    draw();
+    const zoom = near <= .3 ? 16 : near <= 3 ? 14 : near <= 30 ? 10 : 7;
+    if (map) { if (claude) map.show(claude, zoom); } else {
+      const opened = state.library.map && await openMap(view, { ...mapStart(claude, zoom), moved, failed }).catch((problem) => failed(problem.message));
+      if (!open) return opened?.close();
+      map = opened || onlyCoordinates();
+    }
+    if (claude) map.put(claude);
+    else if (map.pin()) moved(); // the pin that was put there before asking again
+  };
+  // Waits for Claude's answer, which the server also keeps if this window is closed.
+  const wait = async (now) => {
+    error.textContent = '';
+    again.disabled = use.disabled = true;
+    told.replaceChildren(h('p', {}, 'Claude is looking at the photo. This can take a minute. If you close this, the answer is kept.'));
+    try {
+      while (now.running) {
+        await new Promise((next) => { setTimeout(next, 1500); });
+        if (!open) return;
+        now = await api('GET', path);
+      }
+      if (now.problem) error.textContent = now.problem;
+      told.replaceChildren();
+      if (now.answer) await show(now.answer);
+    } catch (problem) { told.replaceChildren(); error.textContent = problem.message; }
+    rest.hidden = false;
+    again.disabled = false;
+    draw();
+  };
+  const ask = async () => { again.disabled = true; try { await wait(await api('POST', path, { hint: hint.value })); } catch (problem) { error.textContent = problem.message; again.disabled = false; } };
+  const rest = h('.stack', { hidden: true }, search.node, view, where, labelled('Name, if you want one', name), h('.row', {}, use, back),
+    h('form.stack', { onsubmit: (event) => { event.preventDefault(); return ask(); } }, labelled('Something you know that can help Claude', hint), h('.row', {}, again)));
+  box.append(h('.stack', {}, h('.spread', {}, h('h2', {}, 'Find location'), button('Close', () => box.close(), 'link')),
+    h('.asked', {}, h('img', { src: `/api/photos/${photo.id}/image`, alt: photo.description || photo.name }), h('.stack', {}, told, error)), rest,
+    h('p.small.muted', {}, 'This sends the photo, its date and what you type here to Anthropic, the maker of Claude, and is paid from your account there. Nothing is saved to the photo until you accept a place.')));
+  box.addEventListener('close', () => { open = false; search.stop(); map?.close(); box.remove(); });
+  document.body.append(box);
+  box.showModal();
+  return attempt(async () => {
+    const before = await api('GET', path);
+    if (before.running || before.answer) return wait({ ...before, problem: null });
+    return ask();
+  });
 }
 
 // ---- photo details --------------------------------------------------------
