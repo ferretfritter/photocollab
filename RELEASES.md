@@ -2,6 +2,13 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.35 (2026-12-28)
+
+### Changed
+- **Find location** now sends Claude a larger and sharper picture, made from the full photo instead of from the copy on
+  the screen. It is as large as Claude can use, so that small signs and license plates are easier to read. For photos
+  that were already looked up, press **Ask again**.
+
 ## 0.9.33 (2026-12-28)
 
 ### New

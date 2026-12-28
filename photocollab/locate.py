@@ -1,14 +1,17 @@
 """Asks Claude where a photo was taken, when the owner asks for that.
 
-The photo goes to Anthropic, as the picture that the screens show, which has none of the file's details in it, with its
-date and what the owner typed. The answer is only kept beside the photo. The place of a photo changes when the owner
+The photo goes to Anthropic, as a picture without any of the file's details in it, with its date and what the owner
+typed. The answer is only kept beside the photo. The place of a photo changes when the owner
 accepts the answer.
 """
 import base64
+import io
 import json
 import logging
 import threading
 import time
+
+from PIL import Image, ImageOps
 
 from . import addresses, places
 from .config import Config
@@ -17,6 +20,9 @@ from .library import Library
 
 log = logging.getLogger("photocollab")
 SECONDS = 180  # to wait for an answer
+# The longest side that Claude looks at; it makes larger pictures smaller itself. The other limit is what a picture may
+# weigh, 10 MB as text. See https://platform.claude.com/docs/en/build-with-claude/vision
+LONGEST, HEAVIEST = 2576, 7_000_000
 SAME_KM = 25  # an address found farther than this from where Claude puts it is another one
 
 TASK = """You work out where family photos were taken, many of them old scans. Look at everything that says something \
@@ -42,6 +48,20 @@ SCHEMA = {
         "lon": {"type": "number", "description": "Longitude in decimal degrees, west is negative, or 0 if not found"},
         "certainty": {"type": "string", "enum": ["sure", "likely", "guess"]},
         "within_km": {"type": "number", "description": "How many kilometres the real spot can be from these coordinates"}}}
+
+
+def picture_of(path) -> bytes:
+    """A JPEG made from the full photo, with as much detail as Claude can use."""
+    with Image.open(path) as image:
+        image = ImageOps.exif_transpose(image).convert("RGB")
+    image.info = {}  # such as a comment in the file, which would be saved again
+    image.thumbnail((LONGEST, LONGEST), Image.Resampling.LANCZOS)
+    for quality in (92, 80, 60):
+        data = io.BytesIO()
+        image.save(data, "JPEG", quality=quality, subsampling=0)
+        if data.tell() <= HEAVIEST:
+            break
+    return data.getvalue()
 
 
 class Failed(Exception):
@@ -94,7 +114,7 @@ class Locator:
             import anthropic  # only here, because it takes a second to load and most never use it
         except ImportError:
             raise Failed("This copy of PhotoCollab was built without what it needs to ask Claude. See requirements-claude.txt.") from None
-        picture = self.library.picture(photo["id"], photo["path"], "large").read_bytes()
+        picture = picture_of(self.library.config.library / photo["path"])
         about = [f"Date: {photo['date_label'] or 'not known'}."]
         if hint:
             about.append(f"What the owner of the photo says about it: {hint}")
@@ -105,7 +125,7 @@ class Locator:
                 betas=["server-side-fallback-2026-07-01"], fallbacks="default",  # another model answers if this one declines
                 output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}},
                 messages=[{"role": "user", "content": [
-                    {"type": "image", "source": {"type": "base64", "media_type": "image/webp", "data": base64.b64encode(picture).decode()}},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(picture).decode()}},
                     {"type": "text", "text": "Where was this photo taken?\n" + "\n".join(about)}]}])
         except anthropic.AuthenticationError:
             raise Failed("Claude did not accept the key. Check ANTHROPIC_API_KEY in the settings of the app on your server.") from None

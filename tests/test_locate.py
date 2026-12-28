@@ -10,7 +10,7 @@ import pytest
 from anthropic import DefaultHttpxClient
 from PIL import Image
 
-from photocollab import addresses
+from photocollab import addresses, locate
 from tests.test_app import detail, site  # noqa: F401
 
 PIER = {"found": True, "summary": "The sign says Santa Monica Pier.", "name": "Santa Monica Pier", "address": "Santa Monica Pier, Santa Monica, California",
@@ -72,6 +72,22 @@ def test_claude_says_where_a_photo_was_taken(site, claude):  # noqa: F811
     assert site.owner.get(f"/api/photos/{site.first}/find-location").json() == state and len(claude.asked) == 1  # kept
     assert site.owner.post("/api/photos/change", json={"ids": [site.first], "location": place}).status_code == 200
     assert detail(site.owner, site.first)["location"]["label"] == "Santa Monica Pier"
+
+
+def test_claude_gets_the_largest_picture_it_can_use(tmp_path, monkeypatch):
+    def sent(width, height, **options):
+        Image.effect_noise((width, height), 90).convert("RGB").save(tmp_path / "scan.png", **options)
+        return Image.open(io.BytesIO(locate.picture_of(tmp_path / "scan.png")))
+    assert sent(4000, 3000).size == (2576, 1932) and sent(60, 40).size == (60, 40)  # never made larger
+    turned = Image.Exif()
+    turned[0x0112] = 6
+    picture = sent(400, 300, exif=turned)
+    assert picture.size == (300, 400) and not picture.getexif()
+    Image.new("RGB", (60, 40)).save(tmp_path / "said.jpg", comment="private", xmp=b"private", exif=turned)
+    assert b"private" not in locate.picture_of(tmp_path / "said.jpg")
+    full = len(locate.picture_of(tmp_path / "scan.png"))
+    monkeypatch.setattr(locate, "HEAVIEST", full - 1)
+    assert len(locate.picture_of(tmp_path / "scan.png")) < full
 
 
 def test_the_address_lookup_makes_the_pin_exact(site, claude, monkeypatch):  # noqa: F811

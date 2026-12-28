@@ -253,7 +253,8 @@ somewhere else and use that. Only the owner can ask, and nothing is saved to the
 2. Set a monthly spending limit there, so that it cannot cost more than you want.
 3. Set `ANTHROPIC_API_KEY` to the key in the settings of the app. It stays on the server, and browsers never get it.
 
-Each time you ask, the photo (at most 2000 pixels wide or high, without the details in its file), its date and what you
+Each time you ask, the photo (at most 2576 pixels wide or high, which is the most that
+Claude looks at, and without the details in its file), its date and what you
 typed go to Anthropic. Names, descriptions and filenames do not. If Claude finds an address, it is looked up as described
 above, for a more exact pin. `CLAUDE_MODEL` chooses another model than `claude-opus-5-6`.
 
