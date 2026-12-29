@@ -70,7 +70,7 @@ class Job:
 
 def workers(processor: dict) -> int:
     """How many photos to work on at once. A GPU is fast, so it needs several to be prepared for it."""
-    return min(4, THREADS) if processor["gpu"] else min(2, THREADS)
+    return min(8, THREADS) if processor["gpu"] else min(2, THREADS)
 
 
 def ahead(work: Callable, items: Iterable, workers: int) -> Iterator[tuple[object, Future]]:

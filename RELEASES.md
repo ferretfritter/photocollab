@@ -2,6 +2,15 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.66 (2026-12-29)
+
+### Changed
+- **The import folder is much faster.** PhotoCollab now copies and looks at up to 16 photos at the same time, depending on the
+  processor, instead of one after another. A photo still leaves the import folder only after PhotoCollab's copy is complete, on
+  disk and in the database.
+- **Finding faces should be faster on an NVIDIA graphics card.** The card had to get ready again for each size of picture, which
+  can take longer than looking at it. Now it gets pictures of only two sizes, and more of them are prepared at once.
+
 ## 0.9.65 (2026-12-29)
 
 ### Fixed
