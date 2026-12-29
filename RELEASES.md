@@ -8,6 +8,8 @@ The newest release is first. The version that is running is shown at the bottom 
 - **Naming a face now suggests everyone in the family tree**, also relatives who are not in any photo yet, such as those from an
   imported family tree. Choosing one names the face as that person in the tree. Users for whom you turned off family details only
   get the names from photos that they see.
+- **After you name a face on its "Who is this?" page, you return to the faces to name**, at the place in the list where you were.
+  Before, it opened the page of that person. "Don't ask again" returns there too, and the page has a link back to People.
 - You can leave out a middle name while typing: "Mary Sm" also finds "Mary Anne Smith".
 - The list shows up to 50 names instead of 8, and scrolls.
 
