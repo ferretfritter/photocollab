@@ -2499,6 +2499,7 @@ function askClaude(photo, first) {
   box.addEventListener('close', () => { open = false; box.remove(); });
   document.body.append(box);
   box.showModal();
+  input.focus();
   return api('GET', path).then((now) => (first && !now.running && !now.answers.length ? ask(first) : wait({ ...now, problem: null }))).catch(failed);
 }
 

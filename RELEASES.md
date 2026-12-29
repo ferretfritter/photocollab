@@ -2,6 +2,11 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.64 (2026-12-29)
+
+### Changed
+- **Ask Claude** opens with the cursor in the question box, so you can start typing right away.
+
 ## 0.9.63 (2026-12-29)
 
 ### Changed
