@@ -287,7 +287,7 @@ function buildShell() {
     timer = setTimeout(() => { Object.assign(state, { q: search.value.trim(), big: false, photos: [], photo: null }); reload(); }, 250);
   } });
   $('#root').replaceChildren(h('.app', {},
-    h('header', {}, button('Browse', () => $('.left').classList.add('open'), 'button.phone'), h('h1', {}, 'PhotoCollab'), h('.search', {}, search),
+    h('header', {}, h('.brand', {}, button('Browse', () => $('.left').classList.add('open'), 'button.phone'), h('h1', {}, 'PhotoCollab')), h('.search', {}, search),
       h('div', { id: 'account' })),
     h('.left', {}, h('nav.pane.lists', { 'aria-label': 'Library' }), isOwner() && h('section', { id: 'tasks', 'aria-label': 'What PhotoCollab is doing' })), h('main.pane', { onscroll: maybeMore, onclick: letGo }), h('aside.pane.right', { 'aria-label': 'Photo details' }), sizeSlider(), divider()));
   drawAccount();

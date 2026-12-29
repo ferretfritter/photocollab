@@ -2,6 +2,12 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.46 (2026-12-29)
+
+### Changed
+- The search field is now in the middle at the top of the screen. On phones and in narrow windows it has its own line below
+  the name, and on a phone held sideways it stays next to the name.
+
 ## 0.9.41 (2026-12-29)
 
 ### New
