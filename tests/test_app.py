@@ -1482,6 +1482,7 @@ def test_accounts_from_before_profiles_keep_working(site):
 
 def test_larger_thumbnails_are_made_ahead(site):
     pictures, cache = site.app.state.pictures, site.data / "cache"
+    enlarged = site.app.state.enlarged
     made = lambda: {int(path.name.split("-")[0]) for path in cache.glob("*/*-medium.webp")}
     asked = site.owner.get(f"/api/photos/{site.first}/image?size=medium")
     assert made() == {site.first} and "max-age" in asked.headers["cache-control"]
@@ -1491,6 +1492,10 @@ def test_larger_thumbnails_are_made_ahead(site):
     pictures.look()
     assert made() == set(site.ids.values()) - {broken}
     assert site.owner.get("/api/library").json()["pictures"]["left"] == 0
+    assert site.owner.get("/api/library").json()["enlarged"]["left"] == len(site.ids)
+    enlarged.look()
+    assert len(list(cache.glob("*/*-large.webp"))) == len(site.ids) - 1
+    assert site.owner.get("/api/library").json()["enlarged"]["left"] == 0
 
     make_photo(site.source / "new.jpg", 9)
     site.app.state.library.scan()
