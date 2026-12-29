@@ -39,7 +39,7 @@ ACTIONS = {
     "suggest_again": "Let names be suggested again", "hide_face": "Left a face without a name", "show_faces": "Brought back faces",
     "remove_face": "Removed a face", "forget_face": "Took back a drawn face", "add_face": "Drew a face",
     "recognize_face": "Had a drawn face looked at", "find_more_faces": "Looked for more faces in a photo",
-    "rename_person": "Renamed a person", "set_birth_date": "Set a birth date", "set_death_date": "Set a death date",
+    "rename_person": "Renamed a person", "edit_person": "Changed what is known about a person", "set_birth_date": "Set a birth date", "set_death_date": "Set a death date",
     "set_family": "Set someone's family", "set_details": "Set someone's details",
     "import_tree": "Imported a family tree", "decide_import": "Approved or ignored a family tree", "undo_import": "Took back an imported family tree",
     "add_album": "Made an album", "change_album": "Changed an album", "delete_album": "Deleted an album",

@@ -130,6 +130,8 @@ def steps(site):
     family = [{"name": "Jun", "kind": "cousin"}, {"name": "Ada", "kind": "child"}]
     yield "set_family", owner, lambda: do(site, owner, "put", f"people/{person('Mary')}/family", {"family": family})
     yield "set_family", owner, lambda: do(site, owner, "put", f"people/{person('Mary')}/family", {"family": [{"name": "Jun", "kind": "sibling"}]})
+    yield "edit_person", owner, lambda: do(site, owner, "put", f"people/{person('Mary')}", {"born": {"k": "year", "y": 1949}, "description": "My aunt"})
+    yield "edit_person", carol, lambda: do(site, carol, "put", f"people/{person('Mary')}", {"died": {"k": "year", "y": 2001}})
     change = lambda kind: rows(site, "SELECT id FROM person_changes WHERE kind = ? ORDER BY id DESC", kind)[0]["id"]
     yield "set_birth_date", carol, lambda: do(site, carol, "put", f"people/{person('Mary')}/born", {"born": {"k": "year", "y": 1951}})
     yield "set_death_date", carol, lambda: do(site, carol, "put", f"people/{person('Mary')}/died", {"died": None})

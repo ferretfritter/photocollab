@@ -115,6 +115,9 @@ main { background: var(--well); padding: 18px 20px 90px; }
 .titlebar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 16px; }
 .titlebar > :first-child { flex: 1 1 220px; }
 .titlebar select { width: auto; }
+.name-line { display: flex; align-items: baseline; gap: 12px; }
+.name-line h2 { min-width: 0; overflow-wrap: anywhere; }
+.name-line .link { flex: none; }
 .selection { position: sticky; top: -18px; z-index: 2; margin: 0 -20px 16px; padding: 10px 20px; background: var(--tint); }
 .year { margin: 18px 0 9px; width: 100%; }
 .grid { display: flex; flex-wrap: wrap; gap: 14px 10px; container-type: inline-size; --row: calc(172px * var(--size)); }
@@ -397,6 +400,20 @@ dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px);
   .ask-claude .sides > img { position: static; order: -1; max-height: 34dvh; }
   .answers-given { max-height: none; }
 }
+.life-line { gap: 8px; }
+.life-line .field { min-width: 0; }
+.edit-person { display: grid; gap: 12px; }
+.edit-person .part { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 4px 12px; align-items: start; }
+.edit-person .part > label { padding-top: 10px; font-weight: 600; }
+.edit-person .part > div { display: grid; gap: 4px; }
+.edit-person .spread { min-height: 0; }
+.edit-person .foot { position: sticky; bottom: -22px; margin: 0 -22px -22px; padding: 12px 22px 16px; border-top: 1px solid var(--line); background: var(--paper); }
+@media (max-width: 480px) {
+  .edit-person .part { grid-template-columns: minmax(0, 1fr); }
+  .edit-person .part > label { padding-top: 0; }
+}
+.stack.relatives { gap: 0; }
+.stack.relatives:empty { display: none; }
 dialog::backdrop { background: rgb(0 0 0 / .45); }
 .problem { display: grid; gap: 2px; width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: none; color: inherit; font-size: 14px; font-weight: 400; text-align: left; overflow-wrap: anywhere; }
 .problem:hover { background: var(--well); }

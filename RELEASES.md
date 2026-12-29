@@ -2,6 +2,15 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.63 (2026-12-29)
+
+### Changed
+- **Everything about a person in one place.** The buttons for birth date, death date, family, notes and renaming are gone from
+  the top of a person's page. Choose **Edit** beside the name instead. It opens one small window with the name, birth and death
+  dates, family, notes and links, and one Save button for all of it.
+- Users who may change family details have the same window, without the name. What they change still waits for you, and you can
+  answer each thing by itself.
+
 ## 0.9.61 (2026-12-29)
 
 ### New
