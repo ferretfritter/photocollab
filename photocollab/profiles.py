@@ -40,9 +40,15 @@ def save(con, user_id: int, new: dict) -> None:
         con.execute(f"UPDATE users SET {key} = ? WHERE id = ?", (value, user_id))
 
 
-def delete(con, user_id: int) -> None:
+def delete(con, user_id: int, comments: bool = False, messages: bool = False) -> None:
     """Delete a user, except for their name. What they did, wrote and made stays under it, so the row stays too. Their
-    username can be used again: two spaces after each other cannot be in one that somebody types."""
+    username can be used again: two spaces after each other cannot be in one that somebody types. Their comments and their
+    messages are only deleted when asked. What others answered to them stays."""
+    if comments:
+        con.execute("DELETE FROM comments WHERE user_id = ?", (user_id,))
+        history.forget_comments(con, user_id)
+    if messages:
+        con.execute("DELETE FROM chat_messages WHERE user_id = ?", (user_id,))
     con.execute("UPDATE users SET first_name = username WHERE id = ? AND trim(first_name || last_name) = ''", (user_id,))
     con.execute("UPDATE users SET deleted = ?, active = 0, username = 'deleted  ' || id, password = ?, middle_name = '',"
                 " email = '', picture = NULL WHERE id = ?", (time.time(), auth.NOBODY, user_id))
