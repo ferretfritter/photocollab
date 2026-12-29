@@ -11,7 +11,8 @@ CREATE TABLE IF NOT EXISTS users (
   password TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL,
   first_name TEXT NOT NULL DEFAULT '', middle_name TEXT NOT NULL DEFAULT '', last_name TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL DEFAULT '', picture TEXT,
-  can_suggest INTEGER NOT NULL DEFAULT 1, can_comment INTEGER NOT NULL DEFAULT 1);
+  can_suggest INTEGER NOT NULL DEFAULT 1, can_comment INTEGER NOT NULL DEFAULT 1,
+  can_make_albums INTEGER NOT NULL DEFAULT 1, all_photos INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS user_pictures (
   user_id INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE, image BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
@@ -45,8 +46,10 @@ CREATE TABLE IF NOT EXISTS family (
   person_id INTEGER NOT NULL REFERENCES people ON DELETE CASCADE, other_id INTEGER NOT NULL REFERENCES people ON DELETE CASCADE,
   kind TEXT NOT NULL, PRIMARY KEY (person_id, other_id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS family_other ON family (other_id);
+-- An album with a `user_id` was made by that user. It never gives anyone a photo that is not shared with them.
 CREATE TABLE IF NOT EXISTS albums (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, created_at REAL NOT NULL);
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE, created_at REAL NOT NULL,
+  user_id INTEGER REFERENCES users);
 CREATE TABLE IF NOT EXISTS album_photos (
   album_id INTEGER NOT NULL REFERENCES albums ON DELETE CASCADE,
   photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE, PRIMARY KEY (album_id, photo_id));
@@ -103,7 +106,8 @@ CREATE INDEX IF NOT EXISTS faces_person ON faces (person_id);
 # Columns added to tables that older versions already made.
 ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "email"), "TEXT NOT NULL DEFAULT ''"),
                    "picture": "TEXT",  # changes with each new picture, so that browsers fetch it
-                   **dict.fromkeys(("can_suggest", "can_comment"), "INTEGER NOT NULL DEFAULT 1"),
+                   **dict.fromkeys(("can_suggest", "can_comment", "can_make_albums"), "INTEGER NOT NULL DEFAULT 1"),
+                   "all_photos": "INTEGER NOT NULL DEFAULT 0",  # sees every photo, not only those in shared albums
                    "layout": "TEXT NOT NULL DEFAULT 'right'"},  # where a photo's details are: right or below
          "suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL",
                          "everywhere": "INTEGER NOT NULL DEFAULT 0"},
@@ -127,6 +131,7 @@ class Database:
     @staticmethod
     def _migrate(con) -> None:
         """Bring a database made by an earlier version up to date."""
+        con.execute("PRAGMA foreign_keys = OFF")  # or replacing the table of albums would empty them
         con.execute("BEGIN IMMEDIATE")
         try:
             boxes = False
@@ -145,6 +150,14 @@ class Database:
                 con.execute("DROP TABLE suggestions")
                 con.execute("ALTER TABLE suggestions_new RENAME TO suggestions")
                 con.execute("CREATE INDEX suggestions_photo ON suggestions (photo_id, status)")
+            made = con.execute("SELECT sql FROM sqlite_master WHERE name = 'albums'").fetchone()["sql"]
+            if "UNIQUE" in made:  # two users may each have an album with the same name
+                con.execute("CREATE TABLE albums_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE,"
+                            " created_at REAL NOT NULL, user_id INTEGER REFERENCES users)")
+                con.execute("INSERT INTO albums_new (id, name, created_at) SELECT id, name, created_at FROM albums")
+                con.execute("DROP TABLE albums")
+                con.execute("ALTER TABLE albums_new RENAME TO albums")
+            con.execute("CREATE UNIQUE INDEX IF NOT EXISTS albums_name ON albums (ifnull(user_id, 0), name)")
             if boxes:
                 con.execute("UPDATE photos SET unwritten = 1 WHERE id IN"
                             " (SELECT photo_id FROM faces WHERE person_id IS NOT NULL AND NOT hidden)")

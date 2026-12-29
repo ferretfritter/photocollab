@@ -57,8 +57,11 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
 
 - New photos are copied in at startup, every hour, and with **Check for new photos**.
   Exact duplicates are skipped.
-- Users other than the owner see only albums shared with them. Use **Select** to put photos into an album,
-  then **Album settings** to choose who sees it.
+- Users other than the owner see only what is shared with them. Use **Select** to put photos into an album,
+  then **Album settings** to choose who sees it. To share every photo with someone, also the ones added later, tick
+  **All photos** for them under **Users** in the settings.
+- Users can make their own albums from photos they can see: **Select**, then **New album**. The owner sees these too, and
+  can show them to others. An album that a user made never gives anyone a photo that is not shared with them.
 - To choose several photos, hold Command on a Mac, or Ctrl on Windows and Linux, and click them. With Shift, a click
   chooses everything in between. **Select** does the same without a key.
 - While photos are selected, the details show what can be changed in all of them together: date, place, people, album
@@ -103,8 +106,8 @@ square, and nothing else in the uploaded file is kept.
 **Photo details** there chooses where the date, place, people and comments of a photo are shown: to the right of the
 photos, or below them with the fields side by side. Everyone chooses this for themselves.
 
-The owner also gets **Users** there, to add people and choose for each one which albums they see, whether
-they can suggest dates, places and names, and whether they can comment. Others see someone's first and last
+The owner also gets **Users** there, to add people and choose for each one whether they see all photos or
+only some albums, and whether they can suggest dates, places and names, comment, and make their own albums. Others see someone's first and last
 name, or the username while those are empty. Only that person and the owner see the rest. PhotoCollab does not
 send any email.
 

@@ -82,6 +82,9 @@ const sortedBy = () => (state.q ? state.searchSort : state.sort); // a search st
 const isOwner = () => state.user.role === 'owner';
 const maySuggest = () => isOwner() || state.user.can_suggest;
 const mayComment = () => isOwner() || state.user.can_comment;
+const mayMakeAlbums = () => isOwner() || state.user.can_make_albums;
+const mayChange = (album) => isOwner() || (album.mine && mayMakeAlbums());
+const albumTitle = (album) => (album.by && !album.mine ? `${album.name} (${album.by})` : album.name); // two people can use the same name
 const onSettings = () => state.view === 'settings' && !state.q;
 const onPeople = () => state.view === 'people' && !state.q;
 const onUnnamed = () => state.view === 'unnamed' && !state.q;
@@ -249,7 +252,7 @@ async function boot() {
   if (!user) return signIn(setup);
   state.library = library ?? await api('GET', '/library');
   state.photo = state.before = null;
-  const first = state.library.albums[0];
+  const first = !state.user.all_photos && state.library.albums.find((a) => !a.mine);
   if (isOwner()) await go(state.library.review ? 'review' : 'all');
   else await go(first ? 'album' : 'all', first?.id);
   watchScan();
@@ -453,7 +456,7 @@ function renderNav() {
   nav.replaceChildren(button('Close', () => $('.left').classList.remove('open'), 'button.phone'),
     h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), isOwner() && (lib.deleted > 0 || state.view === 'deleted') && item(TITLES().deleted, lib.deleted, 'deleted')),
     h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face', 'unnamed']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced', 'placeless']), isOwner() && lib.events !== null && page('Events', lib.events, 'events', ['events', 'event'])),
-    section('Albums', lib.albums.map((a) => item(a.name, a.count, 'album', a.id)), isOwner() && button('New album', newAlbum, 'link')) || '',
+    section('Albums', lib.albums.map((a) => item(albumTitle(a), a.count, 'album', a.id)), mayMakeAlbums() && button('New album', () => newAlbum(), 'link')) || '',
     lib.years.length ? h('section', {}, fold('heading', 'Years', 0, [...decades].map(([name, years]) => h('.decade', {},
       fold('nav', name, years.reduce((sum, y) => sum + y.count, 0), years.map((y) => item(String(y.year), y.count, 'year', y.year))))), 'yes')) : '');
   nav.scrollTop = top;
@@ -462,7 +465,8 @@ function renderNav() {
 
 function sharedWith(album) {
   const names = (album?.users || []).map((id) => state.names?.[id]).filter(Boolean);
-  return names.length ? 'shared with ' + new Intl.ListFormat('en').format(names) : album?.users.length ? 'shared' : 'only you can see it';
+  const shared = names.length ? 'shared with ' + new Intl.ListFormat('en').format(names) : album?.users.length ? 'shared' : album.by ? 'not shared with others' : 'not shared as an album';
+  return album.by ? `made by ${album.by}, ${shared}` : shared;
 }
 
 function renderMain() {
@@ -485,16 +489,16 @@ function renderMain() {
   const count = plural(onSimilar() ? Math.max(0, state.total - 1) : state.total, 'photo'), shown = !state.q && state.view === 'person' && state.library.people.find((p) => p.id === +state.value), life = shown && [shown.born && `born ${shown.born_label}`, shown.died && `died ${shown.died_label}`].filter(Boolean).join(', ');
   const sort = h('select.field', { id: 'sort', onchange: (e) => { state[state.q ? 'searchSort' : 'sort'] = e.target.value; reload(); } }, [...(state.q ? [['match', 'Best match']] : []), ['taken', 'Date taken'], ['added', 'Date added'], ['modified', 'Date modified'], ['name', 'Filename']].map(([value, text]) => h('option', { value, selected: value === sortedBy() }, text)));
   arrange(main, [
-    h('.titlebar', {}, h('div', {}, h('h2', {}, title()), h('p.muted', {}, album && isOwner() ? `${count}, ${sharedWith(album)}` : life ? `${count}, ${life}` : !state.q && state.view === 'unplaced' ? `${count} without a place` : count),
+    h('.titlebar', {}, h('div', {}, h('h2', {}, title()), h('p.muted', {}, album && isOwner() ? `${count}, ${sharedWith(album)}` : album?.by ? `${count}, made by ${album.mine ? 'you' : album.by}` : life ? `${count}, ${life}` : !state.q && state.view === 'unplaced' ? `${count} without a place` : count),
       onEvent() && h('p.small.muted', {}, 'Tick the photos that belong together, then set their date or place, or add them to an album. Done takes this group off the Events page, also if it was not one event.'),
       onSimilar() && h('p.small.muted', {}, similarNote()),
       onDeleted() && h('p.small.muted', {}, 'They stay here until you restore them or delete them for good. Restoring brings back their names, dates, comments and albums.'),
       state.q && state.guessed > 0 && h('p.small.muted', {}, `${state.guessed === state.total ? 'These were' : `${state.guessed.toLocaleString()} of these ${state.guessed === 1 ? 'was' : 'were'}`} picked by what the photo seems to show, so some may be wrong.`)),
-      album && isOwner() && button('Album settings', () => albumDialog(album)),
+      album && mayChange(album) && button('Album settings', () => albumDialog(album)),
       !state.q && shown && isOwner() && [button('Birth date', () => lifeDialog(shown, 'born')), button('Death date', () => lifeDialog(shown, 'died')), button('Family', () => familyDialog(shown)), button('Notes', () => detailsDialog(shown)), button('Rename', renamePerson)],
       !state.q && state.view === 'unplaced' && isOwner() && state.total > 0 && !state.selecting && button(state.total === 1 ? 'Set place' : `Set the place of all ${state.total.toLocaleString()}`, placeGroup, 'button.primary'),
       !state.q && state.view === 'place' && isOwner() && state.total > 0 && !state.selecting && button('Edit place', editPlace),
-      isOwner() && state.total > 0 && !onUnnamed() && !state.selecting && button('Select', () => { stopSelecting(); state.selecting = true; renderMain(); }),
+      mayMakeAlbums() && state.total > 0 && !onUnnamed() && !state.selecting && button('Select', () => { stopSelecting(); state.selecting = true; renderMain(); }),
       onUnnamed() ? unnamedTools() : onEvent() ? eventTools() : onSimilar() ? similarTools() : [!state.q && state.view === 'placeless' && placelessTools(), h('label.row', {}, 'Sort by', sort)],
       !onUnnamed() && !onEvent() && !onSimilar() && sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
     !state.q && state.view === 'face' && state.face && !state.face.name ? h('.whois', {}, faceForm(state.face, { everyone: true })) : null,
@@ -1130,13 +1134,13 @@ async function nextUnnamed() {
 function emptyView() {
   const [head, text] = state.q ? ['No photos match', `Try a name, a year, or something in the photo, such as beach.${state.library.contents?.running ? ' Not every photo has been looked at yet.' : ''}`]
     : state.view === 'review' ? ['All caught up', isOwner() ? 'New suggestions from users will show up here.' : 'Nothing is waiting for the owner.']
-      : state.view === 'album' && isOwner() ? ['This album is empty', 'Open All photos, choose Select, and add photos to it.']
+      : state.view === 'album' && mayMakeAlbums() && state.library.albums.some((a) => a.id === +state.value && mayChange(a)) ? ['This album is empty', 'Open All photos, choose Select, and add photos to it.']
         : state.view === 'unnamed' ? [onlyGuesses() ? 'No suggested names to confirm' : 'No faces to confirm', state.library.finder?.running ? 'Photos are still being looked at.' : '']
         : state.view === 'event' ? ['These photos are gone', '']
         : state.view === 'deleted' ? ['Nothing is deleted', 'Photos you delete wait here, so that you can restore them.']
         : state.view === 'placeless' ? ['Every photo has a place', '']
         : state.view === 'unplaced' ? ['Every photo here has a place', '']
-          : !state.library.all ? (isOwner() ? ['No photos yet', 'Photos are copied in from the folder you connected. This starts by itself.'] : ['Nothing is shared with you yet', 'Ask the owner to share an album.']) : ['No photos here', ''];
+          : !state.library.all ? (isOwner() ? ['No photos yet', 'Photos are copied in from the folder you connected. This starts by itself.'] : ['Nothing is shared with you yet', 'Ask the owner to share photos with you.']) : ['No photos here', ''];
   return h('.empty', {}, h('strong', {}, head), h('p.muted', {}, text));
 }
 
@@ -1250,7 +1254,7 @@ function letGo(event) {
 
 // Command on a Mac, where Ctrl and a click open the right-click menu, and Ctrl elsewhere.
 const onMac = /Mac|iPhone|iPad/.test(navigator.platform);
-const picking = (event) => isOwner() && (onMac ? event.metaKey : event.ctrlKey);
+const picking = (event) => mayMakeAlbums() && (onMac ? event.metaKey : event.ctrlKey);
 
 // Draws the photos again with this one staying where it is, since the bar above them comes or goes.
 function renderAround(id) {
@@ -1330,37 +1334,40 @@ function selectionBar() {
   const count = state.selected.size;
   return h('.selection.row', {}, h('strong', { role: 'status' }, count ? `${count.toLocaleString()} selected` : 'Click the photos to select'),
     count < state.total && button(`Select all ${state.total.toLocaleString()}`, () => attempt(async () => { if (!await loadPhotos({ all: true })) return; state.photos.forEach((p) => state.selected.add(p.id)); renderMain(); })),
-    count > 0 && button(onDeleted() ? 'Restore or delete' : 'Change these photos', () => $('.right').classList.add('open'), 'button.primary.phone'),
+    count > 0 && button(onDeleted() ? 'Restore or delete' : isOwner() ? 'Change these photos' : 'Add to an album', () => $('.right').classList.add('open'), 'button.primary.phone'),
     h('span.grow'), button('Cancel selection', () => { stopSelecting(); renderMain(); }));
 }
 
 // Takes the place of the details while photos are being selected, so that nothing there is about only one of them.
 function selectedDetails() {
   const chosen = state.photos.filter((p) => state.selected.has(p.id)).map((p) => p.id), ids = [...state.selected], count = ids.length, many = plural(count, 'photo');
-  if (!count) return [h('p.muted.nothing.together', {}, 'Select one or more photos. What you can change in them shows up here.')];
-  const album = !state.q && state.view === 'album' && +state.value;
+  if (!count) return [h('p.muted.nothing.together', {}, isOwner() ? 'Select one or more photos. What you can change in them shows up here.' : 'Select one or more photos to add them to an album.')];
+  const album = !state.q && state.view === 'album' && state.library.albums.find((a) => a.id === +state.value && mayChange(a));
   const done = async (text, undo) => { stopSelecting(); await refresh(); toast(text, undo); };
   const given = () => { stopSelecting(); renderMain(); }; // the rest is a task
   const top = h('.photo.together', {}, button('Back to photos', () => $('.right').classList.remove('open'), 'button.phone'), h('h2', {}, `${many} selected`),
     h('.few', { 'aria-hidden': 'true' }, chosen.slice(0, 8).map((id) => h('img', { src: `/api/photos/${id}/image`, alt: '' })), count > 8 && h('span', {}, `+${(count - 8).toLocaleString()}`)),
-    !onDeleted() && h('p.small.muted', {}, count === 1 ? 'Changes here are saved to this photo.' : `Changes here are saved to all ${many}.`));
+    !onDeleted() && isOwner() && h('p.small.muted', {}, count === 1 ? 'Changes here are saved to this photo.' : `Changes here are saved to all ${many}.`));
   const section = (heading, ...content) => h('section', {}, h('h3', {}, heading), h('.row', {}, content));
   if (onDeleted()) {
     return [top, h('.fields', {}, section('Deleted', button('Restore', () => attempt(async () => done(await restorePhotos(ids))), 'button.primary'), button('Delete for good', () => eraseDialog(ids, given), 'button.danger')))];
   }
   // Starts with the date of the photo whose details were open, if that is one of them.
   const { photo } = state, start = photo?.date && state.selected.has(photo.id) && !onEvent() && !onSimilar() ? { ...photo.date, t: '' } : undefined;
+  const albums = state.library.albums.filter((a) => a.mine); // the owner's own too, since a photo put in someone else's is not shared with them
   const add = h('select.field', { id: 'add-to-album', 'aria-label': 'Add to album', onchange: () => attempt(async () => {
     const to = state.library.albums.find((a) => a.id === +add.value);
     await api('PATCH', '/albums/' + to.id, { add: ids });
     await done(`Added ${many} to ${to.name}.`);
-  }) }, h('option', { value: '' }, 'Add to album'), state.library.albums.map((a) => h('option', { value: a.id }, a.name)));
+  }) }, h('option', { value: '' }, 'Add to album'), albums.map((a) => h('option', { value: a.id }, a.name)));
+  const albumPart = section('Album', albums.length > 0 && add, button('New album', () => newAlbum(ids)),
+    album && button('Remove from album', () => attempt(async () => { await api('PATCH', '/albums/' + album.id, { remove: ids }); await done(`Removed ${many} from the album.`); })));
+  if (!isOwner()) return [top, h('.fields', {}, albumPart)];
   return [top, h('.fields', {},
     section('Date taken', button('Set date', () => bulkDate(ids, given, start))),
     section('Place', button('Set place', () => bulkPlace(ids, given)), button('Remove place', (e) => removePlaces(ids, given, e.target))),
     section('People', button('Tag person', () => bulkPerson(ids, given))),
-    section('Album', state.library.albums.length ? add : h('p.muted', {}, 'No albums yet'),
-      album && button('Remove from album', () => attempt(async () => { await api('PATCH', '/albums/' + album, { remove: ids }); await done(`Removed ${many} from the album.`); }))),
+    albumPart,
     section('Delete', button(`Delete ${many}`, () => attempt(async () => done(...await deletePhotos(ids))), 'button.danger')))];
 }
 
@@ -2261,7 +2268,11 @@ function ask(heading, text, start, label, action, field = (props) => h('input.fi
   input.focus();
 }
 
-const newAlbum = () => ask('New album', 'Name', '', 'Create album', async (name) => { const { id } = await api('POST', '/albums', { name }); state.library = await api('GET', '/library'); await go('album', id); });
+// A new album, with these photos in it.
+function newAlbum(ids = []) {
+  ask('New album', 'Name', '', 'Create album', async (name) => { const { id } = await api('POST', '/albums', { name, add: ids }); state.library = await api('GET', '/library'); await go('album', id); });
+  if (!isOwner()) $('#dialog form').append(h('p.small.muted', {}, 'The owner also sees your albums, and can show them to others.'));
+}
 const renamePerson = () => ask('Rename person', "Name. This changes it in all their photos, and using another person's name joins the two. To correct one photo, click the face in that photo.", title(), 'Rename everywhere', async (name) => { const { id, task } = await api('PATCH', '/people/' + state.value, { name }); state.library = await api('GET', '/library'); await loadPhoto(state.photo?.id); await go('person', id); if (task) await follow(task); });
 
 function bulkDate(ids, given, start) {
@@ -2295,16 +2306,17 @@ async function loadNames() {
 }
 
 const albumDialog = (album) => attempt(async () => {
-  const users = await loadNames(), chosen = new Set(album.users);
+  const users = isOwner() ? (await loadNames()).filter((u) => u.id !== album.maker) : [], chosen = new Set(album.users);
   const name = h('input.field', { id: 'album-name', value: album.name, maxLength: 100 }), error = h('p.error', { role: 'alert' });
   let sure = false;
   const remove = button('Delete album', () => attempt(async () => {
     if (!sure) { sure = true; remove.textContent = 'Delete it? The photos stay'; return; }
     await api('DELETE', '/albums/' + album.id); box.close(); state.library = await api('GET', '/library'); await go('all');
   }), 'button.danger');
-  const box = dialog('Album settings', labelled('Name', name), h('strong', {}, 'Who can see this album?'),
-    users.length ? h('ul', {}, users.map((u) => h('li', {}, h('label.check', {}, h('input', { type: 'checkbox', checked: chosen.has(u.id), onchange: (e) => (e.target.checked ? chosen.add(u.id) : chosen.delete(u.id)) }), u.name, !u.active && h('span.muted', {}, 'no access'))))) : h('p.muted', {}, 'Add users in Settings first. Open it from your picture at the top.'),
-    error, h('.row', {}, button('Save', async () => { try { await api('PATCH', '/albums/' + album.id, { name: name.value, users: [...chosen] }); box.close(); await refresh(); } catch (e) { error.textContent = e.message; } }, 'button.primary'), h('span.grow'), remove));
+  const box = dialog('Album settings', labelled('Name', name), isOwner() && h('strong', {}, 'Who can see this album?'),
+    album.by && h('p.small.muted', {}, isOwner() ? `${album.by} made this album. Others you choose see only the photos in it that you also share with them in another way.` : 'The owner also sees this album, and can show it to others.'),
+    !isOwner() ? null : users.length ? h('ul', {}, users.map((u) => h('li', {}, h('label.check', {}, h('input', { type: 'checkbox', checked: chosen.has(u.id), onchange: (e) => (e.target.checked ? chosen.add(u.id) : chosen.delete(u.id)) }), u.name, !u.active && h('span.muted', {}, 'no access'))))) : h('p.muted', {}, 'Add users in Settings first. Open it from your picture at the top.'),
+    error, h('.row', {}, button('Save', async () => { try { await api('PATCH', '/albums/' + album.id, { name: name.value, ...(isOwner() && { users: [...chosen] }) }); box.close(); await refresh(); } catch (e) { error.textContent = e.message; } }, 'button.primary'), h('span.grow'), remove));
 });
 
 // ---- account menu and settings ---------------------------------------------
@@ -2401,16 +2413,17 @@ function profileSettings() {
 
 // One user: a line that opens to their details, albums and permissions.
 function userSection(user, open) {
-  const albums = state.library.albums, seen = new Set(albums.filter((a) => a.users.includes(user.id)).map((a) => a.id)), fields = profileFields(user);
+  const albums = state.library.albums.filter((a) => a.maker !== user.id), seen = new Set(albums.filter((a) => a.users.includes(user.id)).map((a) => a.id)), fields = profileFields(user);
   const check = (text, checked, onchange) => h('label.check', {}, h('input', { type: 'checkbox', checked, onchange: (e) => onchange(e.target.checked) }), text);
-  const may = { can_suggest: user.can_suggest, can_comment: user.can_comment };
-  const can = [user.can_suggest && 'suggest changes', user.can_comment && 'comment'].filter(Boolean);
+  const may = { can_suggest: user.can_suggest, can_comment: user.can_comment, can_make_albums: user.can_make_albums, all_photos: user.all_photos };
+  const can = [user.can_suggest && 'suggest changes', user.can_comment && 'comment', user.can_make_albums && 'make albums'].filter(Boolean);
   const redraw = () => showUsers(user.id);
-  return h('details.card', { open, 'data-user': user.id }, h('summary', {}, profilePicture(user), h('span', {}, h('strong', {}, user.name), h('span.small.muted', {}, [user.name !== user.username && user.username, !user.active ? 'no access' : `${plural(seen.size, 'album')}, ${can.length ? 'can ' + can.join(' and ') : 'can only look'}`].filter(Boolean).join(', ')))),
+  return h('details.card', { open, 'data-user': user.id }, h('summary', {}, profilePicture(user), h('span', {}, h('strong', {}, user.name), h('span.small.muted', {}, [user.name !== user.username && user.username, !user.active ? 'no access' : `${user.all_photos ? 'all photos' : plural(seen.size, 'album')}, ${can.length ? 'can ' + new Intl.ListFormat('en').format(can) : 'can only look'}`].filter(Boolean).join(', ')))),
     settingsForm(async () => { await api('PATCH', '/users/' + user.id, { ...fields.value(), ...may, albums: [...seen] }); state.library = await api('GET', '/library'); renderNav(); await redraw(); toast(`Saved ${user.username}.`); }, 'Save',
       h('h3', {}, 'Details'), fields.node,
-      h('fieldset', {}, h('legend', {}, 'Albums they can see'), albums.length ? albums.map((a) => check(a.name, seen.has(a.id), (on) => (on ? seen.add(a.id) : seen.delete(a.id)))) : h('p.muted', {}, 'There are no albums yet. Make one in the left pane.')),
-      h('fieldset', {}, h('legend', {}, 'What they can do there'), check('Suggest dates, places and names', may.can_suggest, (on) => { may.can_suggest = on; }), check('Comment', may.can_comment, (on) => { may.can_comment = on; }), h('p.small.muted', {}, 'You still approve everything before it goes into a photo.'))),
+      h('fieldset', {}, h('legend', {}, 'Photos they can see'), check('All photos', may.all_photos, (on) => { may.all_photos = on; }), h('p.small.muted', {}, 'Every photo, also the ones added later, but not those you deleted. Without this, they see only the photos in your albums that you choose below.')),
+      h('fieldset', {}, h('legend', {}, 'Albums they can see'), albums.length ? albums.map((a) => check(albumTitle(a), seen.has(a.id), (on) => (on ? seen.add(a.id) : seen.delete(a.id)))) : h('p.muted', {}, 'There are no albums yet. Make one in the left pane.')),
+      h('fieldset', {}, h('legend', {}, 'What they can do there'), check('Suggest dates, places and names', may.can_suggest, (on) => { may.can_suggest = on; }), check('Comment', may.can_comment, (on) => { may.can_comment = on; }), check('Make their own albums', may.can_make_albums, (on) => { may.can_make_albums = on; }), h('p.small.muted', {}, 'You still approve everything before it goes into a photo. Only you and they see the albums they make, until you share one with others.'))),
     h('.row.access', {}, button('Set a new password', () => ask(`New password for ${user.username}`, 'Password, at least 8 characters', '', 'Save password', async (value) => { await api('PATCH', '/users/' + user.id, { password: value }); toast(`${user.username} has a new password.`); })),
       button(user.active ? 'Remove access' : 'Give access back', () => attempt(async () => { await api('PATCH', '/users/' + user.id, { active: !user.active }); await redraw(); toast(user.active ? `${user.username} can no longer sign in.` : `${user.username} can sign in again.`); }), user.active ? 'button.danger' : 'button')));
 }
@@ -2425,12 +2438,12 @@ async function showUsers(open) {
 function usersSettings() {
   const username = h('input.field', { id: 'new-username', autocomplete: 'off', autocapitalize: 'none', required: true, maxLength: 100 }), password = h('input.field', { id: 'new-password', autocomplete: 'off', required: true, minLength: 8, maxLength: 200 });
   attempt(showUsers);
-  return [h('p.muted', {}, 'Each user signs in with their own username and password, and sees only the albums you share.'), h('.stack', { id: 'users' }),
+  return [h('p.muted', {}, 'Each user signs in with their own username and password, and sees all photos or only the albums you share.'), h('.stack', { id: 'users' }),
     h('section.card', {}, h('h3', {}, 'Add a user'), settingsForm(async (form) => {
       const { id } = await api('POST', '/users', { username: username.value, password: password.value });
       form.reset();
       await showUsers(id);
-      return 'Added. Now choose their albums above.';
+      return 'Added. Now choose above what they can see.';
     }, 'Add user', labelled('Username', username), labelled('First password, at least 8 characters', password)))];
 }
 
