@@ -1,7 +1,7 @@
 """What users change shows for them at once, and waits for the owner. The rule itself is checked in test_history.py."""
 import time
 
-from tests.test_app import SUMMER, approve_albums, decide, detail, suggest, tags
+from tests.test_app import SUMMER, add_face, approve_albums, decide, detail, suggest, tag, tags
 from tests.test_app import site as plain  # noqa: F401
 from tests.test_faces import faces, site  # noqa: F401
 
@@ -22,9 +22,10 @@ def waiting(client, photo, kind):
 
 def test_a_user_sees_their_own_changes_everywhere(plain):
     site, photo = plain, plain.first
+    face = add_face(site.app.state, photo)
     before = detail(site.owner, photo), library(site.owner)["people"]
     for kind, value in (("date", SUMMER), ("location", LAKE), ("person", "Zoe"), ("description", "At the dock")):
-        assert suggest(site.carol, photo, kind, value).status_code == 200
+        assert suggest(site.carol, photo, kind, value, face if kind == "person" else None).status_code == 200
     seen, shown = detail(site.carol, photo), library(site.carol)
     assert (seen["date_label"], seen["location"]["label"], seen["people"], seen["description"]) == ("Summer 1978", "Lake cabin", ["Zoe"], "At the dock")
     assert [y["year"] for y in shown["years"]] == [1978] and [p["name"] for p in shown["places"]] == ["Lake cabin"]
@@ -52,7 +53,7 @@ def test_a_user_sees_their_own_changes_everywhere(plain):
 def test_the_user_is_told_what_the_owner_kept_instead(plain):
     site, photo = plain, plain.first
     suggest(site.carol, photo, "date", SUMMER)
-    suggest(site.carol, photo, "person", "Zoe")
+    suggest(site.carol, photo, "person", "Zoe", add_face(site.app.state, photo))
     suggest(site.carol, photo, "location", LAKE)
     suggest(site.carol, photo, "description", "At the dock")
     decide(site.owner, waiting(site.owner, photo, "date"), value={"k": "year", "y": 1979})
@@ -85,12 +86,30 @@ def test_changing_something_back_leaves_nothing_to_review(plain):
 
 def test_two_users_can_enter_the_same_name(plain):
     site, photo = plain, plain.first
-    assert suggest(site.ray, photo, "person", "Zoe").status_code == suggest(site.carol, photo, "person", "zoe").status_code == 200
-    assert suggest(site.carol, photo, "person", "Zoe").status_code == 400
+    face = add_face(site.app.state, photo)
+    assert suggest(site.ray, photo, "person", "Zoe", face).status_code == suggest(site.carol, photo, "person", "zoe", face).status_code == 200
+    assert suggest(site.carol, photo, "person", "Zoe", face).status_code == 400
     assert detail(site.carol, photo)["people"] == ["zoe"] and detail(site.ray, photo)["people"] == ["Zoe"]
     decide(site.owner, waiting(site.owner, photo, "person"))
     assert [s["status"] for s in detail(site.owner, photo)["suggestions"]] == ["approved"] * 2
     assert detail(site.owner, photo)["people"] == ["Zoe"] and detail(site.carol, photo)["answers"] == []
+
+
+def test_people_are_only_named_by_their_faces(plain):
+    site, photo = plain, plain.first
+    for add in (lambda: suggest(site.carol, photo, "person", "Zoe"),
+                lambda: site.owner.post("/api/photos/change", json={"ids": [photo], "add_person": "Zoe"}),
+                lambda: site.owner.post("/api/tasks/change", json={"ids": [photo], "add_person": "Zoe"})):
+        assert 400 <= add().status_code < 500
+    tag(site.app.state, photo, "Ann")  # a name from the file, without a face, stays and can be taken off
+    assert detail(site.owner, photo)["people"] == ["Ann"] and not detail(site.owner, photo)["suggestions"]
+    with site.app.state.db.write() as con:  # what a user said before 0.9.55 can still be approved
+        con.execute("INSERT INTO suggestions (photo_id, user_id, kind, value, status, created_at, asked) VALUES (?, ?, 'person', '\"Zoe\"', 'pending', 1, '\"Zoe\"')",
+                    (photo, site.users["Carol"]))
+    decide(site.owner, waiting(site.owner, photo, "person"))
+    assert detail(site.owner, photo)["people"] == ["Ann", "Zoe"]
+    site.owner.post("/api/photos/change", json={"ids": [photo], "remove_person": "Ann"})
+    assert detail(site.owner, photo)["people"] == ["Zoe"]
 
 
 def test_a_face_that_a_user_names_is_named_for_them(site):
@@ -189,7 +208,7 @@ def test_nothing_is_written_before_it_is_approved(plain):
     site = plain
     before = {p: p.read_bytes() for p in site.library.rglob("*") if p.is_file()}
     for kind, value in (("date", SUMMER), ("location", LAKE), ("person", "Zoe"), ("description", "At the dock")):
-        suggest(site.carol, site.first, kind, value)
+        suggest(site.carol, site.first, kind, value, add_face(site.app.state, site.first) if kind == "person" else None)
     site.app.state.writer.look()
     assert before == {p: p.read_bytes() for p in site.library.rglob("*") if p.is_file()}
     decide(site.owner, waiting(site.owner, site.first, "person"))

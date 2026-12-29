@@ -9,11 +9,12 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from photocollab import addresses, dates, main, maps, metadata, places
+from photocollab import addresses, dates, history, main, maps, metadata, places
 from photocollab.config import Config
 from photocollab.main import create_app
 
@@ -69,8 +70,22 @@ def detail(client, photo_id):
     return client.get(f"/api/photos/{photo_id}").json()
 
 
-def suggest(client, photo_id, kind, value):
-    return client.post(f"/api/photos/{photo_id}/suggestions/{kind}", json={"value": value})
+def suggest(client, photo_id, kind, value, face=None):
+    return client.post(f"/api/photos/{photo_id}/suggestions/{kind}", json={"value": value} | ({"face": face} if face else {}))
+
+
+def tag(state, photo_id, *names):
+    """Put names on a photo without a face, as those in its file are, or those that were typed before 0.9.55."""
+    with history.by_app("import"), state.library.change() as con:
+        state.library.snapshot(con, photo_id)
+        state.library.update(con, photo_id, people=[*state.library.people_of(con, photo_id), *names])
+
+
+def add_face(state, photo_id):
+    """A face without a name, for tests that do not look for faces."""
+    with history.by_app("faces"), state.db.write() as con:
+        return con.execute("INSERT INTO faces (photo_id, group_id, x, y, w, h, score, look) SELECT ?, coalesce(max(id), 0) + 1, .4, .4, .2, .2, 1, ?"
+                           " FROM faces", (photo_id, np.eye(128, dtype=np.float32)[photo_id].tobytes())).lastrowid
 
 
 def comment(client, photo_id, text, reply_to=None, place="photos"):
@@ -116,7 +131,7 @@ def test_suggest_approve_and_undo(site):
     assert suggest(site.carol, site.first, "date", SUMMER).status_code == 200
     suggest(site.ray, site.first, "date", {"k": "month", "y": 1979, "m": 7})
     suggest(site.carol, site.first, "description", "The dock.\n-Artist=<b>&")
-    suggest(site.ray, site.first, "person", "Uncle Frank")
+    suggest(site.ray, site.first, "person", "Uncle Frank", add_face(site.app.state, site.first))
     seen = detail(site.ray, site.first)
     assert [s["label"] for s in seen["suggestions"]][:2] == ["Summer 1978", "July 1979"]
     assert "original" not in seen and "path" not in seen["suggestions"][0]
@@ -226,8 +241,8 @@ def test_sorting_and_people(site):
     assert names()[:2] == ["19660601_000000_sc.png", "19811225_091500_sc.jpg"]
     assert names(down=True)[:2] == ["19811225_091500_sc.jpg", "19660601_000000_sc.png"]  # undated stay last
     assert names(sort="name") == sorted(names())
-    site.owner.post("/api/photos/change", json={"ids": [site.first, site.second], "add_person": "Jun"})
-    site.owner.post("/api/photos/change", json={"ids": [site.second], "add_person": "June"})
+    tag(site.app.state, site.first, "Jun")
+    tag(site.app.state, site.second, "Jun", "June")
     people = {p["name"]: p["id"] for p in site.owner.get("/api/library").json()["people"]}
     joined = site.owner.patch(f"/api/people/{people['Jun']}", json={"name": "June"}).json()["id"]
     site.app.state.tasks.look()
@@ -528,7 +543,7 @@ def test_places_in_files_are_read_and_kept(tmp_path):
 
 def test_a_library_from_before_places_is_brought_up_to_date(site):
     """The database as the first version made it, with photos that have a place nobody has read yet."""
-    suggest(site.carol, site.first, "person", "The dock")
+    suggest(site.carol, site.first, "person", "The dock", add_face(site.app.state, site.first))
     pin = ["-EXIF:GPSLatitude=39.7", "-EXIF:GPSLatitudeRef=N", "-EXIF:GPSLongitude=84.2", "-EXIF:GPSLongitudeRef=W"]
     for name in ("scan_0147.jpg", "scan_0148.jpg"):
         subprocess.run(["exiftool", "-q", "-overwrite_original", *pin, site.library / "Undated" / name], check=True)
@@ -984,11 +999,6 @@ def test_ages(born, taken, label):
     assert dates.age_label(born, taken) == label
 
 
-def tag(site, photo_id, *names):
-    for name in names:
-        assert site.owner.post("/api/photos/change", json={"ids": [photo_id], "add_person": name}).status_code == 200
-
-
 def person(client, name):
     return next((p for p in client.get("/api/library").json()["people"] if p["name"] == name), None)
 
@@ -998,7 +1008,7 @@ def set_born(site, name, born):
 
 
 def test_the_owner_dates_a_photo_by_an_age(site):
-    tag(site, site.first, "Mary", "Bob")
+    tag(site.app.state, site.first, "Mary", "Bob")
     where = f"/api/photos/{site.first}/from-age"
     assert "birth date" in site.owner.get(where, params={"person": "Mary", "age": 2}).json()["detail"]
     assert set_born(site, "Mary", BORN).status_code == 200
@@ -1020,7 +1030,7 @@ def test_the_owner_dates_a_photo_by_an_age(site):
 
 
 def test_a_relative_suggests_an_age_but_never_sees_a_birth_date(site):
-    tag(site, site.first, "Mary")
+    tag(site.app.state, site.first, "Mary")
     assert suggest(site.carol, site.first, "age", {"person": "Bob", "age": 2}).status_code == 400
     assert suggest(site.carol, site.first, "age", {"person": "Mary", "age": 3}).status_code == 200
     assert suggest(site.carol, site.first, "age", {"person": "Mary", "age": 2}).status_code == 200  # replaces the first
@@ -1054,31 +1064,31 @@ def test_a_relative_suggests_an_age_but_never_sees_a_birth_date(site):
 
 
 def test_birth_dates_survive_renaming_joining_and_untagging(site):
-    tag(site, site.first, "Mary")
+    tag(site.app.state, site.first, "Mary")
     set_born(site, "Mary", BORN)
     suggest(site.carol, site.first, "age", {"person": "Mary", "age": 2})
     rename = lambda name, to: site.owner.patch(f"/api/people/{person(site.owner, name)['id']}", json={"name": to})
     rename("Mary", "Maria")
     assert person(site.owner, "Maria")["born"] == BORN
     assert detail(site.owner, site.first)["suggestions"][0]["date_label"] == "1952 to 1953"
-    tag(site, site.second, "Aunt Mary")
+    tag(site.app.state, site.second, "Aunt Mary")
     rename("Maria", "Aunt Mary")  # who has none yet
     assert person(site.owner, "Aunt Mary")["born"] == BORN and not person(site.owner, "Maria")
-    tag(site, site.first, "Bob")
+    tag(site.app.state, site.first, "Bob")
     set_born(site, "Bob", {"k": "year", "y": 1940})
     rename("Bob", "Aunt Mary")
     assert person(site.owner, "Aunt Mary")["born"] == BORN  # her own is kept
     for photo_id in (site.first, site.second):
         site.owner.post("/api/photos/change", json={"ids": [photo_id], "remove_person": "Aunt Mary"})
     assert not person(site.owner, "Aunt Mary")
-    tag(site, site.first, "Aunt Mary")
+    tag(site.app.state, site.first, "Aunt Mary")
     assert person(site.owner, "Aunt Mary")["born"] == BORN
     set_born(site, "Aunt Mary", None)
     assert person(site.owner, "Aunt Mary")["born"] is None
 
 
 def test_a_library_from_before_birth_dates_opens(site):
-    tag(site, site.first, "Mary")
+    tag(site.app.state, site.first, "Mary")
     with sqlite3.connect(site.data / "photocollab.db") as con:
         con.execute("ALTER TABLE people DROP COLUMN born")
     again = TestClient(create_app(Config(source=site.source, data=site.data, scan_minutes=0)), headers=HEADERS)
@@ -1095,7 +1105,7 @@ def family(site, name):
 
 
 def test_death_dates(site):
-    tag(site, site.first, "Mary")
+    tag(site.app.state, site.first, "Mary")
     mary = person(site.owner, "Mary")["id"]
     set_died = lambda died, client=site.owner: client.put(f"/api/people/{mary}/died", json={"died": died})
     set_born(site, "Mary", BORN)
@@ -1117,7 +1127,7 @@ def test_death_dates(site):
 
 
 def test_relatives_show_from_both_sides(site):
-    tag(site, site.first, "Mary", "Bob")
+    tag(site.app.state, site.first, "Mary", "Bob")
     mary, bob = (person(site.owner, name)["id"] for name in ("Mary", "Bob"))
     assert set_family(site.owner, mary, Bob="child", Ann="aunt").status_code == 200  # Ann is in no photo
     assert family(site, "Mary") == {"Bob": "child", "Ann": "aunt"} and family(site, "Bob") == {"Mary": "parent"}
@@ -1125,7 +1135,7 @@ def test_relatives_show_from_both_sides(site):
         assert set_family(site.owner, mary, **bad).status_code == 400
     assert set_family(site.carol, mary).status_code == 403 and set_family(site.owner, 9999).status_code == 404
     assert len(family(site, "Mary")) == 2
-    tag(site, site.second, "Ann")
+    tag(site.app.state, site.second, "Ann")
     assert family(site, "Ann") == {"Mary": "niece"}
     set_family(site.owner, bob, Mary="sibling")  # changed from the other side
     assert family(site, "Mary") == {"Ann": "aunt", "Bob": "sibling"}
@@ -1137,8 +1147,8 @@ def test_relatives_show_from_both_sides(site):
 
 
 def test_relatives_follow_a_new_name_and_joining(site):
-    tag(site, site.first, "Mary", "Bob")
-    tag(site, site.second, "Aunt Mary")
+    tag(site.app.state, site.first, "Mary", "Bob")
+    tag(site.app.state, site.second, "Aunt Mary")
     ids = {name: person(site.owner, name)["id"] for name in ("Mary", "Bob", "Aunt Mary")}
     set_family(site.owner, ids["Mary"], Bob="child", Zoe="cousin", **{"Aunt Mary": "sibling"})
     set_family(site.owner, ids["Aunt Mary"], Bob="niece", Mary="sibling")
@@ -1167,8 +1177,8 @@ TRICKY = "{Ran, with 'Bob'} the [bakery] | on \"Main\" St.,\n|then=retired}] Jos
 
 
 def test_details_are_written_for_everyone_in_the_photo(site):
-    tag(site, site.first, "Mary", "Bob", "Zoë | {Lee}, Jr.")
-    tag(site, site.second, "Mary")
+    tag(site.app.state, site.first, "Mary", "Bob", "Zoë | {Lee}, Jr.")
+    tag(site.app.state, site.second, "Mary")
     first, second = site.library / "Undated/scan_0147.jpg", site.library / "Undated/scan_0148.jpg"
     assert people_in(first) == {"Mary": {}, "Bob": {}, "Zoë | {Lee}, Jr.": {}}
     changed = detail(site.owner, site.first)["modified_at"]
@@ -1197,8 +1207,8 @@ def test_details_are_written_for_everyone_in_the_photo(site):
 
 
 def test_details_follow_a_new_name_and_joining(site):
-    tag(site, site.first, "Mary")
-    tag(site, site.second, "Aunt Mary")
+    tag(site.app.state, site.first, "Mary")
+    tag(site.app.state, site.second, "Aunt Mary")
     set_details(site, "Mary", "Baker", "urn:x:1")
     set_details(site, "Aunt Mary", "", "urn:x:2")
     site.owner.patch(f"/api/people/{person(site.owner, 'Mary')['id']}", json={"name": "Aunt Mary"})
@@ -1208,12 +1218,12 @@ def test_details_follow_a_new_name_and_joining(site):
             "Aunt Mary": {"PersonDescription": "Baker", "PersonId": ["urn:x:2", "urn:x:1"]}}
     for photo_id in (site.first, site.second):
         site.owner.post("/api/photos/change", json={"ids": [photo_id], "remove_person": "Aunt Mary"})
-    tag(site, site.first, "Aunt Mary")
+    tag(site.app.state, site.first, "Aunt Mary")
     assert person(site.owner, "Aunt Mary")["description"] == "Baker"  # kept while in no photo
 
 
 def test_only_the_owner_sees_and_sets_details(site):
-    tag(site, site.first, "Mary")
+    tag(site.app.state, site.first, "Mary")
     assert set_details(site, "Mary", "Baker", "not a link").status_code == 400
     assert set_details(site, "Mary", "x" * 2001).status_code == 400
     assert set_details(site, "Mary", "Baker", TREE).status_code == 200
@@ -1224,8 +1234,8 @@ def test_only_the_owner_sees_and_sets_details(site):
 
 
 def test_a_file_that_cannot_be_written_does_not_stop_the_others(site, monkeypatch):
-    tag(site, site.first, "Mary")
-    tag(site, site.second, "Mary")
+    tag(site.app.state, site.first, "Mary")
+    tag(site.app.state, site.second, "Mary")
     set_details(site, "Mary", "Baker")
     real = metadata.write
 
@@ -1255,7 +1265,7 @@ def test_details_already_in_a_file_are_kept(tmp_path, ext):
     app.state.library.scan()
     owner = TestClient(app, headers=HEADERS)
     owner.post("/api/setup", json={"username": "Owner", "password": "long enough"})
-    site, file = SimpleNamespace(owner=owner), tmp_path / f"data/library/Undated/a.{ext}"
+    site, file = SimpleNamespace(owner=owner, app=app), tmp_path / f"data/library/Undated/a.{ext}"
     photo_id = owner.get("/api/photos").json()["photos"][0]["id"]
     assert detail(owner, photo_id)["people"] == ["Mary"]
 
@@ -1263,7 +1273,7 @@ def test_details_already_in_a_file_are_kept(tmp_path, ext):
         out = subprocess.run(["exiftool", "-json", "-struct", "-PersonInImageWDetails", file], capture_output=True, text=True)
         return json.loads(out.stdout)[0].get("PersonInImageWDetails", [])
     start = entries()
-    tag(site, photo_id, "Bob")
+    tag(site.app.state, photo_id, "Bob")
     set_details(site, "Mary", "Baker", "urn:x:1")
     app.state.writer.look()
     mary = next(e for e in entries() if e.get("PersonName") == "Mary")
@@ -1296,7 +1306,7 @@ def test_a_library_from_before_details_reads_its_files_first(tmp_path):
     owner = TestClient(app, headers=HEADERS)
     owner.post("/api/setup", json={"username": "Owner", "password": "long enough"})
     photo_id = owner.get("/api/photos").json()["photos"][0]["id"]
-    tag(SimpleNamespace(owner=owner), photo_id, "Bob")  # before any scan
+    tag(app.state, photo_id, "Bob")  # before any scan
     found = subprocess.run(["exiftool", "-json", "-struct", "-PersonInImageWDetails", tmp_path / "data/library/Undated/a.jpg"],
                            capture_output=True, text=True).stdout
     assert all(text in found for text in ("Bob", "Mary", "Waving", "A stranger"))
@@ -1366,8 +1376,9 @@ def test_permissions(site):
     me = site.carol.get("/api/me").json()["user"]  # still signed in
     assert not me["can_suggest"] and me["can_comment"] and me["first_name"] == "Carol" and me["email"] == "c@example.com"
     for kind, value in (("date", SUMMER), ("person", "Frank"), ("location", {"name": "The lake", "lat": None, "lon": None})):
-        assert suggest(site.carol, site.first, kind, value).status_code == 403
-        assert suggest(site.ray, site.first, kind, value).status_code == 200
+        face = add_face(site.app.state, site.first) if kind == "person" else None
+        assert suggest(site.carol, site.first, kind, value, face).status_code == 403
+        assert suggest(site.ray, site.first, kind, value, face).status_code == 200
     assert comment(site.carol, site.first, "Hi").status_code == 200
     site.owner.patch(carol, json={"can_suggest": True, "can_comment": False})
     assert suggest(site.carol, site.first, "date", SUMMER).status_code == 200
@@ -1776,7 +1787,8 @@ def test_everyone_downloads_the_full_photo_of_what_they_see(site):
 
 
 def test_notes_about_people_are_not_given_to_others(site):
-    site.owner.post("/api/photos/change", json={"ids": [site.first], "add_person": "Mary", "date": SUMMER})
+    site.owner.post("/api/photos/change", json={"ids": [site.first], "date": SUMMER})
+    tag(site.app.state, site.first, "Mary")
     mary = site.owner.get("/api/library").json()["people"][0]["id"]
     note = lambda text: site.owner.put(f"/api/people/{mary}/details", json={"description": text, "links": []}).raise_for_status()
     given = site.data / "given.jpg"

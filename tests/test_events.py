@@ -10,7 +10,7 @@ from photocollab.config import Config
 from photocollab.contents import Engine
 from photocollab.events import box
 from photocollab.main import create_app
-from tests.test_app import HEADERS, make_photo
+from tests.test_app import HEADERS, make_photo, tag
 from tests.test_contents import MODELS, SAMPLES
 
 PARTY, BEACH, SNOW = range(3)
@@ -128,7 +128,8 @@ def test_relatives_only_get_photos_shared_with_them(site):
 def test_the_same_people_make_photos_more_alike(site):
     a, b = site.ids[PARTY, 0], site.ids[PARTY, 2]
     before = site.events.similar(a, [b], True)[0][b]
-    site.owner.post("/api/photos/change", json={"ids": [a, b], "add_person": "Mary"})
+    tag(site.app.state, a, "Mary")
+    tag(site.app.state, b, "Mary")
     assert before < site.events.similar(a, [b], True)[0][b] <= before + events.MOST_PEOPLE
 
 

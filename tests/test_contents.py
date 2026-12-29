@@ -10,7 +10,7 @@ from photocollab import models
 from photocollab.config import Config
 from photocollab.contents import ALIKE, Engine
 from photocollab.main import create_app
-from tests.test_app import HEADERS, make_photo
+from tests.test_app import HEADERS, make_photo, tag
 
 MODELS = Path(__file__).parent.parent / "models"
 SAMPLES = Path(__file__).parent / "faces"
@@ -98,7 +98,7 @@ def test_photos_with_the_words_come_first(site):
 
 def test_a_name_or_a_date_is_not_looked_for_in_the_picture(site):
     site.contents.look()
-    site.owner.post("/api/photos/change", json={"ids": [site.ids[3]], "add_person": "Dog Pool"})
+    tag(site.app.state, site.ids[3], "Dog Pool")
     assert search(site.owner, "pool") == ([3], 0)
     assert search(site.owner, "pool 1978") == ([], 0)
 

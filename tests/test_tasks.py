@@ -4,8 +4,9 @@ import time
 from fastapi.testclient import TestClient
 
 from photocollab import metadata
+from photocollab.tasks import Item
 
-from .test_app import detail, site, tags  # noqa: F401
+from .test_app import detail, site, tag, tags  # noqa: F401
 
 LAKE = {"name": "Lake", "lat": 1, "lon": 2}
 
@@ -71,7 +72,8 @@ def test_one_bad_photo_does_not_stop_the_others(site, monkeypatch):
         write(path, **contents)
 
     monkeypatch.setattr(metadata, "write", fail)
-    task = give(site, "change", ids=[site.first, site.second], add_person="Mary")
+    with site.app.state.db.write() as con:  # a task from before 0.9.55, when names were also given without a face
+        task = site.app.state.tasks.add(con, "change", {"add": "Mary"}, [Item(site.first), Item(site.second)])
     site.app.state.tasks.look()
     (now,) = shown(site)
     assert now["said"] == "Tagged Mary in 1 photo." and now["failed"] == 1 and now["problems"][0]["file"] == "scan_0147.jpg"
@@ -138,7 +140,8 @@ def test_editing_a_place_takes_all_its_photos_and_waits_for_the_last_edit(site):
 
 def test_renaming_goes_first_and_takes_photos_found_meanwhile(site):
     ids = list(site.ids.values())
-    site.owner.post("/api/photos/change", json={"ids": ids[:3], "add_person": "Jun"})
+    for photo in ids[:3]:
+        tag(site.app.state, photo, "Jun")
     give(site, "change", ids=ids, location=LAKE)
     person = site.owner.get("/api/library").json()["people"][0]["id"]
     new = site.owner.patch(f"/api/people/{person}", json={"name": "June"}).json()
@@ -146,7 +149,7 @@ def test_renaming_goes_first_and_takes_photos_found_meanwhile(site):
     assert site.owner.patch(f"/api/people/{person}", json={"name": "Ann"}).status_code == 400  # not both at once
     site.app.state.tasks._next()
     assert detail(site.owner, ids[1])["people"] == ["June"] and not detail(site.owner, ids[0])["location"]
-    site.owner.post("/api/photos/change", json={"ids": [ids[4]], "add_person": "Jun"})
+    tag(site.app.state, ids[4], "Jun")
     site.app.state.tasks.look()
     assert [detail(site.owner, i)["people"] for i in ids] == [["June"]] * 3 + [[], ["June"]]
     assert [(p["id"], p["name"]) for p in site.owner.get("/api/library").json()["people"]] == [(new["id"], "June")]
