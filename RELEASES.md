@@ -2,6 +2,12 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.48 (2026-12-29)
+
+### New
+- **See a whole decade at once.** Click a decade in the left pane, such as 1960s, to see all its photos, with a heading for each
+  year. The arrow in front of it opens the list of its years, to choose just one.
+
 ## 0.9.45 (2026-12-29)
 
 ### New
