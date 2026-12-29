@@ -182,18 +182,18 @@ of the app, which only someone who manages the server can read.
 
 ## What users change
 
-A user who changes a date, place, name or description, or an album they made, sees that as done at once, on every page.
+A user who changes a date, place, name, description or event, or an album they made, sees that as done at once, on every page.
 For everyone else nothing changes yet: other users see that the change waits, and the owner finds it under
 **Changes to review**. Nothing is written into a file before the owner approves.
 
 - **Approve** makes the change final for everyone.
-- **Modify** lets the owner correct it first. For an album, the owner can also take over only some of the photos.
+- **Modify** lets the owner correct it first. For an album or event, the owner can also take over only some of the photos.
 - **Ignore** leaves everything as it was.
 
 If the owner kept something else, the user sees that instead, with a short note that says so for 30 days. Until the owner
 decides, the user can take a change back with **Undo**.
 
-Comments, messages and new albums do not wait for the owner. Changes to an album do.
+Comments, messages and new albums do not wait for the owner. Changes to an album and new events do.
 
 ### Messages
 
@@ -308,11 +308,24 @@ some will be missed.
 Each new photo is looked at once, which happens on your server without a graphics card. Nothing is sent
 anywhere or written into the photos. Set `FIND_CONTENTS` to `false` to turn this off.
 
+### Events and the timeline
+
+An event puts photos together that belong together, such as a wedding or a week at the lake. Choose **Select** above any photos,
+click the ones you want, and choose **New event** or **Add to an event** in the right pane. **Events** in the left pane shows
+all events as a timeline, the oldest first.
+
+- An event is placed by the dates of its photos, or by a date you enter for the event. Events without any date come last.
+- Nothing about an event is written into the photos, and no photo gets another date by it. If you entered a date for the event, a
+  photo in it without a date shows **Use this date for the photo**.
+- A photo can be in several events. Deleting an event leaves its photos as they are.
+- Users who may change dates and names can make events and change all events they see, but only delete their own. This waits for
+  the owner. They see only photos that they may see anyway, and an event only if it has one of those or they made it.
+
 ### Photos of the same event
 
-Photos of one event are often spread over several boxes of scans. **Events** in the left pane shows groups of photos from
-different boxes that look like one event, the surest first. Open a group, tick the photos that belong together, and set
-their date or place or add them to an album. **Done** takes the group off the page, also if it was not one event. It only
+Photos of one event are often spread over several boxes of scans. **Possible events**, a button on the Events page, shows
+groups of photos from different boxes that look like one event, the surest first. Open a group, tick the photos that belong
+together, and make an event of them or set their date or place. **Done** takes the group off the page, also if it was not one event. It only
 comes back when another photo is found that fits it.
 
 **Find similar photos**, below a photo in the right pane and in its right-click menu, does the same for one photo.

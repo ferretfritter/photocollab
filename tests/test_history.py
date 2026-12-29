@@ -4,7 +4,7 @@ import time
 
 import numpy as np
 
-from photocollab import claude, history, review
+from photocollab import claude, history, review, timeline
 from tests.test_app import comment, detail, suggest, tag
 from tests.test_faces import JUN, MARY, faces, like, site  # noqa: F401
 
@@ -149,6 +149,21 @@ def steps(site):
     yield "decide_import", owner, lambda: do(site, owner, "post", f"family-tree/imports/{last(site, 'tree_imports')}/decide", {"approve": True})
     yield "rename_person", owner, lambda: do(site, owner, "patch", f"people/{person('Mary')}", {"name": "Maria"})
     yield "rename_person", owner, lambda: do(site, owner, "patch", f"people/{person('Maria')}", {"name": "Jun"})
+    asked = lambda: last(site, "event_changes")
+    made = lambda: last(site, "events")
+    year = {"k": "year", "y": 1970}
+    yield "add_event", carol, lambda: do(site, carol, "post", "timeline", {"name": "Picnic", "add": [one, two]})
+    yield "change_event", carol, lambda: do(site, carol, "patch", f"timeline/{timeline.NEW + asked()}", {"name": "The picnic", "remove": [two]})
+    yield "withdraw_event", carol, lambda: do(site, carol, "delete", f"timeline/{timeline.NEW + asked()}/changes")
+    yield "add_event", carol, lambda: do(site, carol, "post", "timeline", {"name": "Picnic", "date": year, "add": [one]})
+    yield "decide_event", owner, lambda: do(site, owner, "post", f"timeline/changes/{asked()}/decide", {"approve": True, "name": "Lake picnic"})
+    yield "change_event", carol, lambda: do(site, carol, "patch", f"timeline/{made()}", {"details": "By the water", "add": [two]})
+    yield "decide_event", owner, lambda: do(site, owner, "post", f"timeline/changes/{asked()}/decide", {"approve": False})
+    yield "delete_event", carol, lambda: do(site, carol, "delete", f"timeline/{made()}")
+    yield "decide_event", owner, lambda: do(site, owner, "post", f"timeline/changes/{asked()}/decide", {"approve": True})
+    yield "add_event", owner, lambda: do(site, owner, "post", "timeline", {"name": "Wedding", "add": [one, three]})
+    yield "change_event", owner, lambda: do(site, owner, "patch", f"timeline/{made()}", {"name": "The wedding", "date": year, "add": [two], "remove": [one]})
+    yield "delete_event", owner, lambda: do(site, owner, "delete", f"timeline/{made()}")
     yield "add_album", carol, lambda: do(site, carol, "post", "albums", {"name": "Mine", "add": [one]})
     mine = lambda: last(site, "albums")
     yield "change_album", carol, lambda: do(site, carol, "patch", f"albums/{mine()}", {"name": "Ours", "add": [two], "remove": [one]})
@@ -234,7 +249,7 @@ def test_nothing_a_user_does_is_final_before_the_owner_approves(site, monkeypatc
     asked = for_all - history.QUESTIONS - {"setup"}  # the first person who sets up the app is the owner
     assert asked == review.WAITS | set(review.FREE), "a request that users can do either waits for the owner or is in review.FREE"
     site.finder.look()
-    own = {"users", "comments", "chats", "chat_users", "chat_messages", "suggestions", "album_changes", "person_changes", "tree_imports"}  # a user's account, comments and messages, and what waits
+    own = {"users", "comments", "chats", "chat_users", "chat_messages", "suggestions", "album_changes", "person_changes", "event_changes", "tree_imports"}  # a user's account, comments and messages, and what waits
     tried = set()
     for kind, client, step in steps(site):
         if client not in (site.carol, None):  # None is someone who is not signed in

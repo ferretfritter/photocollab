@@ -20,7 +20,7 @@
   itself says so with `history.by_app`.
 - Everything that anyone but the owner changes waits for the owner, who approves, modifies or ignores it. The user who made the
   change sees it as done at once, other users see that it waits, and nothing is final or written into a file before the owner
-  approves. `photocollab/review.py` does this: what waits goes in `suggestions` or `album_changes`, `show_own` lays it over
+  approves. `photocollab/review.py` does this: what waits goes in `suggestions`, `album_changes`, `person_changes` or `event_changes`, `show_own` lays it over
   what the user sees, and pages for users read with `seen_by(user)`. A new request that users can do goes in `WAITS` there.
   The owner of this repository decided what does not have to wait: comments, messages between users, and making a new album.
   Changing an album does wait. Those, a user's own account and taking back one's own change are in `FREE`. Add nothing to it

@@ -2,6 +2,24 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.61 (2026-12-29)
+
+### New
+- **Make your own events.** Select photos that belong together, for example while you look through All photos, and choose
+  **New event** or **Add to an event** beside them. You stay where you were, so you can go on looking for more.
+- **Events** in the left pane now shows these events as a timeline, from the oldest to the newest. An event is placed by the
+  dates of its photos, or by a date you enter for it. Events without any date are at the end.
+- An event never changes a photo or its file. A photo can be in several events. Its details show which ones, and if the event has
+  a date that you entered and the photo has none, one click gives the photo that date.
+- The search box also finds photos by the name of their event.
+- Users who may change dates and names can make and change events too. They see them at once, and for everyone else they wait
+  under **Changes to review**, where you approve, modify or ignore them. Users only see the photos in an event that they may see
+  anyway, and no events in which they may see none.
+
+### Changed
+- The groups that PhotoCollab finds by itself are now called **Possible events**. A button on the Events page opens them. Tick
+  the photos that belong together and choose New event. Photos that are in the same event already are not suggested again.
+
 ## 0.9.60 (2026-12-29)
 
 ### New

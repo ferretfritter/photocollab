@@ -47,7 +47,9 @@ ACTIONS = {
     "withdraw_person": "Took back a change to a person", "decide_person": "Approved or ignored a change to a person",
     "start_chat": "Started a conversation", "send_message": "Sent a message", "delete_message": "Took back a message",
     "change_chat": "Changed a group conversation", "leave_chat": "Left a group conversation",
-    "event_done": "Answered an event", "event_again": "Took back the answer to an event",
+    "add_event": "Made an event", "change_event": "Changed an event", "delete_event": "Deleted an event",
+    "withdraw_event": "Took back changes to an event", "decide_event": "Approved or ignored changes to an event",
+    "event_done": "Answered a possible event", "event_again": "Took back the answer to a possible event",
     "find_location": "Asked Claude where a photo was taken", "ask_claude": "Asked Claude about a photo", "scan": "Looked for new photos", "retry": "Tried failed files again"}
 # These requests only work something out or remember what was read, and change nothing for others.
 QUESTIONS = {"would_be", "find_address", "comments_seen", "read_messages", "look_at_reset", "test_mail", "open_tree", "plan_import"}
@@ -57,7 +59,7 @@ BY_ITSELF = {"import": "Copied or moved in photos and read their files", "faces"
 # The tables whose changes are kept, with the columns that are not: those that follow from others, and technical ones.
 KEPT = {"users": {"created_at"}, "people": set(), "photo_people": set(), "family": set(), "albums": {"created_at"},
         "album_photos": set(), "album_users": set(), "suggestions": set(), "album_changes": set(), "person_changes": set(), "tree_imports": {"action_id"}, "comments": {"edited_at"}, "deleted": set(),
-        "face_rejects": set(), "event_answers": set(),
+        "face_rejects": set(), "event_answers": set(), "events": {"created_at"}, "event_photos": set(), "event_changes": set(),
         "chats": {"created_at"}, "chat_users": {"read_id"}, "chat_messages": {"at"},
         "photos": {"sha256", "name", "width", "height", "date_label", "taken", "year", "added_at", "modified_at", "location_label",
                    "location_checked", "unwritten", "replacing", "moved"},
@@ -70,7 +72,7 @@ SECRET = {("users", "password"), ("chat_messages", "text"), ("chats", "name")}
 # Groups of faces are made and joined all the time, so that alone is only kept when a person does it.
 APP_SKIPS = {"faces": {"group_id", "fixed"}}
 # Numbers whose name is kept too, because it may be gone or changed when someone looks back.
-NAMED = {"person_id": ("person", "people"), "other_id": ("other", "people"), "album_id": ("album", "albums")}
+NAMED = {"person_id": ("person", "people"), "other_id": ("other", "people"), "album_id": ("album", "albums"), "event_id": ("event", "events")}
 
 
 def _triggers(con, table: str) -> dict[str, str]:

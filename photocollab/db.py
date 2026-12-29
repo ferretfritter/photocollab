@@ -79,6 +79,22 @@ CREATE TABLE IF NOT EXISTS album_changes (
   photo_id INTEGER REFERENCES photos ON DELETE CASCADE, value TEXT, status TEXT NOT NULL DEFAULT 'pending',
   created_at REAL NOT NULL, answered_at REAL);
 CREATE INDEX IF NOT EXISTS album_changes_album ON album_changes (album_id, status);
+-- Photos that people put together as one event, for the timeline; see timeline.py. An event with a `user_id` was made by that
+-- user. What users change waits in `event_changes`, one line for each user and event with all of it. Without an `event_id`
+-- it is a new event. `value` is what the user asked, and `saved` what the owner approved.
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', date TEXT, user_id INTEGER REFERENCES users,
+  created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS event_photos (
+  event_id INTEGER NOT NULL REFERENCES events ON DELETE CASCADE,
+  photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE, PRIMARY KEY (event_id, photo_id));
+CREATE INDEX IF NOT EXISTS event_photos_photo ON event_photos (photo_id);
+CREATE TABLE IF NOT EXISTS event_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER REFERENCES events ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users, value TEXT NOT NULL, saved TEXT, status TEXT NOT NULL DEFAULT 'pending',
+  created_at REAL NOT NULL, answered_at REAL);
+CREATE INDEX IF NOT EXISTS event_changes_status ON event_changes (status, user_id);
+CREATE INDEX IF NOT EXISTS event_changes_event ON event_changes (event_id);
 -- What users changed about a person, which waits for the owner; see review.py. The kinds are born, died, description, links,
 -- and family: what `other` is to the person, or null if they are not related. People are kept by name, as the owner may not
 -- have approved yet that someone exists. `value` is what is saved in the end, and `asked` what the user entered.
@@ -131,7 +147,7 @@ CREATE TABLE IF NOT EXISTS face_scans (
   photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE, problem TEXT);
 CREATE TABLE IF NOT EXISTS contents (
   photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE, model TEXT NOT NULL, look BLOB, problem TEXT);
--- Pairs of photos that the owner has seen together on the Events page, the lower number first.
+-- Pairs of photos that the owner has seen together among the possible events that the app found, the lower number first.
 CREATE TABLE IF NOT EXISTS event_answers (
   photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE, other_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
   PRIMARY KEY (photo_id, other_id)) WITHOUT ROWID;

@@ -182,9 +182,13 @@ class EventFinder(Job):
         """The groups that the owner has not answered yet, those that are most alike first."""
         answered = {tuple(row) for row in con.execute("SELECT photo_id, other_id FROM event_answers")}
         gone = {row[0] for row in con.execute("SELECT photo_id FROM deleted")}
+        made = {}  # the events that people put a photo in: two photos of the same one need no answer any more
+        for photo_id, event_id in con.execute("SELECT photo_id, event_id FROM event_photos"):
+            made.setdefault(photo_id, set()).add(event_id)
         result = []
         for group in self.groups:
-            pairs = [pair for pair in group.pairs if pair not in answered and not gone.intersection(pair)]
+            pairs = [pair for pair in group.pairs if pair not in answered and not gone.intersection(pair)
+                     and not made.get(pair[0], set()) & made.get(pair[1], set())]
             if pairs:
                 result.append(Group([i for i in group.ids if i not in gone], pairs))
         return result
