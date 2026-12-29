@@ -138,7 +138,7 @@ always, but a photo from the import folder has no other copy. PhotoCollab rememb
 
 ### History and undo
 
-**History**, at the lower left and in the menu under your picture, lists what was done, the newest first. The owner sees what
+**History**, at the lower left and in the menu under your picture, lists what was done and who did it, the newest first. The owner sees what
 everyone did and can choose one person. Other users see only what they did themselves.
 
 **Undo** puts back what that one action changed, however long ago it was, also in the photo files. What was changed again since

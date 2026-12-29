@@ -3656,10 +3656,11 @@ async function endTasks() {
   toast([last.said, last.failed && `${plural(last.failed, 'photo')} could not be changed. Click it at the lower left to see why.`, then.get(last.id)?.also].filter(Boolean).join(' '), last.can_undo && undoTask(last.id, then.get(last.id)));
 }
 
-const givenTasks = (full) => [state.library.tasks_error && stopped('Your changes', state.library.tasks_error), ...state.library.tasks.map((task) => givenTask(task, full))].filter(Boolean);
+// What is still going on or went wrong, for the window with details. What was done is only in the history.
+const givenTasks = () => [state.library.tasks_error && stopped('Your changes', state.library.tasks_error), ...state.library.tasks.filter((task) => !task.said || task.failed).map((task) => givenTask(task, true))].filter(Boolean);
 
 // What was done goes from the lower left after a moment, like other messages. What went wrong stays until someone closes it.
-// The window with details and the history still have it. Remembered in this browser, or it would be back with the next visit.
+// The history still has it. Remembered in this browser, or it would be back with the next visit.
 const SAID_FOR = 10000;
 const saidBefore = new Set(JSON.parse(localStorage.getItem('tasks said') ?? '[]')), leaving = new Set();
 function cornerTasks() {
@@ -3730,11 +3731,11 @@ async function openHistory() {
   };
   const entry = (one) => h('li.done' + (one.undone ? '.undone' : ''), {},
     h('time.small.muted', { dateTime: new Date(one.at * 1000).toISOString() }, new Date(one.at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })),
-    h('.what', {}, h('strong', {}, one.what), isOwner() && !one.mine && h('span.muted', {}, ` by ${one.by}`),
+    h('.what', {}, h('strong', {}, `${one.by} ${one.what[0].toLowerCase()}${one.what.slice(1)}`),
       one.count > 1 && h('span.muted', {}, `, ${plural(one.count, 'photo')}`),
       one.lines.map((line) => h('div.small.wrap', {}, line)), one.more > 0 && h('div.small.muted', {}, 'and more'),
       one.photos.length > 0 && h('.small-photos', {}, one.photos.map((id) => h('img', { src: `/api/photos/${id}/image`, alt: '', loading: 'lazy' })))),
-    one.undone ? h('span.muted', {}, 'Undone') : one.can_undo ? button('Undo', (event) => undo(one, event), 'button', { 'aria-label': `Undo: ${one.what}` })
+    one.undone ? h('span.muted', {}, 'Undone') : one.can_undo ? button('Undo', (event) => undo(one, event), 'button', { 'aria-label': `Undo: ${one.by} ${one.what}` })
       : one.waits ? button('Review', () => { $('#dialog').close(); go('review'); }, 'button') : '');
   const draw = (more) => {
     const days = new Map();
@@ -3904,7 +3905,7 @@ function storageDetails() {
 }
 
 function taskDetails(list) {
-  return [...givenTasks(true), ...failedDetails(), ...list.map((task) => h('section.card', {}, h('.spread', {}, h('strong', {}, task.name), h('span', {}, task.state === 'Working' ? percent(task) || 'Working' : task.state === 'Waiting' ? `Waiting, ${percent(task)}` : task.state)),
+  return [...givenTasks(), ...failedDetails(), ...list.map((task) => h('section.card', {}, h('.spread', {}, h('strong', {}, task.name), h('span', {}, task.state === 'Working' ? percent(task) || 'Working' : task.state === 'Waiting' ? `Waiting, ${percent(task)}` : task.state)),
     task.state === 'Done' ? '' : bar(task), task.job.error && stopped(task.name, task.job),
     task.job.running && h('p.small.wrap', {}, h('strong', {}, task.now === task.name ? 'Now: ' : `${task.now}: `), task.job.file || 'starting'),
     timeLines(task, list).map((line) => h('p.small', {}, line)),
