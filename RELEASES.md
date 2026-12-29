@@ -2,6 +2,20 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.38 (2026-12-29)
+
+### New
+- In **Find location**, the satellite map and **Street View** are now next to each other and move together. A yellow arrow
+  on the map shows where Street View is and which way it looks. Walk around in Street View and the map follows. Drag the
+  arrow, click the map, or move the map somewhere else, and Street View goes there.
+- **Pin the photo here** puts the pin where you walked to in Street View. **Use my pin** then saves it to the photo.
+
+### Changed
+- The **Find location** window uses almost the whole screen, and the photo in it is much larger. Street View is right below
+  the photo and shows things at the same size.
+- Google counts Street View shown this way: each time the window is opened with it, not each step in it. 5,000 a month are free, and
+  after that 1,000 cost $14. Turn it off with the **Street View** button, and the app remembers that in each browser.
+
 ## 0.9.37 (2026-12-29)
 
 ### New
