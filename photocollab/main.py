@@ -13,6 +13,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
 from . import __version__, addresses, auth, background, dates, history, locate, maps, places, processor, profiles, relatives
@@ -21,10 +22,11 @@ from .contents import ContentFinder
 from .db import Database
 from .events import LARGEST, EventFinder, box
 from .faces import FaceFinder, guesses
-from .library import SIZES, DetailsWriter, Library, Refused, clean_name, clean_source, clean_text
+from .library import SIZES, DetailsWriter, Library, PictureMaker, Refused, clean_name, clean_source, clean_text
 from .tasks import Item, Tasks
 
 COOKIE = "photocollab"
+KEEP = "private, max-age=2592000, immutable"  # for pictures that never change, as no number is used twice
 STATIC = Path(__file__).parent / "static"
 # What Google says its map needs: https://developers.google.com/maps/documentation/javascript/content-security-policy
 # Only the page with that map in it gets this.
@@ -235,6 +237,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     finder = FaceFinder(config, db, library)
     contents = ContentFinder(config, db, library)
     jobs = [job for job, wanted in ((contents, config.find_contents), (finder, config.find_faces)) if wanted]
+    pictures = PictureMaker(db, library)
+    jobs.insert(0, pictures)  # it is quick, and what everyone sees
     events = EventFinder(db, contents)
     if config.find_contents:
         jobs.append(events)  # after the others, because it compares what they found
@@ -246,7 +250,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     if not re.fullmatch(r"[\w-]*", config.google_maps_key):
         raise ValueError("GOOGLE_MAPS_KEY is not a key.")
     pin_map = {"google": config.google_maps_key} if tiles and config.google_maps_key else {"tiles": tiles} if tiles else None
-    pictures = f"img-src 'self' blob: data:{' ' + tile_site[0] if pin_map and 'tiles' in pin_map else ''}"
+    pictures_from = f"img-src 'self' blob: data:{' ' + tile_site[0] if pin_map and 'tiles' in pin_map else ''}"
     # The satellite map in the details is a page of Google in a frame.
     frames = "frame-src 'self' https://www.google.com; " if pin_map and "google" in pin_map else ""
     lookup = addresses.Lookup("" if config.address_lookup.lower() in ("off", "false", "no", "0") else config.address_lookup)
@@ -263,6 +267,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_):
         logging.basicConfig(level=logging.INFO)
+        threading.Thread(target=maps.get_ready, daemon=True).start()
         threading.Thread(target=keep_scanning, daemon=True).start()
         threading.Thread(target=background.run, args=(jobs, stopping), daemon=True).start()
         threading.Thread(target=background.run, args=([writer], stopping), daemon=True).start()
@@ -271,7 +276,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         stopping.set()
 
     app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, dependencies=[Depends(recorded)])
-    app.state.locator = locator
+    app.state.locator, app.state.pictures = locator, pictures
     app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.events, app.state.writer = db, library, finder, contents, events, writer
 
     @app.exception_handler(Refused)
@@ -280,35 +285,49 @@ def create_app(config: Config | None = None) -> FastAPI:
     async def refused(_, error):
         return JSONResponse({"detail": str(error)}, 400)
 
-    @app.middleware("http")
-    async def protect(request: Request, call_next):
-        # Another site can make a browser send the cookie, but not this header.
-        if request.method not in ("GET", "HEAD") and request.headers.get("x-photocollab") != "1":
-            return JSONResponse({"detail": "This request did not come from PhotoCollab."}, 403)
-        response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Referrer-Policy"] = "same-origin"
-        response.headers["Content-Security-Policy"] = f"default-src 'self'; {pictures}; {frames}frame-ancestors 'none'"
-        if request.url.path == "/google-map.html" and pin_map and "google" in pin_map:
-            response.headers["X-Frame-Options"] = "SAMEORIGIN"
-            response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"  # Google checks which site uses the key
-            response.headers["Content-Security-Policy"] = GOOGLE_MAP
-        if request.url.path.startswith("/api/") and "cache-control" not in response.headers:
-            response.headers["Cache-Control"] = "no-store"
-        elif "cache-control" not in response.headers:
-            response.headers["Cache-Control"] = "no-cache"  # ask whether it changed, so that an update is seen at once
-        return response
+    def protected(app):
+        """What every request and answer goes through. It is plain ASGI, as the middleware of FastAPI takes as long as
+        looking up a thumbnail does."""
+        common = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin",
+                  "Content-Security-Policy": f"default-src 'self'; {pictures_from}; {frames}frame-ancestors 'none'"}
+
+        async def protect(scope, receive, send):
+            if scope["type"] != "http":
+                return await app(scope, receive, send)
+
+            async def answer(message):
+                if message["type"] == "http.response.start":
+                    headers = MutableHeaders(scope=message)
+                    headers.update(common)
+                    if scope["path"] == "/google-map.html" and pin_map and "google" in pin_map:
+                        headers["X-Frame-Options"] = "SAMEORIGIN"
+                        headers["Referrer-Policy"] = "strict-origin-when-cross-origin"  # Google checks which site uses the key
+                        headers["Content-Security-Policy"] = GOOGLE_MAP
+                    # The pages ask each time whether they changed, so that an update is seen at once.
+                    headers.setdefault("Cache-Control", "no-store" if scope["path"].startswith("/api/") else "no-cache")
+                await send(message)
+
+            # Another site can make a browser send the cookie, but not this header.
+            if scope["method"] not in ("GET", "HEAD") and Headers(scope=scope).get("x-photocollab") != "1":
+                return await JSONResponse({"detail": "This request did not come from PhotoCollab."}, 403)(scope, receive, send)
+            await app(scope, receive, answer)
+
+        return protect
+
+    app.add_middleware(protected)
 
     # ---- who is asking ---------------------------------------------------
 
-    def signed_in(request: Request) -> dict:
-        with db.read() as con:
-            user = auth.session_user(con, request.cookies.get(COOKIE))
+    def who(con, request: Request) -> dict:
+        user = auth.session_user(con, request.cookies.get(COOKIE))
         if not user:
             raise HTTPException(401, "Please sign in.")
         history.by(user["id"])
         return dict(user)
+
+    def signed_in(request: Request) -> dict:
+        with db.read() as con:
+            return who(con, request)
 
     def owner(user: dict = Depends(signed_in)) -> dict:
         if user["role"] != "owner":
@@ -536,7 +555,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 result["tasks"], result["tasks_error"] = tasks.shown(con), tasks.status["error"]
                 result["writer"] = {**writer.status, "left": writer.left(con)}
                 result["events"] = len(events.waiting(con)) if events in jobs else None
-                for name, job in (("finder", finder), ("contents", contents)):
+                for name, job in (("pictures", pictures), ("finder", finder), ("contents", contents)):
                     result[name] = {**job.status, "left": job.left(con)} if job in jobs else None
         return result
 
@@ -842,13 +861,17 @@ def create_app(config: Config | None = None) -> FastAPI:
             return {"path": library.choose_path(con, dates.clean(body.value), row["source"], row["original"], photo_id)}
 
     @app.get("/api/photos/{photo_id}/image")
-    def image(photo_id: int, size: str = "thumb", user=Depends(signed_in)):
-        if size not in SIZES:
-            raise HTTPException(404)
+    def image(photo_id: int, request: Request, size: str = "thumb"):
+        """Pages ask for hundreds of these, so this does everything in one go."""
         with db.read() as con:
+            user = who(con, request)
+            if size not in SIZES:
+                raise HTTPException(404)
             row = find(con, user, photo_id, deleted=True)
-        return FileResponse(library.picture(photo_id, row["path"], size), media_type="image/webp",
-                            headers={"Cache-Control": "private, max-age=86400"})
+        picture, headers = library.picture(photo_id, row["path"], size, waiting=True), {"Cache-Control": KEEP}
+        if size == "full":  # these can be very large
+            return FileResponse(picture, media_type="image/webp", headers=headers)
+        return Response(picture.read_bytes(), media_type="image/webp", headers=headers)
 
     @app.get("/api/photos/{photo_id}/file")
     @app.get("/api/photos/{photo_id}/file/{name}")  # some browsers name a dragged photo after its address
@@ -955,7 +978,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             face = find_face(con, user, face_id)
             path = find(con, user, face["photo_id"])["path"]
         return FileResponse(library.face_picture(face, path), media_type="image/webp",
-                            headers={"Cache-Control": "private, max-age=86400"})
+                            headers={"Cache-Control": KEEP})
 
     def others_like(con, face, name: str) -> list[Item]:
         """The unnamed faces in other photos that get this name when a face is named everywhere."""

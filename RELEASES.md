@@ -2,6 +2,26 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.39 (2026-12-29)
+
+### New
+- Larger thumbnails, which are used when the size slider is past the middle on a sharp screen, are now made for all photos
+  ahead of time. The lower left corner shows this as **Preparing larger thumbnails**. After this update it runs once for
+  the whole library, which can take a while and uses about 0.1 MB of disk space for each photo. New photos follow by themselves.
+
+### Changed
+- A photo you click is marked at once, and its details follow. Until they are there, the details of the previous photo
+  are dimmed and cannot be used, so that nothing is saved to the wrong photo.
+- Scrolling, selecting photos and saving something no longer draw all photos on the page again. This makes the most
+  difference in long lists, such as All photos and Undated.
+- Thumbnails take less work for the server, more photos are loaded ahead while you scroll, and browsers keep thumbnails for
+  a month instead of a day.
+
+### Fixed
+- Clicking a photo could take seconds while larger thumbnails were being made for the photos around it.
+- The first time that the Places page was opened after a restart, everything else could stand still for a few seconds.
+- Clicking two photos shortly after each other could show the details of the first one.
+
 ## 0.9.38 (2026-12-29)
 
 ### New

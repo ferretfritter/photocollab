@@ -1376,3 +1376,36 @@ def test_accounts_from_before_profiles_keep_working(site):
     me = carol.get("/api/me").json()["user"]
     assert me["can_suggest"] and me["can_comment"] and me["last_name"] == "" and me["layout"] == "right"
     assert suggest(carol, site.first, "date", SUMMER).status_code == 200
+
+
+def test_larger_thumbnails_are_made_ahead(site):
+    pictures, cache = site.app.state.pictures, site.data / "cache"
+    made = lambda: {int(path.name.split("-")[0]) for path in cache.glob("*/*-medium.webp")}
+    asked = site.owner.get(f"/api/photos/{site.first}/image?size=medium")
+    assert made() == {site.first} and "max-age" in asked.headers["cache-control"]
+    broken = site.ids["19660601_000000_sc.png"]
+    (site.library / "1966/06/19660601_000000_sc.png").write_bytes(b"not a photo")
+    assert site.owner.get("/api/library").json()["pictures"]["left"] == len(site.ids)
+    pictures.look()
+    assert made() == set(site.ids.values()) - {broken}
+    assert site.owner.get("/api/library").json()["pictures"]["left"] == 0
+
+    make_photo(site.source / "new.jpg", 9)
+    site.app.state.library.scan()
+    with site.app.state.db.read() as con:
+        new = con.execute("SELECT id, path FROM photos ORDER BY id DESC").fetchone()
+    pictures.look()
+    assert new["id"] in made()
+    with site.app.state.library.change() as con:  # deleted for good while its thumbnail was being made
+        site.app.state.library.erase(con, new["id"])
+    pictures.library.picture = lambda photo_id, *_: (path := site.app.state.library._cache_path(photo_id, "medium")).write_bytes(b"x") and path
+    pictures._make(new)
+    assert new["id"] not in made()
+
+
+def test_every_answer_is_protected(site):
+    for path in ("/", "/api/photos", f"/api/photos/{site.first}/image", "/api/photos/999999"):
+        headers = site.owner.get(path).headers
+        assert headers["x-frame-options"] == "DENY" and "img-src 'self' blob: data: https://tile" in headers["content-security-policy"], path
+    assert site.owner.get("/api/photos").headers["cache-control"] == "no-store"
+    assert site.owner.get("/").headers["cache-control"] == "no-cache"
