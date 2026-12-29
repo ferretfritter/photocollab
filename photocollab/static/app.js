@@ -939,14 +939,16 @@ function missingFaces(photo) {
   return row;
 }
 
-// People whose name, or a later word of it, starts with `typed`. Names that start with it come first, and then whoever is
-// in the most photos. `starts` says whether the first one can complete what was typed.
+// People whose name starts with `typed`, or has words that start with the typed words in the same order, so that a middle
+// name can be left out. Names that start with it come first, and then whoever is in the most photos. This includes the
+// relatives in the family tree who are in no photo yet. `starts` says whether the first one can complete what was typed.
 function namesLike(typed) {
   const plain = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(), wanted = plain(typed);
-  const rank = (name) => (plain(name) === wanted ? 0 : plain(name.slice(0, typed.length)) === wanted ? 1 : plain(name).split(/[\s-]+/).some((word, i, all) => all.slice(i).join(' ').startsWith(wanted)) ? 2 : 3);
-  const known = state.library.people, more = onTree() ? state.tree.people.filter((p) => !known.some((one) => one.id === p.id)) : []; // relatives in no photo
-  const found = [...known, ...more].map((p) => ({ name: p.name, count: p.count, rank: rank(p.name) })).filter((p) => p.rank < 3).sort((a, b) => a.rank - b.rank || b.count - a.count);
-  return { names: found.slice(0, 8).map((p) => p.name), starts: found[0]?.rank < 2 };
+  const words = (text) => text.split(/[\s-]+/).filter(Boolean);
+  const inOrder = (name) => { const parts = words(plain(name)); let at = 0; return words(wanted).every((word) => { while (at < parts.length && !parts[at].startsWith(word)) at += 1; return at++ < parts.length; }); };
+  const rank = (name) => (plain(name) === wanted ? 0 : plain(name.slice(0, typed.length)) === wanted ? 1 : inOrder(name) ? 2 : 3);
+  const found = [...state.library.people, ...state.library.relatives.map((name) => ({ name, count: 0 }))].map((p) => ({ name: p.name, count: p.count, rank: rank(p.name) })).filter((p) => p.rank < 3).sort((a, b) => a.rank - b.rank || b.count - a.count);
+  return { names: found.slice(0, 50).map((p) => p.name), starts: found[0]?.rank < 2 };
 }
 
 // A box to type someone's name in. It completes the name of a known person while typing, with the added part selected, so
@@ -964,7 +966,7 @@ function nameInput(props) {
   const mark = (to) => {
     at = to;
     [...list.children].forEach((option, i) => option.setAttribute('aria-selected', String(i === at)));
-    if (at < 0) input.removeAttribute('aria-activedescendant'); else input.setAttribute('aria-activedescendant', `names-${at}`);
+    if (at < 0) input.removeAttribute('aria-activedescendant'); else { input.setAttribute('aria-activedescendant', `names-${at}`); if (list.isConnected) list.children[at].scrollIntoView({ block: 'nearest' }); }
   };
   const open = (found, first) => {
     if (!found.length) return close();

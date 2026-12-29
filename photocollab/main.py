@@ -781,12 +781,16 @@ def create_app(config: Config | None = None) -> FastAPI:
                     person.update(description=own["description"], links=json.loads(own["links"]))
                     about_them = lambda changes: [c for c in changes if person["name"].lower() in (c["person"].lower(), (c["other"] or "").lower())]
                     person["waiting"], person["answers"] = about_them(waits), about_them(said)
+            # Who can also be named: relatives in no photo that this user sees. For the owner also anyone else who is known.
+            known = "1" if is_owner else "id IN (SELECT person_id FROM family)" if sees_family(user) else "0"
+            shown_people = {person["id"] for person in people}
+            others = [row["name"] for row in con.execute(f"SELECT id, name FROM people WHERE {known} ORDER BY name COLLATE NOCASE") if row["id"] not in shown_people]
             years = [dict(row) for row in con.execute(
                 f"SELECT p.year, count(*) AS count FROM photos p WHERE {where} AND p.year IS NOT NULL"
                 " GROUP BY p.year ORDER BY p.year", args)]
             spots = [{key: part for key, part in spot.items() if key != "stored"}
                      | {"pin": places.pin_label(spot), "central": bool(places.town_at(spot))} for spot in used_places(con, user)]
-            result = {"albums": albums, "people": people, "years": years, "places": spots, "all": count(),
+            result = {"albums": albums, "people": people, "relatives": others, "years": years, "places": spots, "all": count(),
                       "lookup": bool(lookup.service), "map": pin_map,
                       "undated": count("p.date IS NULL"), "similar": config.find_contents,
                       "unnamed": count(f"p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"), "review": count(PENDING) + (len(review.albums(con)) + len(waits) + len(imports.waiting(con, user["id"])) + len(timeline.to_review(con)) if is_owner else 0),

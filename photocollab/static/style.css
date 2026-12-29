@@ -207,7 +207,7 @@ body:has(.app:not(.below) .big) #toast { bottom: 66px; } /* above the buttons */
 .fact span .link { display: inline; }
 .more-about { display: flex; flex-direction: column; gap: 9px; padding: 13px 14px; border-radius: 8px; background: var(--tint); }
 .person button + button { padding: 0 12px 0 2px; color: var(--muted); }
-.names { position: fixed; inset: auto; z-index: 9; width: max-content; max-width: min(340px, calc(100vw - 8px)); margin: 0; padding: 4px; border: 1px solid var(--rim); border-radius: 8px; background: var(--paper); color: var(--ink); box-shadow: 0 4px 14px #0003; font-size: 15px; font-weight: 400; }
+.names { position: fixed; inset: auto; z-index: 9; width: max-content; max-width: min(340px, calc(100vw - 8px)); max-height: min(300px, 45vh); overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 4px; border: 1px solid var(--rim); border-radius: 8px; background: var(--paper); color: var(--ink); box-shadow: 0 4px 14px #0003; font-size: 15px; font-weight: 400; }
 .names .option { padding: 7px 10px; border-radius: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .names .option:hover { background: var(--soft); }
 .names .option[aria-selected=true] { background: var(--tint); }

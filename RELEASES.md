@@ -2,6 +2,15 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.69 (2026-12-29)
+
+### Changed
+- **Naming a face now suggests everyone in the family tree**, also relatives who are not in any photo yet, such as those from an
+  imported family tree. Choosing one names the face as that person in the tree. Users for whom you turned off family details only
+  get the names from photos that they see.
+- You can leave out a middle name while typing: "Mary Sm" also finds "Mary Anne Smith".
+- The list shows up to 50 names instead of 8, and scrolls.
+
 ## 0.9.68 (2026-12-29)
 
 ### New
