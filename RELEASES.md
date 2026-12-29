@@ -2,6 +2,17 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.50 (2026-12-29)
+
+### New
+- **Back** after **Find similar photos** and **Show in all photos**. A link above the heading, such as *Back to Summer at the
+  lake*, returns to where you were: the same photo chosen, at the same place in the list, with the same search and order. If
+  you went on from there to more similar photos, it goes back one step at a time. Choosing another page in the left pane
+  takes the link away.
+
+### Fixed
+- If **Show in all photos** cannot load, the page now says so and has **Try again**.
+
 ## 0.9.49 (2026-12-29)
 
 ### New

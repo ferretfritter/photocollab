@@ -256,7 +256,7 @@ their date or place or add them to an album. **Done** takes the group off the pa
 comes back when another photo is found that fits it.
 
 **Find similar photos**, below a photo in the right pane and in its right-click menu, does the same for one photo.
-Other users have it too, for the photos they may see.
+The link above the heading goes back to where you were. Other users have it too, for the photos they may see.
 
 The box is the ScanCafe order in names such as `19591227-120100_s_sc_12abc_d1-2`, here `12abc`. For other names it is
 the folder. Photos are compared by what they show and who is in them, and photos with dates more than a year apart are
