@@ -2279,7 +2279,7 @@ function askClaude(photo, first) {
   const asked = (question) => h('p.question.wrap', {}, question);
   const draw = ({ answers, running, asked: now }) => {
     list.replaceChildren(...answers.map((one) => h('.stack.answer', {}, asked(one.question), h('p.wrap', {}, one.answer),
-      one.clues.length > 0 && h('ul.clues', {}, one.clues.map((clue) => h('li.wrap', {}, clue))), one.date && suggested(one.date))),
+      one.clues.length > 0 && h('ul.stays', {}, one.clues.map((clue) => h('li.wrap', {}, clue))), one.date && suggested(one.date))),
       ...(running ? [h('.stack.answer', {}, asked(now), h('p.muted', {}, 'Claude is looking at the photo. This can take a minute. If you close this, the answer is kept.'))] : []));
     for (const one of [send, ...ready]) one.disabled = running;
     (running ? list.lastChild : [...list.children].at(-1))?.scrollIntoView({ block: 'nearest' });
