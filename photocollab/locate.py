@@ -14,7 +14,7 @@ import time
 
 from PIL import Image, ImageOps
 
-from . import addresses, places
+from . import addresses, places, problems
 from .config import Config
 from .db import Database
 from .library import Library
@@ -157,9 +157,9 @@ class Locator:
                             " SELECT id, ?, ? FROM photos WHERE id = ?", (json.dumps(answer, ensure_ascii=False), time.time(), photo["id"]))
         except Failed as error:
             problem = str(error)
-        except Exception:
+        except Exception as error:
             log.exception("Could not ask Claude about a photo")
-            problem = "Something went wrong. Try again."
+            problem = f"Something went wrong. {problems.cause(error) or 'Try again.'}"
         with self._lock:
             self._running.discard(photo["id"])
             if problem:

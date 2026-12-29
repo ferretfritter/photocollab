@@ -52,7 +52,7 @@ KEPT = {"users": {"created_at"}, "people": set(), "photo_people": set(), "family
                    "location_checked", "unwritten", "replacing"},
         "faces": {"score", "look", "turn", "unseen"}}
 # The others: who is signed in, pictures of users, what the jobs have done, and what is only there for a while.
-NOT_KEPT = {"sessions", "user_pictures", "seen_files", "erased", "changes", "tasks", "task_items", "face_scans", "contents",
+NOT_KEPT = {"sessions", "user_pictures", "seen_files", "erased", "changes", "tasks", "task_items", "face_scans", "contents", "errors",
             "locations_found", "actions", "history"}
 SECRET = {("users", "password")}  # only that it changed
 # Groups of faces are made and joined all the time, so that alone is only kept when a person does it.

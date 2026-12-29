@@ -18,7 +18,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-from . import history, models
+from . import history, models, problems
 from .background import Job, ahead, turn, workers
 from .config import Config
 from .db import Database
@@ -309,7 +309,7 @@ def guesses(con, groups: list[int]) -> dict[int, list[str]]:
 class FaceFinder(Job):
     """Finds the faces in every photo of the library."""
 
-    problem = "Looking for faces stopped and will be tried again. The container log has the details."
+    problem = "Looking for faces stopped and will be tried again."
 
     def __init__(self, config: Config, db: Database, library: Library):
         super().__init__()
@@ -382,20 +382,21 @@ class FaceFinder(Job):
         return self.engine.find(self.config.library / photo["path"])
 
     def _look_at(self, photo_id: int, path: str, finding: Future) -> None:
-        found, problem = [], None
+        found, problem, failed = [], None, None
         for attempt in range(3):
             try:
                 found, problem = self.engine.find(self.config.library / path) if attempt else finding.result(), None
+                failed = None
                 break
             except FileNotFoundError as error:  # it was renamed while we were looking
-                problem = str(error)
+                problem, failed = str(error), error
                 with self.db.read() as con:
                     photo = con.execute("SELECT path FROM photos WHERE id = ?", (photo_id,)).fetchone()
                 if not photo:  # it was deleted
                     return
                 path = photo["path"]
             except Exception as error:
-                problem = str(error)[:500] or type(error).__name__
+                problem, failed = str(error)[:500] or type(error).__name__, error
                 break
         if problem:
             log.warning("Could not look for faces in %s: %s", path, problem)
@@ -403,6 +404,8 @@ class FaceFinder(Job):
             if not con.execute("SELECT 1 FROM photos WHERE id = ?", (photo_id,)).fetchone():
                 return
             con.execute("INSERT OR REPLACE INTO face_scans VALUES (?, ?)", (photo_id, problem))
+            if failed:
+                problems.keep(con, "faces", photo_id, failed, photo_id)
             joined = self._add(con, photo_id, found)
         for face_id, name in joined:
             self._tag(face_id, name)

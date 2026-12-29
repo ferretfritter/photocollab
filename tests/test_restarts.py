@@ -427,7 +427,8 @@ def test_failed_files_are_listed_and_tried_again(folder):
     work_without.contents.look()
     failed = owner.get("/api/library").json()["failed"]
     assert failed["count"] == 4
-    assert {"file": "broken.jpg", "what": "Not copied", "why": "The file is damaged or is not really a photo."} in failed["files"]
+    assert {"kind": "copy", "ref": "broken.jpg", "photo": None, "file": "broken.jpg", "what": "Not copied",
+            "why": "The file is damaged or is not really a photo."} in failed["files"]
     assert TestClient(app, headers=HEADERS).post("/api/retry").status_code == 401
 
     app.state.contents.engine = Contents()

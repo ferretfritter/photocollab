@@ -12,7 +12,8 @@ from typing import Callable, NamedTuple
 from . import history
 from .background import Job
 from .db import Database
-from .library import Library, Refused, _why
+from .library import Library, Refused
+from .problems import explain, technical
 
 log = logging.getLogger("photocollab")
 
@@ -65,7 +66,7 @@ class Tasks(Job):
     returns more photos if some turned up meanwhile.
     """
 
-    problem = "Your changes stopped early and will be tried again. The container log has the details."
+    problem = "Your changes stopped early and will be tried again."
 
     def __init__(self, db: Database, library: Library, steps: dict[str, Callable], last: dict[str, Callable]):
         super().__init__()
@@ -118,7 +119,7 @@ class Tasks(Job):
         """Try the photos again that something went wrong with."""
         if self._finished(con, task_id)["closed"]:
             raise Refused("That was closed or undone.")
-        con.execute("UPDATE task_items SET state = ?, problem = NULL WHERE task_id = ? AND state = ?", (WAITING, task_id, FAILED))
+        con.execute("UPDATE task_items SET state = ?, problem = NULL, details = NULL, failed_at = NULL WHERE task_id = ? AND state = ?", (WAITING, task_id, FAILED))
         con.execute("UPDATE tasks SET finished_at = NULL WHERE id = ?", (task_id,))
 
     @staticmethod
@@ -159,8 +160,8 @@ class Tasks(Job):
         except Exception as error:  # the other photos can still be done, and the owner is told about this one
             log.warning("Could not do a photo of a task (%s): %s", task["kind"], error, exc_info=not isinstance(error, Refused))
             with self.db.write() as con:
-                con.execute("UPDATE task_items SET state = ?, problem = ? WHERE task_id = ? AND position = ?",
-                            (FAILED, _why(str(error)[:500] or type(error).__name__), *where))
+                con.execute("UPDATE task_items SET state = ?, problem = ?, details = ?, failed_at = ? WHERE task_id = ? AND position = ?",
+                            (FAILED, explain(error), technical(error), time.time(), *where))
         return True
 
     @staticmethod
@@ -177,6 +178,13 @@ class Tasks(Job):
                 con.execute("UPDATE tasks SET finished_at = ? WHERE id = ? AND finished_at IS NULL", (time.time(), task["id"]))
 
     # ---- showing them ----------------------------------------------------
+
+    @staticmethod
+    def failed(con, task_id: int, limit: int = -1) -> list[dict]:
+        """The photos of a task that something went wrong with."""
+        return [{"kind": "task", "ref": f"{task_id}:{row['position']}", "file": row["name"] or "A photo that is gone", "why": row["problem"]}
+                for row in con.execute("SELECT position, name, problem FROM task_items LEFT JOIN photos ON photos.id = photo_id"
+                                       " WHERE task_id = ? AND state = ? ORDER BY position LIMIT ?", (task_id, FAILED, limit))]
 
     def shown(self, con) -> list[dict]:
         """The tasks that are being done or waiting, and the ones that ended a while ago, for the owner's page."""
@@ -196,9 +204,7 @@ class Tasks(Job):
             result.append({
                 "id": task["id"], "doing": doing.format(_photos(total)), "said": ("Stopped. " if task["stopped"] else "") + said if finished else None,
                 "done": total - counts.get(WAITING, 0), "total": total, "file": file and file["name"], "failed": failed,
-                "problems": [{"file": row["name"] or "A photo that is gone", "why": row["problem"]} for row in con.execute(
-                    "SELECT name, problem FROM task_items LEFT JOIN photos ON photos.id = photo_id WHERE task_id = ? AND state = ?"
-                    " ORDER BY position LIMIT 20", (task["id"], FAILED))] if failed else [],
+                "problems": self.failed(con, task["id"], 20) if failed else [],
                 "can_stop": not finished and task["kind"] in STOPPABLE,
                 "can_undo": finished and changed > 0 and task["kind"] in UNDOABLE})
         return result[::-1]
