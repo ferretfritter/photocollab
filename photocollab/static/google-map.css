@@ -1,1 +1,5 @@
-html, body, #map { height: 100%; margin: 0; }
+html, body { height: 100%; margin: 0; }
+body { display: flex; gap: 14px; }
+#map, #street { flex: 1; min-width: 0; min-height: 0; border-radius: 7px; overflow: hidden; }
+body:not(.split) #street { display: none; }
+@media (max-width: 640px) { body { flex-direction: column; } }

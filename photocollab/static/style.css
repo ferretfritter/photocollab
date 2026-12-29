@@ -284,16 +284,19 @@ img.map { object-fit: cover; }
 dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 22px; border: 0; border-radius: 12px; background: var(--paper); color: inherit; }
 .pin-map { width: min(900px, calc(100vw - 32px)); }
 .pin-map .canvas { height: min(48dvh, 520px); border: 1px solid var(--line); border-radius: 8px; background: var(--sea); font: inherit; z-index: 0; }
-.find-location .canvas { height: min(36dvh, 420px); }
+.find-location { width: min(1700px, calc(100vw - 32px)); }
+.find-location .canvas { height: min(48dvh, 640px); }
+.find-location .canvas.both { border: 0; background: none; }
 .pin-map iframe { display: block; width: 100%; height: 100%; border: 0; border-radius: 7px; }
-.pin-map .asked { display: flex; gap: 14px; align-items: flex-start; }
-.pin-map .asked img { width: min(34%, 240px); max-height: 240px; object-fit: contain; border-radius: 6px; }
-.pin-map .asked .stack { flex: 1; min-width: 0; }
-.comparing .asked > img { display: none; }
-.beside { display: flex; flex-wrap: wrap; gap: 10px; }
-.beside figure { flex: 1 1 260px; max-width: calc(min(56dvh, 560px) * var(--wide)); margin: 0; }
-.beside :is(img, iframe) { display: block; width: 100%; height: auto; aspect-ratio: var(--shape); border: 0; border-radius: 6px; object-fit: contain; background: var(--sea); }
-.beside figcaption { margin-top: 3px; }
+.pin-map .asked { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.pin-map .asked img { width: 100%; height: min(48dvh, 640px); object-fit: contain; border-radius: 6px; background: var(--well); }
+.pin-map .above { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; }
+.pin-map .above .goto { flex: 1 1 260px; }
+@media (max-width: 720px) {
+  .pin-map .asked { grid-template-columns: minmax(0, 1fr); }
+  .pin-map .asked img { order: -1; height: auto; max-height: 48dvh; }
+  .find-location .canvas.both { height: 84dvh; }
+}
 .pin-map .goto { position: relative; }
 .pin-map .goto .results { position: absolute; z-index: 1; right: 0; left: 0; margin-top: 4px; background: var(--paper); }
 .pin-map .goto .results:empty { display: none; }

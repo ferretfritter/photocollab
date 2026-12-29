@@ -254,11 +254,14 @@ from OpenStreetMap, such as `https://tiles.example.org/{z}/{x}/{y}.png`.
 of what points to that place, how sure Claude is, a link to Google Maps and a map with the pin. Accept it, or put the pin
 somewhere else and use that. Only the owner can ask, and nothing is saved to the photo until then.
 
-With a key for Google Maps, as described above, it also has **Satellite** and **Street View**. Street View is shown beside the
-photo, facing the way that Claude thinks the photo was taken, to check the answer by eye. It is the Street View closest to
-where the photographer stood, so it can be some way off, and years newer than the photo. Google
-[does not charge](https://developers.google.com/maps/billing-and-pricing/pricing) for this way of showing it. Google then
-gets the coordinates and the direction, but not the photo. Without that key there is a link to the same view in Google Maps.
+With a key for Google Maps, as described above, it shows **Satellite** pictures with **Street View** beside them. Street
+View opens facing the way that Claude thinks the photo was taken, to check the answer by eye. It is the one closest to
+where the photographer stood, so it can be some way off, and years newer than the photo. Walk around in it, or drag the yellow
+arrow on the map, and **Pin the photo here** when you found the spot. Google gets the coordinates, but not the photo.
+
+Each time the window opens with Street View counts once at Google, however much you walk around. 5,000 a month
+are free, and after that 1,000 cost $14 ([prices](https://developers.google.com/maps/billing-and-pricing/pricing), December 2026).
+The **Street View** button turns it off. Without a key there are links to the same views in Google Maps.
 
 To connect it:
 
