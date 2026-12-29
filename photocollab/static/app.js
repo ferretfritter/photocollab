@@ -375,6 +375,7 @@ function title() {
   if (state.view === 'place') return state.value;
   if (state.view === 'unplaced') return groupName(state.value);
   if (state.view === 'person') return state.library.people.find((p) => p.id === +state.value)?.name ?? 'Person';
+  if (state.view === 'decade') return state.value + 's';
   return state.view === 'year' ? state.value : TITLES()[state.view];
 }
 
@@ -551,21 +552,21 @@ function renderNav() {
     face && faceImage(face), h('span.name', {}, text), fresh > 0 && h('span.count.hot', {}, `${fresh.toLocaleString()} new`), h('span.count' + (hot && count ? '.hot' : ''), {}, count.toLocaleString()));
   const section = (heading, items, extra) => (items.length || extra) && h('section', {}, h('.heading', {}, heading, extra), items);
   const page = (text, count, view, inside) => { const node = item(text, count, view); if (!state.q && inside.includes(state.view)) node.setAttribute('aria-current', 'true'); return node; };
-  // A list that opens and closes. Closed, it still shows the entry being looked at.
-  const fold = (kind, text, count, items, start = 'no') => {
+  // A list that opens and closes. Closed, it still shows the entry being looked at. With an `entry` of its own, only the arrow opens it.
+  const fold = (text, items, { start = 'no', entry } = {}) => {
     const open = isOpen(text, start), id = 'list-' + text.toLowerCase(), current = (node) => node.getAttribute('aria-current') === 'true';
-    return [h(`button.${kind}.fold`, { type: 'button', 'aria-expanded': String(open), 'aria-controls': id, onclick: () => { localStorage.setItem('open ' + text, open ? 'no' : 'yes'); renderNav(); $(`[aria-controls="${id}"]`).focus(); } },
-      h('span.name', {}, text), count > 0 && h('span.count', {}, count.toLocaleString())),
-    h('div', { id }, open ? items : items.flatMap((node) => [node, ...node.querySelectorAll('.nav')]).filter(current))];
+    const opener = h(`button.${entry ? 'arrow' : 'heading'}.fold`, { type: 'button', 'aria-label': entry ? `Years in the ${text}` : null, 'aria-expanded': String(open), 'aria-controls': id, onclick: () => { localStorage.setItem('open ' + text, open ? 'no' : 'yes'); renderNav(); $(`[aria-controls="${id}"]`).focus(); } },
+      h('span.name', {}, entry ? '' : text));
+    return [entry ? h('.entry', {}, opener, entry) : opener, h('div', { id }, open ? items : items.flatMap((node) => [node, ...node.querySelectorAll('.nav')]).filter(current))];
   };
   const decades = new Map();
-  for (const y of lib.years) { const name = `${Math.floor(y.year / 10)}0s`; decades.set(name, [...(decades.get(name) || []), y]); }
+  for (const y of lib.years) { const first = Math.floor(y.year / 10) * 10; decades.set(first, [...(decades.get(first) || []), y]); }
   nav.replaceChildren(button('Close', () => $('.left').classList.remove('open'), 'button.phone'),
     h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), (lib.comments > 0 || lib.new > 0 || state.view === 'comments') && item('Comments', lib.comments, 'comments', '', false, null, lib.new), isOwner() && (lib.deleted > 0 || state.view === 'deleted') && item(TITLES().deleted, lib.deleted, 'deleted'), lib.resets > 0 && h('button.nav', { type: 'button', onclick: () => openSettings('users') }, h('span.name', {}, 'Forgot their password'), h('span.count.hot', {}, lib.resets.toLocaleString()))),
     h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face', 'unnamed']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced', 'placeless']), isOwner() && lib.events !== null && page('Events', lib.events, 'events', ['events', 'event'])),
     section('Albums', lib.albums.map((a) => item(albumTitle(a), a.count, 'album', a.id, false, null, a.new)), mayMakeAlbums() && button('New album', () => newAlbum(), 'link')) || '',
-    lib.years.length ? h('section', {}, fold('heading', 'Years', 0, [...decades].map(([name, years]) => h('.decade', {},
-      fold('nav', name, years.reduce((sum, y) => sum + y.count, 0), years.map((y) => item(String(y.year), y.count, 'year', y.year))))), 'yes')) : '');
+    lib.years.length ? h('section', {}, fold('Years', [...decades].map(([first, years]) => h('.decade', {},
+      fold(first + 's', years.map((y) => item(String(y.year), y.count, 'year', y.year)), { entry: item(first + 's', years.reduce((sum, y) => sum + y.count, 0), 'decade', first) }))), { start: 'yes' })) : '');
   nav.scrollTop = top;
   renderTasks();
 }

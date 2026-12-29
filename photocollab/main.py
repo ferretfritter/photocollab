@@ -789,6 +789,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             extra = {"all": "1", "review": PENDING, "comments": TALKED, "undated": "p.date IS NULL", "placeless": "p.location IS NULL",
                      "album": f"p.id IN (SELECT photo_id FROM album_photos JOIN albums ON albums.id = album_id WHERE album_id = ? AND {listed(user)})",
                      "year": "p.year = ?",
+                     "decade": "p.year / 10 = ? / 10",  # 1960 for the 1960s
                      "person": "p.id IN (SELECT photo_id FROM photo_people WHERE person_id = ?)",
                      "face": "p.id IN (SELECT photo_id FROM faces WHERE NOT hidden AND group_id ="
                              " (SELECT group_id FROM faces WHERE id = ?))"}.get(view)
