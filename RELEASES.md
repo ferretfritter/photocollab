@@ -2,6 +2,16 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.67 (2026-12-29)
+
+### Changed
+- Folders that PhotoCollab emptied in the import folder are removed about a minute after the last file arrived, instead of after an
+  hour. As long as files are still being copied in, no folder is removed.
+
+### Fixed
+- An emptied folder is also removed if only hidden files that computers make are left in it, such as `.DS_Store` from a Mac, and if
+  PhotoCollab was started again after it was emptied.
+
 ## 0.9.66 (2026-12-29)
 
 ### Changed

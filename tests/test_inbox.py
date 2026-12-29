@@ -186,16 +186,88 @@ def test_a_chosen_folder_inside_the_photo_folder(site):
     assert left(chosen) == []
 
 
-def test_emptied_folders_are_removed_later(site, drop, monkeypatch):
+@pytest.fixture
+def clock(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    return now
+
+
+def test_emptied_folders_are_removed_once_nothing_arrives(site, drop, clock):
     make_photo(drop / "box/1/a.jpg", 100)
     make_photo(drop / "other/a.jpg", 110)
     (drop / "other/notes.txt").write_text("keep")
     (drop / "mine").mkdir()
+    for name in ("box/.DS_Store", "box/1/.DS_Store", "box/1/._a.jpg", "box/1/Thumbs.db", "mine/.DS_Store", "other/.DS_Store"):
+        (drop / name).write_bytes(b"x")
+    assert look(site)["inbox"]["others"] == 1
+    (drop / "big.mov").write_bytes(b"x")
+    for _ in range(10):  # a file that is copied for a long time, in another folder
+        clock[0] += 50
+        with (drop / "big.mov").open("ab") as file:
+            file.write(b"x")
+        look(site)
+        assert (drop / "box/1").is_dir()
+    clock[0] += 59
     look(site)
     assert (drop / "box/1").is_dir()
-    monkeypatch.setattr(module, "EMPTY", -1)
+    clock[0] += 1
     look(site)
-    assert not (drop / "box").exists() and (drop / "mine").is_dir() and left(drop) == ["other/notes.txt"]
+    assert not (drop / "box").exists() and left(drop) == ["big.mov", "mine/.DS_Store", "other/.DS_Store", "other/notes.txt"]
+    (drop / "other/notes.txt").unlink()
+    look(site)
+    assert not (drop / "other").exists() and (drop / "mine").is_dir()
+
+
+def test_a_new_folder_keeps_the_emptied_ones(site, drop, clock):
+    make_photo(drop / "box/a.jpg", 100)
+    look(site)
+    clock[0] += 59
+    (drop / "box/2").mkdir()
+    look(site)
+    clock[0] += 59
+    look(site)
+    assert (drop / "box/2").is_dir()
+    clock[0] += 1
+    look(site)
+    assert (drop / "box/2").is_dir()  # nothing was in it yet
+
+
+def test_what_arrives_while_photos_are_moved_keeps_the_folders(site, drop, clock, monkeypatch):
+    make_photo(drop / "box/a.jpg", 100)
+    add = site.app.state.library.add
+
+    def slow(*args, **more):
+        clock[0] += 500
+        (drop / "film.mov").write_bytes(b"x")
+        return add(*args, **more)
+    monkeypatch.setattr(site.app.state.library, "add", slow)
+    look(site)
+    look(site)
+    assert left(drop) == ["film.mov"] and (drop / "box").is_dir()
+    clock[0] += 60
+    look(site)
+    assert not (drop / "box").exists()
+
+
+def test_folders_emptied_before_a_restart_are_removed(site, drop, clock, tmp_path):
+    make_photo(drop / "box/1/a.jpg", 100)
+    (drop / "twins").mkdir()
+    shutil.copy(site.source / "copy/again.jpg", drop / "twins/one.jpg")
+    look(site)
+    (drop / "mine").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / ".DS_Store").write_bytes(b"x")
+    (drop / "twins").rmdir()
+    (drop / "twins").symlink_to(outside)
+    app = create_app(Config(source=site.source, data=site.data, scan_minutes=0))
+    app.state.inbox.look(threading.Event())
+    assert (drop / "box/1").is_dir()
+    clock[0] += 60
+    app.state.inbox.look(threading.Event())
+    assert not (drop / "box").exists() and (drop / "mine").is_dir() and (outside / ".DS_Store").exists()
+    assert left(drop) == ["Not imported/Already in PhotoCollab/twins/one.jpg"]
 
 
 def test_a_photo_is_never_filed_over_an_unknown_file(site, drop):
