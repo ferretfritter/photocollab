@@ -22,6 +22,22 @@ The newest release is first. The version that is running is shown at the bottom 
   you open them, together with **Set a new password**. A password that is in use cannot be shown, because PhotoCollab only
   keeps a scrambled form of it that cannot be turned back.
 
+## 0.9.45 (2026-12-29)
+
+### New
+- Users now see **their own changes at once**, as if they were final: the date, place, people and description of a photo, on
+  every page and in searches. For you and for others nothing changes until you approve. Other users see that a
+  change is waiting for the owner, and the user can take it back with **Undo**.
+- **Changes to review** now has everything that users change, also in albums: a new name, new details, photos added
+  or taken out, and deleting the album. For an album you can also approve only some of the photos.
+- If you keep something else than a user entered, they see what you kept, with a short note that says so for 30 days.
+
+### Changed
+- The choices for each change are now **Approve**, **Modify** and **Ignore**.
+- Changing an album always waits for your approval, also if only its maker sees it. An album that waits is no
+  longer hidden from others: they see it as it was. Making a new album, comments and messages do not wait.
+- Two users can enter the same name for a photo. Approving one answers both.
+
 ## 0.9.44 (2026-12-29)
 
 ### New

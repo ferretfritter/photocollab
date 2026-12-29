@@ -53,11 +53,10 @@ CREATE TABLE IF NOT EXISTS family (
   person_id INTEGER NOT NULL REFERENCES people ON DELETE CASCADE, other_id INTEGER NOT NULL REFERENCES people ON DELETE CASCADE,
   kind TEXT NOT NULL, PRIMARY KEY (person_id, other_id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS family_other ON family (other_id);
--- An album with a `user_id` was made by that user. It never gives anyone a photo that is not shared with them. When its
--- maker changes it, it is not `approved` until the owner saves its settings, and others do not see it meanwhile.
+-- An album with a `user_id` was made by that user. It never gives anyone a photo that is not shared with them.
 CREATE TABLE IF NOT EXISTS albums (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE, created_at REAL NOT NULL, details TEXT NOT NULL DEFAULT '',
-  user_id INTEGER REFERENCES users, approved INTEGER NOT NULL DEFAULT 1);
+  user_id INTEGER REFERENCES users);
 CREATE TABLE IF NOT EXISTS album_photos (
   album_id INTEGER NOT NULL REFERENCES albums ON DELETE CASCADE,
   photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE, PRIMARY KEY (album_id, photo_id));
@@ -71,6 +70,14 @@ CREATE TABLE IF NOT EXISTS suggestions (
   value TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'declined', 'note')),
   created_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS suggestions_photo ON suggestions (photo_id, status);
+-- What the maker of an album changed in it after making it, which waits for the owner; see review.py. The kinds are name,
+-- details, add and remove (a photo), and delete.
+CREATE TABLE IF NOT EXISTS album_changes (
+  id INTEGER PRIMARY KEY, album_id INTEGER NOT NULL REFERENCES albums ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users, kind TEXT NOT NULL,
+  photo_id INTEGER REFERENCES photos ON DELETE CASCADE, value TEXT, status TEXT NOT NULL DEFAULT 'pending',
+  created_at REAL NOT NULL, answered_at REAL);
+CREATE INDEX IF NOT EXISTS album_changes_album ON album_changes (album_id, status);
 -- What people say to each other about a photo or an album; see comments.py. No number is used twice, so that `last` in
 -- `comment_reads`, the newest comment that a user has seen there, stays right after one is deleted.
 CREATE TABLE IF NOT EXISTS comments (
@@ -145,7 +152,8 @@ ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "e
                    "deleted": "REAL",
                    "layout": "TEXT NOT NULL DEFAULT 'right'"},  # where a photo's details are: right or below
          "suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL",
-                         "everywhere": "INTEGER NOT NULL DEFAULT 0"},
+                         "everywhere": "INTEGER NOT NULL DEFAULT 0",
+                         "asked": "TEXT", "answered_at": "REAL"},  # what the user entered, and when the owner decided
          "albums": {"details": "TEXT NOT NULL DEFAULT ''"},
          "faces": dict.fromkeys(("unseen", "quiet"), "INTEGER NOT NULL DEFAULT 0"),
          **dict.fromkeys(("changes", "tasks"), {"action_id": "INTEGER"}),  # see history.py
@@ -200,7 +208,7 @@ class Database:
             made = con.execute("SELECT sql FROM sqlite_master WHERE name = 'albums'").fetchone()["sql"]
             if "UNIQUE" in made:  # two users may each have an album with the same name
                 con.execute("CREATE TABLE albums_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE,"
-                            " created_at REAL NOT NULL, details TEXT NOT NULL DEFAULT '', user_id INTEGER REFERENCES users, approved INTEGER NOT NULL DEFAULT 1)")
+                            " created_at REAL NOT NULL, details TEXT NOT NULL DEFAULT '', user_id INTEGER REFERENCES users)")
                 con.execute("INSERT INTO albums_new (id, name, created_at, details) SELECT id, name, created_at, details FROM albums")
                 con.execute("DROP TABLE albums")
                 con.execute("ALTER TABLE albums_new RENAME TO albums")

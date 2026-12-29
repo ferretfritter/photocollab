@@ -27,9 +27,9 @@ ACTIONS = {
     "add_user": "Added a user", "change_user": "Changed a user", "delete_user": "Deleted a user",
     "forgot_password": "Asked for a new password without signing in", "make_reset_link": "Made a link to set a new password",
     "ignore_reset": "Ignored that someone asked for a new password", "reset_password": "Set a new password with a link",
-    "suggest": "Made a suggestion", "withdraw": "Withdrew a suggestion",
+    "suggest": "Changed something about a photo", "withdraw": "Took back a change to a photo",
     "add_comment": "Wrote a comment", "delete_comment": "Deleted their comment",
-    "decide": "Approved or declined a suggestion", "approve_all": "Approved the suggestions for a photo",
+    "decide": "Approved or ignored a change", "approve_all": "Approved the changes to a photo",
     "change_photos": "Changed photos", "change_many": "Changed many photos", "undo": "Undid a change",
     "tend_task": "Undid, stopped, tried again or closed a change of many photos",
     "delete_photos": "Deleted photos", "restore_photos": "Restored photos", "erase_photos": "Deleted photos for good",
@@ -42,6 +42,7 @@ ACTIONS = {
     "rename_person": "Renamed a person", "set_birth_date": "Set a birth date", "set_death_date": "Set a death date",
     "set_family": "Set someone's family", "set_details": "Set someone's details",
     "add_album": "Made an album", "change_album": "Changed an album", "delete_album": "Deleted an album",
+    "withdraw_album": "Took back changes to an album", "decide_album": "Approved or ignored changes to an album",
     "start_chat": "Started a conversation", "send_message": "Sent a message", "delete_message": "Took back a message",
     "change_chat": "Changed a group conversation", "leave_chat": "Left a group conversation",
     "event_done": "Answered an event", "event_again": "Took back the answer to an event",
@@ -53,7 +54,7 @@ BY_ITSELF = {"import": "Copied in photos and read their files", "faces": "Found 
 
 # The tables whose changes are kept, with the columns that are not: those that follow from others, and technical ones.
 KEPT = {"users": {"created_at"}, "people": set(), "photo_people": set(), "family": set(), "albums": {"created_at"},
-        "album_photos": set(), "album_users": set(), "suggestions": set(), "comments": set(), "deleted": set(),
+        "album_photos": set(), "album_users": set(), "suggestions": set(), "album_changes": set(), "comments": set(), "deleted": set(),
         "face_rejects": set(), "event_answers": set(),
         "chats": {"created_at"}, "chat_users": {"read_id"}, "chat_messages": {"at"},
         "photos": {"sha256", "name", "width", "height", "date_label", "taken", "year", "added_at", "modified_at", "location_label",
