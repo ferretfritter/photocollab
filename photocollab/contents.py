@@ -12,7 +12,7 @@ import numpy as np
 from PIL import Image
 from tokenizers import Tokenizer
 
-from . import models
+from . import models, problems
 from .background import Job, ahead, workers
 from .config import Config
 from .db import Database
@@ -67,7 +67,7 @@ class Engine:
 class ContentFinder(Job):
     """Keeps a vector of what every photo shows, and searches them."""
 
-    problem = "Looking at what photos show stopped and will be tried again. The container log has the details."
+    problem = "Looking at what photos show stopped and will be tried again."
 
     def __init__(self, config: Config, db: Database, library: Library):
         super().__init__()
@@ -100,15 +100,17 @@ class ContentFinder(Job):
                 if stopping and stopping.is_set():
                     return
                 self.status["file"] = photo["path"]
-                look = problem = None
+                look = problem = failed = None
                 try:
                     look = looking.result().tobytes()
                 except Exception as error:
-                    problem = str(error)[:500] or type(error).__name__
+                    failed, problem = error, str(error)[:500] or type(error).__name__
                     log.warning("Could not look at what %s shows: %s", photo["path"], problem)
                 with self.db.write() as con:
                     con.execute("INSERT OR REPLACE INTO contents SELECT id, ?, ?, ? FROM photos WHERE id = ?",
                                 (models.PICTURES, look, problem, photo["id"]))
+                    if failed and con.execute("SELECT 1 FROM photos WHERE id = ?", (photo["id"],)).fetchone():
+                        problems.keep(con, "contents", photo["id"], failed, photo["id"])
                 self.status["done"] += 1
                 self.status["processor"] = self.engine.processor
 

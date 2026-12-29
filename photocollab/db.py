@@ -4,7 +4,7 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import history
+from . import history, problems
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -48,11 +48,10 @@ CREATE TABLE IF NOT EXISTS family (
   person_id INTEGER NOT NULL REFERENCES people ON DELETE CASCADE, other_id INTEGER NOT NULL REFERENCES people ON DELETE CASCADE,
   kind TEXT NOT NULL, PRIMARY KEY (person_id, other_id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS family_other ON family (other_id);
--- An album with a `user_id` was made by that user. It never gives anyone a photo that is not shared with them. When its
--- maker changes it, it is not `approved` until the owner saves its settings, and others do not see it meanwhile.
+-- An album with a `user_id` was made by that user. It never gives anyone a photo that is not shared with them.
 CREATE TABLE IF NOT EXISTS albums (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE, created_at REAL NOT NULL,
-  user_id INTEGER REFERENCES users, approved INTEGER NOT NULL DEFAULT 1);
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE, created_at REAL NOT NULL, details TEXT NOT NULL DEFAULT '',
+  user_id INTEGER REFERENCES users);
 CREATE TABLE IF NOT EXISTS album_photos (
   album_id INTEGER NOT NULL REFERENCES albums ON DELETE CASCADE,
   photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE, PRIMARY KEY (album_id, photo_id));
@@ -66,6 +65,27 @@ CREATE TABLE IF NOT EXISTS suggestions (
   value TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'declined', 'note')),
   created_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS suggestions_photo ON suggestions (photo_id, status);
+-- What the maker of an album changed in it after making it, which waits for the owner; see review.py. The kinds are name,
+-- details, add and remove (a photo), and delete.
+CREATE TABLE IF NOT EXISTS album_changes (
+  id INTEGER PRIMARY KEY, album_id INTEGER NOT NULL REFERENCES albums ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users, kind TEXT NOT NULL,
+  photo_id INTEGER REFERENCES photos ON DELETE CASCADE, value TEXT, status TEXT NOT NULL DEFAULT 'pending',
+  created_at REAL NOT NULL, answered_at REAL);
+CREATE INDEX IF NOT EXISTS album_changes_album ON album_changes (album_id, status);
+-- What people say to each other about a photo or an album; see comments.py. No number is used twice, so that `last` in
+-- `comment_reads`, the newest comment that a user has seen there, stays right after one is deleted.
+CREATE TABLE IF NOT EXISTS comments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, photo_id INTEGER REFERENCES photos ON DELETE CASCADE,
+  album_id INTEGER REFERENCES albums ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users, text TEXT NOT NULL,
+  created_at REAL NOT NULL, reply_to INTEGER REFERENCES comments ON DELETE SET NULL,
+  CHECK ((photo_id IS NULL) != (album_id IS NULL)));
+CREATE INDEX IF NOT EXISTS comments_photo ON comments (photo_id);
+CREATE INDEX IF NOT EXISTS comments_album ON comments (album_id);
+CREATE INDEX IF NOT EXISTS comments_reply ON comments (reply_to);
+CREATE TABLE IF NOT EXISTS comment_reads (
+  user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, place TEXT NOT NULL, place_id INTEGER NOT NULL,
+  last INTEGER NOT NULL, PRIMARY KEY (user_id, place, place_id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS changes (
   id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
   before TEXT NOT NULL, created_at REAL NOT NULL);
@@ -105,6 +125,19 @@ CREATE TABLE IF NOT EXISTS face_rejects (
 CREATE INDEX IF NOT EXISTS faces_photo ON faces (photo_id);
 CREATE INDEX IF NOT EXISTS faces_group ON faces (group_id);
 CREATE INDEX IF NOT EXISTS faces_person ON faces (person_id);
+-- A conversation between users; see chats.py. `pair` has the numbers of the two people if it is not a group, so that they have only one.
+CREATE TABLE IF NOT EXISTS chats (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL DEFAULT '', pair TEXT UNIQUE, created_at REAL NOT NULL);
+-- Who is in it. They see the messages after `since_id`, and have read those up to `read_id`.
+CREATE TABLE IF NOT EXISTS chat_users (
+  chat_id INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+  since_id INTEGER NOT NULL DEFAULT 0, read_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (chat_id, user_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS chat_users_user ON chat_users (user_id);
+-- No number is used twice, because what someone has read is kept by number.
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users, text TEXT NOT NULL, at REAL NOT NULL, reply_to INTEGER);
+CREATE INDEX IF NOT EXISTS chat_messages_chat ON chat_messages (chat_id, id);
 """
 # Columns added to tables that older versions already made.
 ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "email"), "TEXT NOT NULL DEFAULT ''"),
@@ -113,9 +146,12 @@ ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "e
                    "all_photos": "INTEGER NOT NULL DEFAULT 0",  # sees every photo, not only those in shared albums
                    "layout": "TEXT NOT NULL DEFAULT 'right'"},  # where a photo's details are: right or below
          "suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL",
-                         "everywhere": "INTEGER NOT NULL DEFAULT 0"},
+                         "everywhere": "INTEGER NOT NULL DEFAULT 0",
+                         "asked": "TEXT", "answered_at": "REAL"},  # what the user entered, and when the owner decided
+         "albums": {"details": "TEXT NOT NULL DEFAULT ''"},
          "faces": dict.fromkeys(("unseen", "quiet"), "INTEGER NOT NULL DEFAULT 0"),
          **dict.fromkeys(("changes", "tasks"), {"action_id": "INTEGER"}),  # see history.py
+         "task_items": {"details": "TEXT", "failed_at": "REAL"},  # the error itself, and when it happened
          "people": {"born": "TEXT", "died": "TEXT", "description": "TEXT NOT NULL DEFAULT ''", "links": "TEXT NOT NULL DEFAULT '[]'"},
          "photos": {"location": "TEXT", "location_label": "TEXT NOT NULL DEFAULT ''",
                     "location_checked": "INTEGER NOT NULL DEFAULT 0", "people_found": "TEXT", "regions_found": "TEXT",
@@ -129,7 +165,7 @@ class Database:
         self.lock = threading.RLock()
         with self.read() as con:
             con.execute("PRAGMA journal_mode = WAL")
-            con.executescript(SCHEMA + history.SCHEMA)
+            con.executescript(SCHEMA + problems.SCHEMA + history.SCHEMA)
             self._migrate(con)
             self.triggers = history.triggers(con)
 
@@ -155,11 +191,19 @@ class Database:
                 con.execute("DROP TABLE suggestions")
                 con.execute("ALTER TABLE suggestions_new RENAME TO suggestions")
                 con.execute("CREATE INDEX suggestions_photo ON suggestions (photo_id, status)")
+            # Comments used to be suggestions. What the owner had not seen yet is still new, and everything else was read.
+            con.execute("INSERT INTO comments (photo_id, user_id, text, created_at) SELECT photo_id, user_id, json_extract(value, '$'),"
+                        " created_at FROM suggestions WHERE kind = 'comment' ORDER BY id")
+            con.execute("INSERT OR IGNORE INTO comment_reads SELECT users.id, 'photo', photo_id, max(comments.id) FROM comments, users"
+                        " WHERE photo_id IN (SELECT photo_id FROM suggestions WHERE kind = 'comment') AND (role != 'owner' OR photo_id"
+                        " NOT IN (SELECT photo_id FROM suggestions WHERE kind = 'comment' AND status = 'pending'))"
+                        " GROUP BY users.id, photo_id")
+            con.execute("DELETE FROM suggestions WHERE kind = 'comment'")
             made = con.execute("SELECT sql FROM sqlite_master WHERE name = 'albums'").fetchone()["sql"]
             if "UNIQUE" in made:  # two users may each have an album with the same name
                 con.execute("CREATE TABLE albums_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE,"
-                            " created_at REAL NOT NULL, user_id INTEGER REFERENCES users, approved INTEGER NOT NULL DEFAULT 1)")
-                con.execute("INSERT INTO albums_new (id, name, created_at) SELECT id, name, created_at FROM albums")
+                            " created_at REAL NOT NULL, details TEXT NOT NULL DEFAULT '', user_id INTEGER REFERENCES users)")
+                con.execute("INSERT INTO albums_new (id, name, created_at, details) SELECT id, name, created_at, details FROM albums")
                 con.execute("DROP TABLE albums")
                 con.execute("ALTER TABLE albums_new RENAME TO albums")
             con.execute("CREATE UNIQUE INDEX IF NOT EXISTS albums_name ON albums (ifnull(user_id, 0), name)")

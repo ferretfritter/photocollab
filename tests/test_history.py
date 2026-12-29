@@ -4,8 +4,8 @@ import time
 
 import numpy as np
 
-from photocollab import history, locate
-from tests.test_app import detail, suggest
+from photocollab import history, locate, review
+from tests.test_app import comment, detail, suggest
 from tests.test_faces import JUN, MARY, faces, like, site  # noqa: F401
 
 BOX = {"x": .7, "y": .6, "w": .2, "h": .3}
@@ -88,8 +88,11 @@ def steps(site):
     yield "decide", owner, lambda: do(site, owner, "post", f"suggestions/{last(site, 'suggestions')}/decide", {"approve": True})
     yield "undo", owner, lambda: do(site, owner, "post", "undo", {"ids": [last(site, "changes")]})
     yield "decide", owner, lambda: do(site, owner, "post", f"suggestions/{last(site, 'suggestions')}/decide", {"approve": False})
-    yield "suggest", carol, lambda: do(site, carol, "post", f"photos/{two}/suggestions/comment", {"value": "At the lake"})
+    yield "suggest", carol, lambda: do(site, carol, "post", f"photos/{two}/suggestions/description", {"value": "At the lake"})
     yield "withdraw", carol, lambda: do(site, carol, "delete", f"suggestions/{last(site, 'suggestions')}")
+    yield "add_comment", carol, lambda: do(site, carol, "post", f"photos/{two}/comments", {"text": "Who is this?"})
+    yield "add_comment", owner, lambda: do(site, owner, "post", f"photos/{two}/comments", {"text": "Jun", "reply_to": last(site, "comments")})
+    yield "delete_comment", carol, lambda: do(site, carol, "delete", f"comments/{last(site, 'comments') - 1}")
     yield "download", carol, lambda: carol.get(f"/api/photos/{one}/file").raise_for_status()
     face = lambda photo, at=0: faces(owner, photo)[at]["id"]
     yield "suggest", carol, lambda: do(site, carol, "post", f"photos/{two}/suggestions/person", {"value": "Jun", "face": face(two, 1)})
@@ -124,11 +127,36 @@ def steps(site):
     yield "set_family", owner, lambda: do(site, owner, "put", f"people/{person('Mary')}/family", {"family": [{"name": "Jun", "kind": "sibling"}]})
     yield "rename_person", owner, lambda: do(site, owner, "patch", f"people/{person('Mary')}", {"name": "Maria"})
     yield "rename_person", owner, lambda: do(site, owner, "patch", f"people/{person('Maria')}", {"name": "Jun"})
+    yield "add_album", carol, lambda: do(site, carol, "post", "albums", {"name": "Mine", "add": [one]})
+    mine = lambda: last(site, "albums")
+    yield "change_album", carol, lambda: do(site, carol, "patch", f"albums/{mine()}", {"name": "Ours", "add": [two], "remove": [one]})
+    yield "withdraw_album", carol, lambda: do(site, carol, "delete", f"albums/{mine()}/changes")
+    yield "change_album", carol, lambda: do(site, carol, "patch", f"albums/{mine()}", {"name": "Ours", "add": [two]})
+    yield "delete_album", carol, lambda: do(site, carol, "delete", f"albums/{mine()}")
+
+    def waiting(*kinds):
+        return [row["id"] for row in rows(site, "SELECT * FROM album_changes WHERE status = 'pending'") if row["kind"] in kinds]
+
+    yield "decide_album", owner, lambda: do(site, owner, "post", f"albums/{mine()}/decide", {
+        "approve": waiting("name", "add"), "ignore": waiting("delete"), "name": "Everyone's"})
     yield "add_album", owner, lambda: do(site, owner, "post", "albums", {"name": "Box 2"})
     yield "change_album", owner, lambda: do(site, owner, "patch", f"albums/{album}", {"name": "Lakes", "add": [three], "remove": [two], "users": []})
     yield "change_user", owner, lambda: do(site, owner, "patch", f"users/{user}", {"albums": [album], "can_comment": False, "all_photos": True, "password": "another one"})
     yield "delete_album", owner, lambda: do(site, owner, "delete", f"albums/{album}")
     yield "add_user", owner, lambda: do(site, owner, "post", "users", {"username": "Ray", "password": "long enough"})
+    group = lambda: last(site, "chats")
+    others = [row["id"] for row in rows(site, "SELECT id FROM users WHERE role = 'relative'")]
+    yield "start_chat", owner, lambda: do(site, owner, "post", "chats", {"users": others, "name": "Reunion", "text": "Hello"})
+    yield "send_message", owner, lambda: do(site, owner, "post", f"chats/{group()}/messages", {"text": "Who comes?"})
+    yield "delete_message", owner, lambda: do(site, owner, "delete", f"chats/{group()}/messages/{last(site, 'chat_messages')}")
+    yield "change_chat", owner, lambda: do(site, owner, "patch", f"chats/{group()}", {"name": "Summer reunion"})
+    yield "leave_chat", owner, lambda: do(site, owner, "post", f"chats/{group()}/leave")
+    yield "login", carol, lambda: do(site, carol, "post", "login", {"username": "Carol", "password": "another one"})  # the owner changed it
+    yield "start_chat", carol, lambda: do(site, carol, "post", "chats", {"users": [1, others[-1]], "name": "Us", "text": "Hi"})
+    yield "send_message", carol, lambda: do(site, carol, "post", f"chats/{group()}/messages", {"text": "Hello?"})
+    yield "delete_message", carol, lambda: do(site, carol, "delete", f"chats/{group()}/messages/{last(site, 'chat_messages')}")
+    yield "change_chat", carol, lambda: do(site, carol, "patch", f"chats/{group()}", {"name": "All of us"})
+    yield "leave_chat", carol, lambda: do(site, carol, "post", f"chats/{group()}/leave")
     yield "event_done", owner, lambda: do(site, owner, "post", "events/done", {"ids": [one, two]})
     yield "event_again", owner, lambda: do(site, owner, "post", "events/again", {"ids": [one, two]})
     yield "delete_photos", owner, lambda: do(site, owner, "post", "photos/delete", {"ids": [one, two]})
@@ -168,6 +196,31 @@ def test_everything_anyone_does_is_kept_and_can_be_taken_back(site, monkeypatch)
     assert done == set(history.ACTIONS), "add a step above for each new action"
 
 
+def test_nothing_a_user_does_is_final_before_the_owner_approves(site, monkeypatch):
+    """The rule of the owner: everything a user changes waits, except what is in review.FREE."""
+    routes = [route for route in site.app.routes if getattr(route, "methods", None) and route.methods - {"GET", "HEAD"}]
+    name_of = lambda call: getattr(call, "__name__", "")
+    for_all = {name_of(route.endpoint) for route in routes if "owner" not in {name_of(d.call) for d in route.dependant.dependencies}}
+    asked = for_all - history.QUESTIONS - {"setup"}  # the first person who sets up the app is the owner
+    assert asked == review.WAITS | set(review.FREE), "a request that users can do either waits for the owner or is in review.FREE"
+    site.finder.look()
+    own = {"users", "comments", "chats", "chat_users", "chat_messages", "suggestions", "album_changes"}  # a user's account, comments and messages, and what waits
+    tried = set()
+    for kind, client, step in steps(site):
+        if client is not site.carol:
+            if kind not in ("find_location", "find_more_faces", "add_face", "recognize_face", "forget_face", "show_faces"):
+                step()
+            continue
+        before, files = everything(site), {p: p.read_bytes() for p in site.library.rglob("*") if p.is_file()}
+        step()
+        after = everything(site)
+        changed = {table for table in after if after[table] != before[table]}
+        assert not changed - own - ({"albums", "album_photos"} if kind == "add_album" else set()), kind
+        assert files == {p: p.read_bytes() for p in site.library.rglob("*") if p.is_file()}, kind
+        tried.add(kind)
+    assert tried >= asked, "add a step above for each request that users can do"
+
+
 def test_every_request_and_table_is_known(site):
     """A new request that changes something belongs in history.ACTIONS, and a new table in history.KEPT, or in the lists beside them."""
     asked = {route.endpoint.__name__ for route in site.app.routes if getattr(route, "methods", None) and route.methods - {"GET", "HEAD"}}
@@ -198,7 +251,7 @@ def test_what_did_not_happen_is_not_kept(site):
     before = last(site, "actions"), last(site, "history")
     photo = site.ids[1]
     assert site.owner.post("/api/photos/change", json={"ids": [photo], "date": {"k": "year", "y": 1}}).status_code == 400
-    assert site.owner.post(f"/api/photos/{photo}/suggestions/comment", json={"value": " "}).status_code == 400
+    assert site.owner.post(f"/api/photos/{photo}/comments", json={"text": " "}).status_code == 400
     assert site.carol.post("/api/photos/delete", json={"ids": [photo]}).status_code == 403
     assert site.carol.post("/api/login", json={"username": "Carol", "password": "wrong password"}).status_code == 401
     assert site.owner.post(f"/api/photos/{photo}/path", json={"value": {"k": "year", "y": 1970}}).status_code == 200  # only a question
@@ -217,13 +270,13 @@ def test_undoing_says_what_it_undid(site):
 def test_no_secrets_and_nothing_about_photos_deleted_for_good(site):
     photo = site.ids[1]
     site.owner.post("/api/photos/change", json={"ids": [photo], "description": "Very private", "add_person": "Zoe"})
-    suggest(site.carol, photo, "comment", "Also private")
+    comment(site.carol, photo, "Also private")
     site.owner.post("/api/photos/delete", json={"ids": [photo]})
     site.owner.post("/api/tasks/erase", json={"ids": [photo]})
     site.app.state.tasks.look()
     kept = rows(site, "SELECT * FROM history JOIN actions ON actions.id = action_id")
     about = [row for row in kept if row["photo_id"] == photo]
-    assert {row["kind"] for row in about} >= {"change_photos", "suggest", "delete_photos", "erase_photos"}
+    assert {row["kind"] for row in about} >= {"change_photos", "add_comment", "delete_photos", "erase_photos"}
     (gone,) = [json.loads(row["before"]) for row in about if row["before"]]
     assert gone["original"] == "1.jpg" and not any(row["after"] for row in about)
     text = json.dumps(kept)

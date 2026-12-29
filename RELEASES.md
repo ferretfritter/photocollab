@@ -12,6 +12,66 @@ The newest release is first. The version that is running is shown at the bottom 
 - The search field is now in the middle at the top of the screen. On phones and in narrow windows it has its own line below
   the name, and on a phone held sideways it stays next to the name.
 
+## 0.9.45 (2026-12-29)
+
+### New
+- Users now see **their own changes at once**, as if they were final: the date, place, people and description of a photo, on
+  every page and in searches. For you and for others nothing changes until you approve. Other users see that a
+  change is waiting for the owner, and the user can take it back with **Undo**.
+- **Changes to review** now has everything that users change, also in albums: a new name, new details, photos added
+  or taken out, and deleting the album. For an album you can also approve only some of the photos.
+- If you keep something else than a user entered, they see what you kept, with a short note that says so for 30 days.
+
+### Changed
+- The choices for each change are now **Approve**, **Modify** and **Ignore**.
+- Changing an album always waits for your approval, also if only its maker sees it. An album that waits is no
+  longer hidden from others: they see it as it was. Making a new album, comments and messages do not wait.
+- Two users can enter the same name for a photo. Approving one answers both.
+
+## 0.9.44 (2026-12-29)
+
+### New
+- **See exactly what went wrong with a file.** Click a problem to see which file it is about, what was not done, why, when
+  it happened, what you can do about it, and the exact error. **Try again** and **Open photo** are there too. This works for
+  the problems at the lower left, for photos that a change did not work for, and for messages about a change that could
+  not be saved.
+- The details of a photo now show the problems with its file, and an enlarged photo that cannot be shown says so.
+- These are now listed as problems too: folders and files that PhotoCollab may not open, photos of which no picture can
+  be made, and files whose date, place and people could not be read.
+- If work in the background stops, you can click that message to see the error. You no longer need the container log.
+- Only you see file names, folders and errors. Other users only read that something did not work, and why if it is known.
+
+### Fixed
+- If the date, place and people in new photos could not be read, the photos were copied without them and nobody was told.
+  Now each photo is tried again by itself. One that still cannot be read is not copied, and is listed as a problem.
+- A full disk, or a photo that is missing, now gives a clear message when you save a change, instead of "Something went
+  wrong".
+
+## 0.9.43 (2026-12-29)
+
+### New
+- **Messages**, in the menu under your picture. Write to one person or to a group, reply to a message, or delete your own.
+  They show at once and need no approval.
+- The number on your picture now counts new messages as well as new comments. It appears by itself, without loading the page again.
+- Only the people in a conversation can read it. That also goes for the owner, who does not see conversations between others.
+- Anyone in a group can name it, add people, or leave. People who are added see what is written from then on.
+- The record of who did what says who sent a message and when, but not what it said.
+
+## 0.9.42 (2026-12-29)
+
+### New
+- The **description** of a photo has its own box, above the comments. It is what is written into the photo.
+- Users can **suggest a description**. It replaces the one in the photo once the owner approves it.
+- **Comments** are now a conversation, like text messages. They show at once, need no approval and are never written into
+  a photo. Reply to a message, or delete your own. Messages from others appear by themselves while you look at a photo.
+- **Albums** can have **details** and comments too. Open an album and press **Details and comments**. Neither is written into photos.
+- A number on your account button says how many new comments there are, and its menu leads to them. The new **Comments** page has
+  every photo that people talked about, the newest conversation first.
+
+### Changed
+- Comments that waited for approval are now part of the conversation. Descriptions that came from approved comments stay in
+  the photos.
+
 ## 0.9.41 (2026-12-29)
 
 ### New
@@ -49,6 +109,8 @@ The newest release is first. The version that is running is shown at the bottom 
 - Larger thumbnails, which are used when the size slider is past the middle on a sharp screen, are now made for all photos
   ahead of time. The lower left corner shows this as **Preparing larger thumbnails**. After this update it runs once for
   the whole library, which can take a while and uses about 0.1 MB of disk space for each photo. New photos follow by themselves.
+- What an enlarged photo shows is made ahead of time too, so that enlarging one for the first time is quick. The lower left
+  corner shows this as **Preparing enlarged photos**. It comes after everything else, and uses about 0.3 MB for each photo.
 
 ### Changed
 - A photo you click is marked at once, and its details follow. Until they are there, the details of the previous photo
