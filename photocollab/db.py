@@ -126,13 +126,13 @@ class Database:
             con.execute("PRAGMA journal_mode = WAL")
             con.executescript(SCHEMA + history.SCHEMA)
             self._migrate(con)
+            self.triggers = history.triggers(con)
 
     @staticmethod
     def _migrate(con) -> None:
         """Bring a database made by an earlier version up to date."""
         con.execute("BEGIN IMMEDIATE")
         try:
-            history.remove(con)
             boxes = False
             for table, added in ADDED.items():
                 there = {row["name"] for row in con.execute(f"PRAGMA table_info({table})")}
@@ -154,7 +154,6 @@ class Database:
                             " (SELECT photo_id FROM faces WHERE person_id IS NOT NULL AND NOT hidden)")
             con.execute("CREATE INDEX IF NOT EXISTS photos_location ON photos (location_label)")
             con.execute("CREATE INDEX IF NOT EXISTS photos_unwritten ON photos (unwritten) WHERE unwritten")
-            history.install(con)
             con.execute("COMMIT")
         except BaseException:
             con.execute("ROLLBACK")
@@ -164,7 +163,6 @@ class Database:
         con = sqlite3.connect(self.path, timeout=30, isolation_level=None, check_same_thread=False)
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA foreign_keys = ON")
-        con.execute("PRAGMA recursive_triggers = ON")  # history.py then also sees rows that are replaced
         return con
 
     @contextmanager
@@ -182,6 +180,7 @@ class Database:
         with self.lock:
             con = self._connect()
             try:
+                con.executescript(self.triggers)
                 con.execute("BEGIN IMMEDIATE")
                 with history.keeping(con):
                     yield con

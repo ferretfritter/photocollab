@@ -13,4 +13,9 @@
   moments; `STOPS=100000 uv run pytest -n 4 tests/test_restarts.py` tries every one.
 - A face that somebody named, confirmed or removed only changes when the user asks for it. Work that runs by itself may
   only name faces without a name. `test_only_the_user_changes_a_confirmed_face` checks this.
+- Everything that a user or the owner does is kept with who did it, when, and how it was before and after, for a history and
+  undo later. `photocollab/history.py` does this for every change made in `Database.write()`. A new request that changes
+  something goes in `ACTIONS` there and gets a step in `tests/test_history.py`, and a new table or column that people change
+  goes in `KEPT`. Replace only the rows that differ, so that the record says what really changed. Work that the app does by
+  itself says so with `history.by_app`.
 - The originals are never changed. Everything is done to the copies.

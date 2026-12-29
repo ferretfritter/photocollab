@@ -2,7 +2,7 @@
 
 `actions` has a line for everything a person asked for and for every change the app made by itself, which has no user.
 `history` has what each action changed, one line for each row of the database: its values before and after. The database
-writes `history` itself, with triggers, so no change can be forgotten. `Database.write()` says whose action it is.
+writes `history` itself, with triggers, so no change made in `Database.write()` can be forgotten. `keeping` says whose action it is.
 """
 import json
 import time
@@ -18,9 +18,6 @@ CREATE TABLE IF NOT EXISTS history (
   change TEXT NOT NULL, before TEXT, after TEXT);
 CREATE INDEX IF NOT EXISTS history_action ON history (action_id);
 CREATE INDEX IF NOT EXISTS history_photo ON history (photo_id) WHERE photo_id IS NOT NULL;
--- The action that is being done now, for the triggers. It is empty outside of `Database.write()`.
-CREATE TABLE IF NOT EXISTS acting (id INTEGER PRIMARY KEY CHECK (id = 1), action_id INTEGER);
-INSERT OR IGNORE INTO acting VALUES (1, NULL);
 """
 
 # What people can do, by the name of the function in main.py. These names are kept in the database: do not change them.
@@ -46,8 +43,7 @@ ACTIONS = {
 # These requests only work something out, and change nothing.
 QUESTIONS = {"would_be", "find_address"}
 # What the app does by itself.
-BY_ITSELF = {"import": "Copied in photos and read their files", "faces": "Found and recognized faces", "app": "Something else",
-             "unknown": "Changed by a version of PhotoCollab that did not say who did it"}
+BY_ITSELF = {"import": "Copied in photos and read their files", "faces": "Found and recognized faces", "app": "Something else"}
 
 # The tables whose changes are kept, with the columns that are not: those that follow from others, and technical ones.
 KEPT = {"users": {"created_at"}, "people": set(), "photo_people": set(), "family": set(), "albums": {"created_at"},
@@ -57,7 +53,7 @@ KEPT = {"users": {"created_at"}, "people": set(), "photo_people": set(), "family
         "faces": {"score", "look", "turn", "unseen"}}
 # The others: who is signed in, pictures of users, what the jobs have done, and what is only there for a while.
 NOT_KEPT = {"sessions", "user_pictures", "seen_files", "erased", "changes", "tasks", "task_items", "face_scans", "contents",
-            "locations_found", "actions", "history", "acting"}
+            "locations_found", "actions", "history"}
 SECRET = {("users", "password")}  # only that it changed
 # Groups of faces are made and joined all the time, so that alone is only kept when a person does it.
 APP_SKIPS = {"faces": {"group_id", "fixed"}}
@@ -101,23 +97,19 @@ def _triggers(con, table: str) -> dict[str, str]:
         when += f" OR (SELECT action_id FROM acting) IS NOT NULL AND ({' OR '.join(changed.values())})"
     # A row with a number is found again by it, so only what changed is needed. Others are kept whole.
     before, after = (different("OLD"), different("NEW")) if "id" in there else (whole("OLD"), whole("NEW"))
-    return {f"keep_{table}_added": f"AFTER INSERT ON {table}{keep('added', 'NEW', 'NULL', whole('NEW'))}",
-            f"keep_{table}_changed": f"AFTER UPDATE OF {', '.join(changed)} ON {table} WHEN {when}{keep('changed', 'NEW', before, after)}",
-            f"keep_{table}_removed": f"AFTER DELETE ON {table}{keep('removed', 'OLD', whole('OLD'), 'NULL')}"}
+    return {f"keep_{table}_added": f"AFTER INSERT ON main.{table}{keep('added', 'NEW', 'NULL', whole('NEW'))}",
+            f"keep_{table}_changed": f"AFTER UPDATE OF {', '.join(changed)} ON main.{table} WHEN {when}{keep('changed', 'NEW', before, after)}",
+            f"keep_{table}_removed": f"AFTER DELETE ON main.{table}{keep('removed', 'OLD', whole('OLD'), 'NULL')}"}
 
 
-def remove(con) -> None:
-    """Take the triggers away, before tables are changed."""
-    for row in con.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'keep\\_%' ESCAPE '\\'").fetchall():
-        con.execute(f"DROP TRIGGER {row['name']}")
-
-
-def install(con) -> None:
-    """Make the triggers, for the tables as they are now. An older version of the app can go on with them."""
-    for table in KEPT:
-        for name, trigger in _triggers(con, table).items():
-            con.execute(f"CREATE TRIGGER {name} {trigger}")
-    _keep_own(con, "unknown")
+def triggers(con) -> str:
+    """What `Database.write()` has to do with each new connection, for the tables as they are now. The triggers are only
+    there for that connection, so that the many connections that only read are not slowed down by them."""
+    made = [f"CREATE TEMP TRIGGER {name} {trigger};" for table in KEPT for name, trigger in _triggers(con, table).items()]
+    return "\n".join(["PRAGMA recursive_triggers = ON;",  # so that they also see rows that are replaced
+                      "PRAGMA temp_store = MEMORY;",
+                      "CREATE TEMP TABLE acting (action_id INTEGER);",  # the action that is being done, for the triggers
+                      "INSERT INTO acting VALUES (NULL);", *made])
 
 
 # ---- whose action it is --------------------------------------------------
@@ -185,7 +177,6 @@ def keeping(con):
     if not action.follows:  # again for each transaction, as more may be known about it
         con.execute("INSERT OR REPLACE INTO actions VALUES (?, ?, ?, ?, ?)",
                     (number, action.at, action.user_id, action.kind, json.dumps(action.target)))
-    con.execute("UPDATE acting SET action_id = NULL")
 
 
 def kept(con) -> None:
