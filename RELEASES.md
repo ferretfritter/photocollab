@@ -7,7 +7,7 @@ The newest release is first. The version that is running is shown at the bottom 
 ### New
 - PhotoCollab now keeps a record of everything that you and the other users do: who did it, at what moment, and how things
   were before and after. That covers suggestions, comments, approvals, dates, places, names, faces, people's details,
-  albums, users, deleting, undoing, and signing in and out. What PhotoCollab does by itself, such as recognizing a face,
+  albums, users, deleting, undoing, downloading photos, and signing in and out. What PhotoCollab does by itself, such as recognizing a face,
   is kept apart from what people do.
 - There is no page to see it yet. It is there so that a history and more ways to undo can be added later. The record
   starts with this version, so what was done before is not in it.
