@@ -258,7 +258,7 @@ Set `FIND_FACES` to `false` to turn this off. Then nobody can be named in photos
 
 ### Birth dates and ages
 
-Click a person in a photo, or **Birth date** on their page, to say when they were born. It can be
+Click a person in a photo, or **Edit** beside the name on their page, to say when they were born. It can be
 approximate. PhotoCollab then shows their age in every dated photo, and "not born yet" where the date
 and the person do not fit.
 
@@ -270,7 +270,7 @@ say how old someone is in an undated photo, which the owner approves like any ot
 
 ### The family tree
 
-**Family** on someone's page, or ✎ in the tree, says who their parents, children, partner and other relatives are. **Family
+**Edit** beside the name on someone's page, or ✎ in the tree, says who their parents, children, partner and other relatives are. **Family
 tree** in the left pane then shows everyone, with parents above their children and partners side by side. The face is from the
 newest photo in which it is clear. Relatives who cannot be connected otherwise, such as a cousin without parents, get a dashed
 line and are listed below the tree.
@@ -278,6 +278,16 @@ line and are listed below the tree.
 Users see the tree, birth and death dates and notes too, and can change them if they may make changes. Everything they change
 waits for the owner, under **Changes to review**. They see everyone in the tree, but only faces from photos they can see.
 To keep all of this from a user, open **Settings > Users** and untick **See the family tree, birth and death dates, and notes**.
+
+#### Combine duplicates
+
+If someone is in PhotoCollab twice, such as after an import, choose **Combine duplicates** on the Family tree page. It lists people
+whose names and dates are alike, and you can search for anyone else. You see both beside each other and choose which one to keep.
+The other one's photos and named faces move to that one, together with the relationships, dates and notes that only the other one
+has. If both have a different date, you choose the right one. If they are related to the same person in different ways, the
+relationship of the one you keep stays. The name is changed in the photo files too. There is no button to undo this.
+
+A user can do this too, and it then waits for the owner under **Changes to review**.
 
 #### Import a family tree
 

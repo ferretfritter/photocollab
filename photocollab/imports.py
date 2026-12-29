@@ -141,6 +141,25 @@ def match(tree: Tree, known: list, answered=()) -> tuple[dict[str, int], dict[st
     return sure, maybe
 
 
+def duplicates(known: list, family: dict[int, list[dict]]) -> list[tuple[int, int]]:
+    """Pairs of people here who may be the same one, going by their names and dates, the likeliest first."""
+    same, loosely, words = defaultdict(list), defaultdict(list), defaultdict(set)
+    said = {row["id"]: set(_simple(row["name"]).split()) for row in known}
+    for row in known:
+        same[_simple(row["name"])].append(row["id"])
+        loosely[_loose(row["name"])].append(row["id"])
+        for word in said[row["id"]]:
+            words[word].add(row["id"])
+    groups = [them for by_name in (same, loosely) for name, them in by_name.items() if name]
+    for i, them in said.items():  # someone with only a part of the name of another, unless that fits many people
+        longer = set.intersection(*(words[word] for word in them)) - {i} if them else ()
+        groups += [[i, other] for other in longer] if len(longer) <= 3 else []
+    rows, related = {row["id"]: row for row in known}, {(i, one["id"]) for i, them in family.items() for one in them}
+    pairs = dict.fromkeys((min(a, b), max(a, b)) for them in groups if len(them) <= 20 for at, a in enumerate(them) for b in them[at + 1:])
+    return [pair for pair in pairs if pair not in related
+            and all(_apart(*(_day(rows[i], which) for i in pair)) <= 2 for which in ("born", "died"))]
+
+
 # ---- the plan ------------------------------------------------------------
 
 @dataclass

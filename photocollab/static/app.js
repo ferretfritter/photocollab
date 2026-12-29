@@ -673,7 +673,7 @@ function renderMain() {
   const count = [onReview() && state.reviews.length > 0 && plural(state.reviews.length, 'album'), onReview() && state.personReviews.length > 0 && plural(state.personReviews.length, 'change to family details', 'changes to family details'), onReview() && state.importReviews.length > 0 && plural(state.importReviews.length, 'family tree'), onReview() && state.eventReviews.length > 0 && plural(state.eventReviews.length, 'event'), plural(onSimilar() ? Math.max(0, state.total - 1) : state.total, 'photo')].filter(Boolean).join(', '), shown = !state.q && state.view === 'person' && state.library.people.find((p) => p.id === +state.value), moment = theMoment(), life = shown && [shown.born && `born ${shown.born_label}`, shown.died && `died ${shown.died_label}`].filter(Boolean).join(', ');
   const sort = h('select.field', { id: 'sort', onchange: (e) => { state[state.q ? 'searchSort' : 'sort'] = e.target.value; reload(); } }, [...(state.q ? [['match', 'Best match']] : []), ['taken', 'Date taken'], ['added', 'Date added'], ['modified', 'Date modified'], ['name', 'Filename']].map(([value, text]) => h('option', { value, selected: value === sortedBy() }, text)));
   arrange(main, [
-    h('.titlebar', {}, h('div', {}, backButton(), h('h2', {}, title()), h('p.muted', {}, moment ? [moment.label, count, moment.by && `made by ${moment.mine ? 'you' : moment.by}`].filter(Boolean).join(', ') : album && isOwner() ? `${count}, ${sharedWith(album)}` : album?.by ? `${count}, made by ${album.mine ? 'you' : album.by}` : life ? `${count}, ${life}` : !state.q && state.view === 'unplaced' ? `${count} without a place` : count),
+    h('.titlebar', {}, h('div', {}, backButton(), shown && mayFamily() ? h('.name-line', {}, h('h2', {}, title()), button('Edit', () => personDialog(shown), 'link', { 'aria-label': `Edit ${shown.name}` })) : h('h2', {}, title()), h('p.muted', {}, moment ? [moment.label, count, moment.by && `made by ${moment.mine ? 'you' : moment.by}`].filter(Boolean).join(', ') : album && isOwner() ? `${count}, ${sharedWith(album)}` : album?.by ? `${count}, made by ${album.mine ? 'you' : album.by}` : life ? `${count}, ${life}` : !state.q && state.view === 'unplaced' ? `${count} without a place` : count),
       album?.waiting && h('.row.pending', {}, `Waiting for the owner: ${album.waiting}`, button('Undo', () => act(() => api('DELETE', `/albums/${album.id}/changes`), 'Undone.'), 'link')), album?.answer && h('p.small.muted', {}, album.answer),
       moment?.details && h('p.wrap', {}, moment.details), moment && momentWaits(moment),
       onEvent() && h('p.small.muted', {}, 'Tick the photos that belong together, then make an event of them, or set their date or place. Done takes this group off the list, also if it was not one event.'),
@@ -683,7 +683,6 @@ function renderMain() {
       moment && maySuggest() && !state.selecting && button('Edit event', () => momentDialog(moment)),
       album && button('Details and comments', showAlbum),
       album && mayChange(album) && button('Album settings', () => albumDialog(album)),
-      !state.q && shown && mayFamily() && [button('Birth date', () => lifeDialog(shown, 'born')), button('Death date', () => lifeDialog(shown, 'died')), button('Family', () => familyDialog(shown)), button('Notes', () => detailsDialog(shown)), isOwner() && button('Rename', renamePerson)],
       !state.q && state.view === 'unplaced' && isOwner() && state.total > 0 && !state.selecting && button(state.total === 1 ? 'Set place' : `Set the place of all ${state.total.toLocaleString()}`, placeGroup, 'button.primary'),
       !state.q && state.view === 'place' && isOwner() && state.total > 0 && !state.selecting && button('Edit place', editPlace),
       mayChoose() && state.total > 0 && !onUnnamed() && !state.selecting && button('Select', () => { stopSelecting(); state.selecting = true; renderMain(); }),
@@ -1519,10 +1518,13 @@ function personReviews(changes = state.personReviews) {
 function personReview(changes) {
   const [{ by, person }] = changes;
   const decide = (these, approve, value) => attempt(async () => {
-    try { for (const change of these) await api('POST', `/people/changes/${change.id}/decide`, { approve, value }); state.editChange = null; } finally { await refresh(); }
+    let task;
+    try { for (const change of these) task = (await api('POST', `/people/changes/${change.id}/decide`, { approve, value }))?.task ?? task; state.editChange = null; } finally { await refresh(); }
+    if (task) return follow(task);
     toast(approve ? 'Approved.' : 'Ignored. Nothing was changed.');
   });
   const modify = (id) => { state.editChange = id; renderMain(); };
+  const order = ({ kind }) => (kind === 'family' ? 0 : kind === 'combine' ? 2 : 1); // someone new has to be there first, and to be there still
   const one = (change) => {
     const { kind, value } = change, editing = state.editChange === change.id;
     const editor = !editing ? null : kind === 'born' || kind === 'died' ? dateEditor(value, null, true) : (() => {
@@ -1532,9 +1534,10 @@ function personReview(changes) {
     })();
     return h('.person-change', {}, editing ? editor.node : h('p.wrap', {}, sayChange(change, change.label)), !editing && h('p.small.muted.wrap', {}, `Now: ${sayNow(change, change.now)}`),
       h('.row', {}, button(editing ? 'Save and approve' : 'Approve', () => decide([change], true, editor?.value()), 'button.primary'),
-        editing ? button('Cancel', () => modify(null)) : [value && value.length !== 0 && button('Modify', () => modify(change.id)), button('Ignore', () => decide([change], false))]));
+        kind === 'combine' ? [button('Compare them', () => compareNames(change.person, change.other)), button('Ignore', () => decide([change], false))]
+          : editing ? button('Cancel', () => modify(null)) : [value && value.length !== 0 && button('Modify', () => modify(change.id)), button('Ignore', () => decide([change], false))]));
   };
-  return h('section.card', {}, h('.spread', {}, h('strong', {}, `${by} changed family details of ${person}`), changes.length > 1 && button(`Approve all ${changes.length}`, () => decide([...changes].sort((a, b) => (b.kind === 'family') - (a.kind === 'family')), true), 'link')), changes.map(one));
+  return h('section.card', {}, h('.spread', {}, h('strong', {}, `${by} changed family details of ${person}`), changes.length > 1 && button(`Approve all ${changes.length}`, () => decide([...changes].sort((a, b) => order(a) - order(b)), true), 'link')), changes.map(one));
 }
 
 function emptyView() {
@@ -2625,10 +2628,11 @@ const WHO_SEES = () => (isOwner() ? 'Users see this too, unless you turned off f
 // What someone can be to a person, in the order of relatives.py.
 const KIN = { parent: 'Parent', child: 'Child', partner: 'Spouse or partner', sibling: 'Brother or sister', grandparent: 'Grandparent', grandchild: 'Grandchild', aunt: 'Aunt or uncle', niece: 'Niece or nephew', cousin: 'Cousin', friend: 'Friend' };
 
-function familyDialog(person) {
+// The list of someone's relatives, to add to and remove from. `value()` also takes a name that was typed but not added yet.
+function familyEditor(person, small) {
   let family = person.family.map(({ name, kind }) => ({ name, kind }));
-  const error = h('p.error', { role: 'alert' }), list = h('.stack'), input = nameInput({ id: 'relative' });
-  const kind = h('select.field', { id: 'kin' }, Object.entries(KIN).map(([value, text]) => h('option', { value }, text)));
+  const list = h('.stack.relatives'), input = nameInput({ id: 'relative', ...(small && { placeholder: 'Name of a relative', 'aria-label': 'Name of a relative' }) });
+  const kind = h('select.field', { id: 'kin', 'aria-label': small && 'Relationship' }, Object.entries(KIN).map(([value, text]) => h('option', { value }, text)));
   const draw = () => list.replaceChildren(...family.map((one) => h('.spread', {}, h('span.wrap', {}, h('span.muted', {}, `${KIN[one.kind]}: `), one.name), button('Remove', () => { family = family.filter((other) => other !== one); draw(); }, 'link', { 'aria-label': `Remove ${one.name}` }))));
   const add = () => {
     const name = input.value.trim().replace(/\s+/g, ' ');
@@ -2637,15 +2641,19 @@ function familyDialog(person) {
     input.value = '';
     draw();
   };
-  const put = (value) => api('PUT', `/people/${person.id}/family`, { family: value });
-  const before = [...family];
-  const save = () => { add(); return savePerson(box, error, () => put(family), `Saved the family of ${person.name}.`, () => put(before)); };
   draw();
-  const box = dialog(`Family of ${person.name}`, list,
-    h('form.row', { style: 'align-items: flex-end', onsubmit: (event) => { event.preventDefault(); add(); input.focus(); } }, h('label', { style: 'flex: 1 1 150px' }, 'Relationship', kind), h('label', { style: 'flex: 2 1 180px' }, 'Name', input), h('button.button', { type: 'submit' }, 'Add')),
+  const form = h('form.row', { style: 'align-items: flex-end', onsubmit: (event) => { event.preventDefault(); add(); input.focus(); } }, h('label', { style: `flex: ${small ? '1 1 120px' : '1 1 150px'}` }, !small && 'Relationship', kind), h('label', { style: `flex: ${small ? '1 1 100px' : '2 1 180px'}` }, !small && 'Name', input), h('button.button', { type: 'submit' }, 'Add'));
+  return { nodes: [list, form], input, value: () => { add(); return family; } };
+}
+
+function familyDialog(person) {
+  const error = h('p.error', { role: 'alert' }), editor = familyEditor(person), before = person.family.map(({ name, kind }) => ({ name, kind }));
+  const put = (value) => api('PUT', `/people/${person.id}/family`, { family: value });
+  const save = () => { const family = editor.value(); return savePerson(box, error, () => put(family), `Saved the family of ${person.name}.`, () => put(before)); };
+  const box = dialog(`Family of ${person.name}`, editor.nodes,
     h('p.small.muted', {}, `Say what each person is to ${person.name}. It then also shows the other way around, and the other person does not have to be in a photo. ${WHO_SEES()} It is not written into photos.`), error,
-    button('Save family', save, 'button.primary', { style: 'align-self: flex-start' }));
-  input.focus();
+    h('.spread', {}, button('Save family', save, 'button.primary'), button('Here twice? Combine', () => combineDialog(person), 'link')));
+  editor.input.focus();
 }
 
 // What is written about a person into each of their photos, besides the name.
@@ -2663,11 +2671,77 @@ function detailsDialog(person) {
     button(isOwner() ? 'Save to photos' : 'Save notes', save, 'button.primary', { style: 'align-self: flex-start' }));
 }
 
+// A birth or death date on one line, which can also be left open. `value()` returns the date, or null.
+function lifeLine(text, start) {
+  const now = { k: '', y: '', m: 1, d: '', to: '', ...start }, fields = h('.row.life-line');
+  const control = (key, label, node, width) => { node.value = now[key]; node.classList.add('field'); node.setAttribute('aria-label', `${text}: ${label}`); node.placeholder = label; node.style.flex = width; node.addEventListener('input', () => { now[key] = node.value; }); return node; };
+  const options = (pairs) => h('select', {}, pairs.map(([value, label]) => h('option', { value }, label)));
+  const number = (length) => h('input', { inputMode: 'numeric', maxLength: length });
+  const kind = control('k', 'how exact', options([['', 'Not filled in'], ['day', 'Exact day'], ['month', 'Month'], ['year', 'Year'], ['about', 'About a year'], ['range', 'Range of years']]), '2 1 140px');
+  const draw = () => fields.replaceChildren(...[kind,
+    ['day', 'month'].includes(now.k) && control('m', 'Month', options(MONTHS.map((name, i) => [i + 1, name])), '2 1 120px'),
+    now.k === 'day' && control('d', 'Day', number(2), '0 1 62px'),
+    now.k && control('y', now.k === 'range' ? 'First year' : 'Year', number(4), '0 1 92px'),
+    now.k === 'range' && control('to', 'Last year', number(4), '0 1 92px')].filter(Boolean));
+  kind.addEventListener('input', draw);
+  draw();
+  const value = () => { const { k, y, m, d, to } = now; return k ? { k, y: +y, ...(k === 'day' ? { m: +m, d: +d } : k === 'month' ? { m: +m } : k === 'range' ? { to: +to } : {}) } : null; };
+  return { node: fields, value };
+}
+
+// Everything about a person in one place, from the Edit link beside their name. Only what was changed is saved.
+function personDialog(person) {
+  const error = h('p.error', { role: 'alert' }), born = lifeLine('Born', person.born), died = lifeLine('Died', person.died), family = familyEditor(person, true);
+  const name = isOwner() && h('input.field', { id: 'person-name', maxLength: 100, value: person.name });
+  const description = h('textarea.field', { id: 'person-description', rows: 2, maxLength: 2000, value: person.description, placeholder: "Grandma's sister, who ran the bakery on Main Street" });
+  const links = h('textarea.field', { id: 'person-links', rows: Math.max(1, person.links.length), value: person.links.join('\n'), placeholder: 'One per line', spellcheck: false });
+  const part = (text, control, ...more) => h('.part', { role: 'group', 'aria-label': text }, h('label', { htmlFor: control?.id }, text), h('div', {}, control, more));
+  const now = () => ({ born: born.value(), died: died.value(), family: family.value().map(({ name: who, kind }) => ({ name: who, kind })), description: description.value.trim(), links: links.value.split('\n').map((link) => link.trim()).filter(Boolean) });
+  const before = now(), put = (value) => api('PUT', `/people/${person.id}`, value);
+  const save = async (event) => {
+    event?.preventDefault();
+    const after = now(), changed = Object.keys(after).filter((key) => JSON.stringify(after[key]) !== JSON.stringify(before[key]));
+    const called = name && name.value.trim().replace(/\s+/g, ' '), rename = name && called !== person.name;
+    const only = (from) => Object.fromEntries(changed.map((key) => [key, from[key]]));
+    if (rename && !called) { error.textContent = 'Enter a name.'; return; }
+    if (!changed.length && !rename) { box.close(); return; }
+    submit.disabled = true;
+    if (rename) {
+      try {
+        if (changed.length) await put(only(after));
+        const same = (await api('GET', '/people/same')).people.find((p) => p.id !== person.id && p.name.toLowerCase() === called.toLowerCase());
+        if (same) { // instead of renaming, both are shown to choose who stays
+          if (changed.length) await refresh();
+          await compareDialog(person.id, same.id, same.id);
+        } else {
+          await renamePerson(person, called);
+          box.close();
+        }
+      } catch (x) { error.replaceChildren(...errorText(x)); }
+    } else {
+      await savePerson(box, error, () => put(only(after)), () => {
+        const writes = changed.includes('description') || changed.includes('links');
+        if (writes) wake?.();
+        return `Saved what you changed about ${person.name}.${writes && state.library.writer.left ? ` It is being written into ${plural(state.library.writer.left, 'photo')}.` : ''}`;
+      }, () => put(only(before)));
+    }
+    submit.disabled = false;
+  };
+  const submit = button('Save', save, 'button.primary');
+  const box = dialog(name ? 'Edit person' : `Edit ${person.name}`, h('.edit-person', { oninput: () => error.replaceChildren() },
+    name && part('Name', name, h('p.small.muted', {}, "Changes in all their photos. With another person's name, you can combine the two.")),
+    part('Born', born.node), part('Died', died.node), part('Family', null, family.nodes), part('Notes', description), part('Links', links),
+    h('p.small.muted', {}, `Notes and links are written into ${person.count === 1 ? 'the photo' : `all ${person.count.toLocaleString()} photos`} of ${person.name}, for anyone who gets a file. Dates and family are not. ${WHO_SEES()}`),
+    h('.foot', {}, error, h('.row', {}, submit, button('Combine with a duplicate', () => combineDialog(person), 'link')))));
+  if (name) name.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.isComposing) save(event); });
+}
+
 const FACTS = { born: 'birth date', died: 'death date', description: 'description', links: 'links' };
-const isTo = (one, kind, other) => `${one} is ${/^[aeiou]/i.test(KIN[kind]) ? 'an' : 'a'} ${KIN[kind].toLowerCase()} of ${other}`;
+const aKin = (kind) => `${/^[aeiou]/i.test(KIN[kind]) ? 'an' : 'a'} ${KIN[kind].toLowerCase()}`;
+const isTo = (one, kind, other) => `${one} is ${aKin(kind)} of ${other}`;
 // A change to a person in words, and what is saved now.
-const sayNow = ({ person, kind, other }, value) => (kind === 'family' ? (value ? isTo(other, value, person) : `no relationship between ${other} and ${person}`) : (kind === 'links' ? value.join(', ') : value) || `no ${FACTS[kind]}`);
-const sayChange = (change, value) => (change.kind === 'family' ? (value ? sayNow(change, value) : `${change.other} is not related to ${change.person}`) : `${change.person}, ${FACTS[change.kind]}: ${value?.length ? sayNow(change, value) : 'removed'}`);
+const sayNow = ({ person, kind, other }, value) => (kind === 'combine' ? 'they are two people' : kind === 'family' ? (value ? isTo(other, value, person) : `no relationship between ${other} and ${person}`) : (kind === 'links' ? value.join(', ') : value) || `no ${FACTS[kind]}`);
+const sayChange = (change, value) => (change.kind === 'combine' ? `${change.person} is the same person as ${change.other}, who stays${value?.length ? ` and gets the ${value.map((which) => FACTS[which]).join(' and ')} of ${change.person}` : ''}` : change.kind === 'family' ? (value ? sayNow(change, value) : `${change.other} is not related to ${change.person}`) : `${change.person}, ${FACTS[change.kind]}: ${value?.length ? sayNow(change, value) : 'removed'}`);
 
 // What waits for the owner about a person, or in the family tree, and what the owner decided otherwise.
 function waitingAbout({ waiting = [], answers = [] }) {
@@ -2701,15 +2775,84 @@ function treeView() {
   const friendOf = (id) => 'friend of ' + new Intl.ListFormat('en').format(who.get(id).family.map((one) => one.name));
   const others = also.filter((c) => !(c.kind === 'friend' && (friends.includes(c.one) || friends.includes(c.other))));
   return h('div', {}, h('.titlebar', {}, h('div', {}, h('h2', {}, 'Family tree'), h('p.muted', {}, plural(people.length, 'person', 'people')),
-    people.length > 0 && h('p.small.muted', {}, `Click someone to see their photos${mayFamily() ? ', or ✎ to change their family' : ''}.${trees.some((t) => t.dashed.length) ? ' A dashed line joins relatives where the people between them are not filled in.' : ''}`)), mayFamily() && button('Import a family tree', importTree)),
+    people.length > 0 && h('p.small.muted', {}, `Click someone to see their photos${mayFamily() ? ', or ✎ to change their family' : ''}.${trees.some((t) => t.dashed.length) ? ' A dashed line joins relatives where the people between them are not filled in.' : ''}`)), mayFamily() && h('.row', {}, people.length > 0 && button('Combine duplicates', () => combineDialog()), button('Import a family tree', importTree))),
   imports.length + refused.length > 0 && h('.tree-notes', {}, imports.map((one) => h('.row.pending', {}, h('span.wrap', {}, `${one.mine ? 'You' : one.by} imported ${one.file}: ${importSays(one)}. ${isOwner() ? 'Waiting for you.' : 'Waiting for the owner.'}`),
     isOwner() ? button('Review', () => go('review'), 'link') : one.mine && button('Undo', () => act(() => api('DELETE', `/people/changes/${one.id}?whole=true`), 'Undone.'), 'link'))),
   refused.map((file) => h('p.small.muted.wrap', {}, `You imported ${file}. The owner did not keep it.`))),
   waiting.length + answers.length > 0 && h('.tree-notes', {}, waitingAbout({ waiting, answers })),
-  !people.length ? h('.empty', {}, h('strong', {}, 'No relationships yet'), h('p.muted', {}, mayFamily() ? 'Import a family tree from a file, or open someone on the People page, choose Family, and say who their parents, children or partner are.' : 'They show up here when someone fills them in.'), mayFamily() && button('Go to People', () => go('people'), 'button.primary'))
+  !people.length ? h('.empty', {}, h('strong', {}, 'No relationships yet'), h('p.muted', {}, mayFamily() ? 'Import a family tree from a file, or open someone on the People page, choose Edit, and say who their parents, children or partner are.' : 'They show up here when someone fills them in.'), mayFamily() && button('Go to People', () => go('people'), 'button.primary'))
     : trees.map(drawing),
   friends.length > 0 && h('section.tree-more', {}, h('h3', {}, 'Friends'), h('.tree-friends', {}, friends.map((id) => person(who.get(id), { style: `width: ${card.width}px` }, friendOf(id))))),
   others.length > 0 && h('section.tree-more', {}, h('h3', {}, 'Also related'), h('ul', {}, others.map((c) => h('li', {}, isTo(name(c.one), c.kind, name(c.other)))))));
+}
+
+// ---- combining two entries for the same person ----------------------------
+
+const smallFace = (p) => (p.face ? faceImage(p.face) : h('span.avatar.initial', { 'aria-hidden': 'true' }, [...p.name][0]));
+
+// Asks who is here twice. With a person, only for who else that is.
+function combineDialog(person) {
+  return attempt(async () => {
+    const { people, pairs } = await api('GET', '/people/same'), who = new Map(people.map((p) => [p.id, p]));
+    const about = (p) => [p.life, plural(p.count, 'photo')].filter(Boolean).join(', ');
+    const list = h('.stack'), input = h('input.field', { id: 'who-twice', type: 'search', autocomplete: 'off', placeholder: 'Type a name', oninput: () => draw() });
+    const choice = (p) => h('button.same-person', { type: 'button', onclick: () => (person ? attempt(() => compareDialog(person.id, p.id)) : combineDialog(p)) }, smallFace(p), h('span.wrap', {}, h('strong', {}, p.name), h('br'), h('span.small.muted', {}, about(p))));
+    const pair = ([one, other]) => h('button.same-person', { type: 'button', onclick: () => attempt(() => compareDialog(one.id, other.id)) },
+      [one, other].map((p) => h('span.same-half', {}, smallFace(p), h('span.wrap', {}, h('strong', {}, p.name), h('br'), h('span.small.muted', {}, about(p))))));
+    const maybe = pairs.filter((two) => !person || two.includes(person.id)).map((two) => two.map((id) => who.get(id)));
+    const draw = () => {
+      const typed = input.value.trim().toLowerCase(), found = typed ? people.filter((p) => p.id !== person?.id && p.name.toLowerCase().includes(typed)) : [];
+      list.replaceChildren(...typed ? (found.length ? [...found.slice(0, 20).map(choice), found.length > 20 && h('p.small.muted', {}, `And ${(found.length - 20).toLocaleString()} more. Type more of the name.`)] : [h('p.muted', {}, 'Nobody has that name.')]).filter(Boolean)
+        : maybe.length ? [h('h3', {}, person ? 'Maybe the same person' : 'Maybe here twice'), ...maybe.slice(0, 50).map((two) => (person ? choice(two.find((p) => p.id !== person.id)) : pair(two)))]
+          : [h('p.small.muted', {}, person ? 'Nobody else has a name like this.' : 'No two people have names that are alike.')]);
+    };
+    draw();
+    dialog(person ? `Who else is ${person.name}?` : 'Combine duplicates', h('p.muted', {}, person ? 'Choose the other entry for the same person. You then see both, and choose which one to keep.' : 'Choose two entries for the same person, or type the name of someone who is here twice.'), labelled('Find someone', input), list);
+    input.focus();
+  });
+}
+
+const compareNames = (one, other) => attempt(async () => {
+  const { people } = await api('GET', '/people/same'), [gone, keep] = [one, other].map((name) => people.find((p) => p.name.toLowerCase() === name.toLowerCase()));
+  if (!gone || !keep) throw new Error(`${gone ? other : one} is not known yet. First approve who they are related to.`);
+  await compareDialog(gone.id, keep.id, keep.id);
+});
+
+// Shows two people beside each other, to choose who stays. Without `keep` that is the one with more photos.
+async function compareDialog(one, other, keep) {
+  const { people, dates: days, differ, related, together } = await api('GET', `/people/${one}/compare/${other}`);
+  let stays = keep ? people.findIndex((p) => p.id === keep) : +(people[1].count > people[0].count);
+  const chosen = {}, error = h('p.error', { role: 'alert' }), body = h('.stack');
+  const card = (p, at) => h('label.same-card', {}, h('span.row', {}, h('input', { type: 'radio', name: 'stays', checked: at === stays, onchange: () => { stays = at; draw(); body.querySelector('input:checked').focus(); } }), 'Keep this one'),
+    smallFace(p), h('strong.wrap', {}, p.name), h('span.small', {}, plural(p.count, 'photo')), h('span.small.muted', {}, p.born ? `Born ${p.born}` : 'No birth date'), p.died && h('span.small.muted', {}, `Died ${p.died}`),
+    p.family.slice(0, 6).map((f) => h('span.small.muted.wrap', {}, `${KIN[f.kind]}: ${f.name}`)), p.family.length > 6 && h('span.small.muted', {}, `And ${p.family.length - 6} more relatives`), p.notes && h('span.small.muted', {}, 'Has notes'));
+  const draw = () => {
+    const keeps = people[stays], goes = people[1 - stays];
+    body.replaceChildren(...[
+      h('fieldset.same-both', {}, h('legend', {}, 'Which one do you want to keep?'), people.map(card)),
+      together > 0 && h('p.error', {}, `They are in ${plural(together, 'photo')} together, so they may be two different people.`),
+      related && h('p.error', {}, `${isTo(people[1].name, related, people[0].name)} now. That relationship is removed.`),
+      days.map(({ kind, better }) => labelled(`They have a different ${FACTS[kind]}. Which one is right?`, h('select.field', { onchange: (event) => { chosen[kind] = +event.target.value; } },
+        [stays, 1 - stays].map((at) => h('option', { value: at, selected: at === (chosen[kind] ?? better ?? stays) }, `${people[at][kind]} (from ${people[at].name})`))))),
+      differ.length > 0 && h('div', {}, h('p', {}, 'Their relationships differ. These are kept:'), h('ul', {}, differ.map(({ name, kinds }) => h('li', {}, `${isTo(name, kinds[stays], keeps.name)}, and not ${aKin(kinds[1 - stays])}`)))),
+      h('p', {}, `${goes.count ? `${goes.count === 1 ? 'The photo' : `All ${goes.count.toLocaleString()} photos`} of ${goes.name}, with the named faces, ${goes.count === 1 ? 'moves' : 'move'} to ${keeps.name}. ` : ''}${keeps.name} also gets the relationships, dates and notes that only ${goes.name} has. The name ${goes.name} is then gone.`),
+      h('p.small.muted', {}, isOwner() ? 'The new name is written into the photos. This cannot be undone with a button, so look at both first.' : 'You see it as done at once. For everyone else it waits until the owner has approved it.'),
+      error, h('.row', {}, save, button('Choose someone else', () => combineDialog()))].flat().filter(Boolean));
+  };
+  const save = button('Combine them', async () => {
+    const keeps = people[stays], goes = people[1 - stays];
+    save.disabled = true;
+    error.textContent = '';
+    try {
+      const { id, task } = await api('POST', `/people/${goes.id}/combine`, { keep: keeps.id, take: days.filter(({ kind, better }) => (chosen[kind] ?? better ?? stays) !== stays).map(({ kind }) => kind) });
+      box.close();
+      if (state.view === 'person' && +state.value === goes.id) { state.library = await api('GET', '/library'); await loadPhoto(state.photo?.id); await go('person', id); } else await refresh();
+      if (task) await follow(task); else toast(isOwner() ? `${goes.name} is now ${keeps.name}.` : SAVED);
+    } catch (x) { error.replaceChildren(...errorText(x)); }
+    save.disabled = false;
+  }, 'button.primary');
+  draw();
+  const box = dialog('Are they the same person?', body);
 }
 
 // ---- importing a family tree ----------------------------------------------
@@ -3120,7 +3263,13 @@ function newAlbum(ids = []) {
   ask('New album', 'Name', '', 'Create album', async (name) => { const { id } = await api('POST', '/albums', { name, add: ids }); state.library = await api('GET', '/library'); await go('album', id); });
   if (!isOwner()) $('#dialog form').append(h('p.small.muted', {}, 'The owner also sees your albums, and can show them to others.'));
 }
-const renamePerson = () => ask('Rename person', "Name. This changes it in all their photos, and using another person's name joins the two. To correct one photo, click the face in that photo.", title(), 'Rename everywhere', async (name) => { const { id, task } = await api('PATCH', '/people/' + state.value, { name }); state.library = await api('GET', '/library'); await loadPhoto(state.photo?.id); await go('person', id); if (task) await follow(task); });
+async function renamePerson(person, name) {
+  const { id, task } = await api('PATCH', '/people/' + person.id, { name });
+  state.library = await api('GET', '/library');
+  await loadPhoto(state.photo?.id);
+  await go('person', id);
+  if (task) await follow(task);
+}
 
 function bulkDate(ids, given, start) {
   const best = !start && bestDate(ids), editor = dateEditor(start?.k ? start : best || { k: 'year' }, null, false, 'New time'), error = h('p.error', { role: 'alert' });

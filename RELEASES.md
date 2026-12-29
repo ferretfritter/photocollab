@@ -2,6 +2,34 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.63 (2026-12-29)
+
+### Changed
+- **Everything about a person in one place.** The buttons for birth date, death date, family, notes and renaming are gone from
+  the top of a person's page. Choose **Edit** beside the name instead. It opens one small window with the name, birth and death
+  dates, family, notes and links, and one Save button for all of it.
+- Users who may change family details have the same window, without the name. What they change still waits for you, and you can
+  answer each thing by itself.
+
+## 0.9.62 (2026-12-29)
+
+### New
+- **Combine duplicates** on the Family tree page, for someone who is there twice, such as after importing a family tree. It lists
+  people who may be the same, and you can search for anyone else. You see both beside each other and choose which one to keep.
+- All photos and named faces of the other one move to the one you keep, also in the photo files. The relationships, dates and notes
+  that only the other one has move too. If both have a different birth or death date, you choose the right one.
+- You are warned if the two are in a photo together or are related to each other, because they may then be two people.
+- Users who may change family details can do this too. They see it as done at once, and for everyone else it waits under
+  **Changes to review**.
+
+### Changed
+- When you rename someone to a name that another person already has, you first see both and choose which one to keep. Before, the two
+  were joined at once.
+- When two people become one, both descriptions are kept. Before, only one of them was.
+
+### Fixed
+- A name that a user suggested for a photo follows when you rename that person, instead of bringing back the old name.
+
 ## 0.9.61 (2026-12-29)
 
 ### New

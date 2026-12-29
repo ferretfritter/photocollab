@@ -96,8 +96,9 @@ CREATE TABLE IF NOT EXISTS event_changes (
 CREATE INDEX IF NOT EXISTS event_changes_status ON event_changes (status, user_id);
 CREATE INDEX IF NOT EXISTS event_changes_event ON event_changes (event_id);
 -- What users changed about a person, which waits for the owner; see review.py. The kinds are born, died, description, links,
--- and family: what `other` is to the person, or null if they are not related. People are kept by name, as the owner may not
--- have approved yet that someone exists. `value` is what is saved in the end, and `asked` what the user entered.
+-- family: what `other` is to the person, or null if they are not related, and combine: the person is the same as `other`, who
+-- stays, with the dates to take over from the person. People are kept by name, as the owner may not have approved yet that
+-- someone exists. `value` is what is saved in the end, and `asked` what the user entered.
 CREATE TABLE IF NOT EXISTS person_changes (
   id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users, person TEXT NOT NULL COLLATE NOCASE, kind TEXT NOT NULL,
   other TEXT COLLATE NOCASE, value TEXT NOT NULL, asked TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',

@@ -46,7 +46,10 @@ def _words(kind: str, what: dict) -> tuple[str, str, str]:
         who = " and ".join(what["names"])
         return f"Naming {who} in {{}}", f"Named {who} in {{}}.", nothing
     if kind == "rename":
-        return f"Renaming {what['old']} to {what['name']} in {{}}", f"Renamed {what['old']} to {what['name']} in {{}}.", nothing
+        old, new = (what[key].replace("{", "{{").replace("}", "}}") for key in ("old", "name"))
+        if what.get("joined"):
+            return f"Moving {{}} of {old} to {new}", f"Moved {{}} of {old} to {new}.", nothing
+        return f"Renaming {old} to {new} in {{}}", f"Renamed {old} to {new} in {{}}.", nothing
     if "add" in what:
         return f"Tagging {what['add']} in {{}}", f"Tagged {what['add']} in {{}}.", nothing
     if "place_name" in what or what.get("place"):

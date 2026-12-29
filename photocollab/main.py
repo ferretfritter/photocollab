@@ -21,7 +21,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, backup, chats, comments, dates, gedcom, history, imports, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, timeline, tree
+from . import __version__, addresses, auth, background, backup, chats, combine, comments, dates, gedcom, history, imports, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, timeline, tree
 from .claude import Claude
 from .config import Config
 from .contents import ContentFinder
@@ -212,6 +212,12 @@ class Death(BaseModel):
     died: dict | None
 
 
+class Combination(BaseModel):
+    """Who stays, and which dates to take over from the one that goes, if both have one. None takes the more exact ones."""
+    keep: int
+    take: list[Literal["born", "died"]] | None = None
+
+
 class TreeImport(BaseModel):
     """`same` says who people in the file are: the number of a person, 0 for someone new, or -1 to leave them out."""
     token: str = Field(max_length=100)
@@ -235,6 +241,14 @@ class Family(BaseModel):
 class Details(BaseModel):
     description: str
     links: list[str] = Field(max_length=20)
+
+
+class Person(BaseModel):
+    born: dict | None = None
+    died: dict | None = None
+    family: list[Relative] | None = Field(None, max_length=200)
+    description: str | None = None
+    links: list[str] | None = Field(None, max_length=20)
 
 
 class FaceName(BaseModel):
@@ -1733,6 +1747,9 @@ def create_app(config: Config | None = None) -> FastAPI:
                 return more
             con.execute("DELETE FROM people WHERE id = ? AND id NOT IN (SELECT person_id FROM photo_people)", (person_id,))
         con.execute("UPDATE OR REPLACE face_rejects SET name = ? WHERE name = ?", (name, old))
+        # Of two people who are one now, a face of the one may have been said not to be the other.
+        con.execute("DELETE FROM face_rejects WHERE name = ? AND face_id IN (SELECT id FROM faces WHERE person_id ="
+                    " (SELECT id FROM people WHERE name = ?))", (name, name))
         con.execute("UPDATE suggestions SET value = json_set(value, '$.person', ?) WHERE kind = 'age'"
                     " AND json_extract(value, '$.person') = ? COLLATE NOCASE", (name, old))
         return []
@@ -1809,35 +1826,43 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.patch("/api/people/{person_id}")
     def rename_person(person_id: int, body: Name, _=Depends(owner)):
         """Rename a person everywhere. Using another person's name joins the two."""
-        name, task = clean_name(body.name), None
+        name = clean_name(body.name)
         with library.change() as con:
-            old = con.execute("SELECT * FROM people WHERE id = ?", (person_id,)).fetchone()
-            if not old:
-                raise HTTPException(404, "That person was not found.")
-            if con.execute("SELECT 1 FROM tasks WHERE finished_at IS NULL AND (kind IN ('name', 'rename')"
-                           " OR json_extract(what, '$.add') = ? COLLATE NOCASE)", (old["name"],)).fetchone():
-                raise Refused("Names are still being saved in photos. Try again when that is done.")
-            if name.lower() == old["name"].lower():
-                con.execute("UPDATE people SET name = ? WHERE id = ?", (name, person_id))
-            else:  # the dates and description move along, unless the other person has their own, and links are put together
-                con.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", (name,))
-                other = con.execute("SELECT * FROM people WHERE name = ?", (name,)).fetchone()
-                con.execute("UPDATE people SET born = coalesce(born, ?), died = coalesce(died, ?) WHERE id = ?", (old["born"], old["died"], other["id"]))
-                relatives.join_family(con, person_id, other["id"])
-                links = dict.fromkeys(json.loads(other["links"]) + json.loads(old["links"]))
-                library.set_details(con, other["id"], other["description"] or old["description"], list(links))
-            review.renamed(con, old["name"], name)
-            what = {"old": old["name"], "name": name, "person": person_id}
-            items = [Item(row[0]) for row in con.execute("SELECT photo_id FROM photo_people WHERE person_id = ? ORDER BY photo_id", (person_id,))]
-            if items:  # the first photo at once, so that the person with the new name is there, and the others as a task
-                rename_step(con, what, items[0])
-            if items[1:]:
-                task = tasks.add(con, "rename", what, items[1:], (items[0], None))
-            else:
-                rename_last(con, what, None)
-            new_id = con.execute("SELECT id FROM people WHERE name = ?", (name,)).fetchone()["id"]
+            done = give_name(con, person_id, name)
         tasks.hurry.set()
-        return {"id": new_id, "task": task}
+        return done
+
+    def give_name(con, person_id: int, name: str, take: list[str] | None = None) -> dict:
+        """Give a person a name in all their photos. If it is the name of someone else, the two become one, who also gets
+        the dates, relationships and notes; see combine.py. Call it once inside `library.change()`, and then `hurry.set()`."""
+        task, joined = None, False
+        old = con.execute("SELECT * FROM people WHERE id = ?", (person_id,)).fetchone()
+        if not old:
+            raise HTTPException(404, "That person was not found.")
+        if con.execute("SELECT 1 FROM tasks WHERE finished_at IS NULL AND (kind IN ('name', 'rename')"
+                       " OR json_extract(what, '$.add') = ? COLLATE NOCASE)", (old["name"],)).fetchone():
+            raise Refused("Names are still being saved in photos. Try again when that is done.")
+        if name.lower() == old["name"].lower():
+            con.execute("UPDATE people SET name = ? WHERE id = ?", (name, person_id))
+        else:
+            joined = not con.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", (name,)).rowcount
+            other = con.execute("SELECT * FROM people WHERE name = ?", (name,)).fetchone()
+            new = combine.facts(old, other, combine.more_exact(old, other) if take is None else take)
+            con.execute("UPDATE people SET born = ?, died = ? WHERE id = ? AND (born IS NOT ? OR died IS NOT ?)",
+                        (new["born"], new["died"], other["id"], new["born"], new["died"]))
+            relatives.join_family(con, person_id, other["id"])
+            library.set_details(con, other["id"], new["description"], new["links"])
+            name = other["name"]
+        review.renamed(con, old["name"], name)
+        what = {"old": old["name"], "name": name, "person": person_id, "joined": joined}
+        items = [Item(row[0]) for row in con.execute("SELECT photo_id FROM photo_people WHERE person_id = ? ORDER BY photo_id", (person_id,))]
+        if items:  # the first photo at once, so that the person with the new name is there, and the others as a task
+            rename_step(con, what, items[0])
+        if items[1:]:
+            task = tasks.add(con, "rename", what, items[1:], (items[0], None))
+        else:
+            rename_last(con, what, None)
+        return {"id": con.execute("SELECT id FROM people WHERE name = ?", (name,)).fetchone()["id"], "task": task}
 
     def family_reader(user=Depends(signed_in)) -> dict:
         if not sees_family(user):
@@ -1857,54 +1882,100 @@ def create_app(config: Config | None = None) -> FastAPI:
                 raise HTTPException(404, "That person was not found.")
             return dict(person), {one["name"]: one["kind"] for one in relatives.family_of(con).get(person_id, [])}
 
+    @app.put("/api/people/{person_id}")
+    def edit_person(person_id: int, body: Person, user=Depends(family_editor)):
+        """Set any of what is known about a person besides the name, all together or not at all. What is left out stays."""
+        given, new = body.model_fields_set, {}
+        for which, what in (("born", "birth date"), ("died", "death date")):
+            if which in given:
+                day = getattr(body, which)
+                new[which] = dates.clean_life(day, what) if day is not None else None
+        if body.family is not None:
+            new["family"] = clean_family(body.family)
+        if body.description is not None:
+            new["description"] = clean_text(body.description, 2000, "description")
+        if body.links is not None:
+            new["links"] = clean_links(body.links)
+        save_person(user, person_id, new)
+
     @app.put("/api/people/{person_id}/born")
     def set_birth_date(person_id: int, body: Birth, user=Depends(family_editor)):
         """Set or clear a birth date. It is kept here and never written into photos."""
-        set_life(user, person_id, "born", dates.clean_life(body.born) if body.born is not None else None)
+        save_person(user, person_id, {"born": dates.clean_life(body.born) if body.born is not None else None})
 
     @app.put("/api/people/{person_id}/died")
     def set_death_date(person_id: int, body: Death, user=Depends(family_editor)):
         """Set or clear a death date, which is not written into photos either."""
-        set_life(user, person_id, "died", dates.clean_life(body.died, "death date") if body.died is not None else None)
-
-    def set_life(user: dict, person_id: int, which: str, day: dict | None) -> None:
-        seen, _ = as_seen(user, person_id)
-        with db.write() as con:
-            if user["role"] == "owner":
-                seen = con.execute("SELECT * FROM people WHERE id = ?", (person_id,)).fetchone()
-                if not seen:
-                    raise HTTPException(404, "That person was not found.")
-            dates.check_life(**{key: json.loads(seen[key] or "null") for key in ("born", "died")} | {which: day})
-            if user["role"] != "owner":
-                return review.change_person(con, user["id"], seen["name"], which, day)
-            con.execute(f"UPDATE people SET {which} = ? WHERE id = ?", (json.dumps(day) if day else None, person_id))
+        save_person(user, person_id, {"died": dates.clean_life(body.died, "death date") if body.died is not None else None})
 
     @app.put("/api/people/{person_id}/family")
     def set_family(person_id: int, body: Family, user=Depends(family_editor)):
         """Say who someone's relatives are, instead of those given before. This is not written into photos."""
+        save_person(user, person_id, {"family": clean_family(body.family)})
+
+    @app.put("/api/people/{person_id}/details")
+    def set_details(person_id: int, body: Details, user=Depends(family_editor)):
+        """Set the description and links of a person, which are then written into all their photos."""
+        save_person(user, person_id, {"description": clean_text(body.description, 2000, "description"), "links": clean_links(body.links)})
+
+    def clean_family(given: list[Relative]) -> dict[str, str]:
         family = {}
-        for relative in body.family:
+        for relative in given:
             name = clean_name(relative.name)
             if relative.kind not in relatives.BACK:
                 raise Refused("Choose how they are related.")
             if name.lower() in (other.lower() for other in family):
                 raise Refused(f"{name} is in the list twice.")
             family[name] = relative.kind
-        person, before = as_seen(user, person_id)
-        if person["name"].lower() in (name.lower() for name in family):
-            raise Refused(f"{person['name']} cannot be their own relative.")
-        with db.write() as con:
-            if user["role"] != "owner":  # only what they changed, so that the owner can answer each relationship
-                old, new = ({name.lower(): (name, kind) for name, kind in them.items()} for them in (before, family))
-                for key in old | new:
-                    if old.get(key, (None, None))[1] != new.get(key, (None, None))[1]:
-                        name, kind = new.get(key, (old.get(key, ("",))[0], None))
-                        review.change_person(con, user["id"], person["name"], "family", kind, name)
-                return
-            if not con.execute("SELECT 1 FROM people WHERE id = ?", (person_id,)).fetchone():
+        return family
+
+    @app.get("/api/people/same")
+    def possible_duplicates(user=Depends(family_editor)):
+        """Everyone whom the user knows about, and which of them may be the same person."""
+        with seen_by(user) as con:
+            known, family = people_known(con, user), relatives.family_of(con)
+            pairs = [pair for pair in imports.duplicates(known, family) if not con.execute(  # nobody is twice in a photo
+                "SELECT 1 FROM photo_people one JOIN photo_people other USING (photo_id) WHERE one.person_id = ? AND other.person_id = ?", pair).fetchone()]
+            where, args = visible(user, "photo_id")
+            faces = {}
+            for row in con.execute(f"SELECT id, person_id FROM faces WHERE person_id IS NOT NULL AND NOT hidden AND {where} ORDER BY score DESC", args):
+                faces.setdefault(row["person_id"], row["id"])
+            return {"pairs": pairs, "people": [{"id": row["id"], "name": row["name"], "count": row["count"], "face": faces.get(row["id"]),
+                                                "life": dates.life_label(*(json.loads(row[key] or "null") for key in combine.LIFE))} for row in known]}
+
+    @app.get("/api/people/{person_id}/compare/{other_id}")
+    def compare_people(person_id: int, other_id: int, user=Depends(family_editor)):
+        """Two people beside each other, to see if they are the same and choose who stays."""
+        with seen_by(user) as con:
+            both = {person_id, other_id} & {row["id"] for row in people_known(con, user)}
+            found = combine.compare(con, (person_id, other_id), *visible(user, "photo_id")) if len(both) == 2 else None
+        if not found:
+            raise HTTPException(404, "That person was not found.")
+        return found
+
+    @app.post("/api/people/{person_id}/combine")
+    def combine_people(person_id: int, body: Combination, user=Depends(family_editor)):
+        """Say that a person is the same as another one, who stays and gets everything of this one."""
+        if person_id == body.keep:
+            raise Refused("Choose two different people.")
+        if user["role"] != "owner":
+            with seen_by(user) as con:
+                known = {row["id"]: row for row in people_known(con, user)}
+            if not {person_id, body.keep} <= set(known):
                 raise HTTPException(404, "That person was not found.")
-            relatives.set_family(con, person_id, family)
-            library._drop_unused_people(con)
+            gone, keep = known[person_id], known[body.keep]
+            take = combine.more_exact(gone, keep) if body.take is None else body.take
+            combine.facts(gone, keep, take)
+            with db.write() as con:
+                review.change_person(con, user["id"], gone["name"], "combine", take, keep["name"])
+            return {"id": body.keep, "task": None}
+        with library.change() as con:
+            keep = con.execute("SELECT name FROM people WHERE id = ?", (body.keep,)).fetchone()
+            if not keep:
+                raise HTTPException(404, "That person was not found.")
+            done = give_name(con, person_id, keep["name"], body.take)
+        tasks.hurry.set()
+        return done
 
     def clean_links(links: list[str]) -> list[str]:
         links = list(dict.fromkeys(link.strip() for link in links if link.strip()))
@@ -1913,18 +1984,39 @@ def create_app(config: Config | None = None) -> FastAPI:
                 raise Refused(f"Enter whole links, starting with https://. This one is not: {link[:80]}")
         return links
 
-    @app.put("/api/people/{person_id}/details")
-    def set_details(person_id: int, body: Details, user=Depends(family_editor)):
-        """Set the description and links of a person, which are then written into all their photos."""
-        new = {"description": clean_text(body.description, 2000, "description"), "links": clean_links(body.links)}
-        person, _ = as_seen(user, person_id)
+    def save_person(user: dict, person_id: int, new: dict) -> None:
+        """Save what is in `new` about a person, or let it wait for the owner. The rest stays as it is."""
+        seen, before = as_seen(user, person_id)
         with db.write() as con:
-            if user["role"] != "owner":
-                for kind, old in (("description", person["description"]), ("links", json.loads(person["links"]))):
-                    if new[kind] != old:
-                        review.change_person(con, user["id"], person["name"], kind, new[kind])
+            if user["role"] == "owner":
+                seen = con.execute("SELECT * FROM people WHERE id = ?", (person_id,)).fetchone()
+                if not seen:
+                    raise HTTPException(404, "That person was not found.")
+            life = {key: new[key] for key in ("born", "died") if key in new}
+            if life:
+                dates.check_life(**{key: json.loads(seen[key] or "null") for key in ("born", "died")} | life)
+            if seen["name"].lower() in (name.lower() for name in new.get("family", {})):
+                raise Refused(f"{seen['name']} cannot be their own relative.")
+            if user["role"] != "owner":  # only what they changed, so that the owner can answer each thing by itself
+                for which, day in life.items():
+                    review.change_person(con, user["id"], seen["name"], which, day)
+                if "family" in new:
+                    old, now = ({name.lower(): (name, kind) for name, kind in them.items()} for them in (before, new["family"]))
+                    for key in old | now:
+                        if old.get(key, (None, None))[1] != now.get(key, (None, None))[1]:
+                            name, kind = now.get(key, (old.get(key, ("",))[0], None))
+                            review.change_person(con, user["id"], seen["name"], "family", kind, name)
+                for kind, old in (("description", seen["description"]), ("links", json.loads(seen["links"]))):
+                    if kind in new and new[kind] != old:
+                        review.change_person(con, user["id"], seen["name"], kind, new[kind])
                 return
-            library.set_details(con, person_id, **new)
+            for which, day in life.items():
+                con.execute(f"UPDATE people SET {which} = ? WHERE id = ?", (json.dumps(day) if day else None, person_id))
+            if "description" in new or "links" in new:
+                library.set_details(con, person_id, new.get("description", seen["description"]), new.get("links", json.loads(seen["links"])))
+            if "family" in new:
+                relatives.set_family(con, person_id, new["family"])
+                library._drop_unused_people(con)
 
     @app.get("/api/family-tree")
     def family_tree(user=Depends(family_reader)):
@@ -1955,17 +2047,22 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     trees = imports.Files()
 
+    def people_known(con, user: dict) -> list[dict]:
+        """The people whom this user knows about, with how many photos and from which years. Those who are only in photos that
+        the user cannot see are not given away."""
+        where, args = visible(user)
+        rows = [dict(row) for row in con.execute(
+            "SELECT people.*, count(p.id) AS count, min(p.year) AS first, max(p.year) AS last FROM people LEFT JOIN photo_people ON person_id = people.id"
+            f" LEFT JOIN photos p ON p.id = photo_id AND {where} GROUP BY people.id ORDER BY people.name COLLATE NOCASE", args)]
+        family = {row[0] for row in con.execute("SELECT person_id FROM family")}
+        return [row for row in rows if user["role"] == "owner" or row["count"] or row["id"] in family]
+
     def planned(con, user: dict, body: TreeImport) -> tuple[imports.Opened, imports.Plan, list]:
         """What an import would do, for what this user sees now."""
         opened = trees.get(user["id"], body.token)
-        where, args = visible(user)
-        # People who are only in photos that the user cannot see are not given away, but their names are taken.
-        known = [dict(row) for row in con.execute(
-            "SELECT people.*, count(p.id) AS count, min(p.year) AS first, max(p.year) AS last FROM people LEFT JOIN photo_people ON person_id = people.id"
-            f" LEFT JOIN photos p ON p.id = photo_id AND {where} GROUP BY people.id ORDER BY people.name COLLATE NOCASE", args)]
-        family, taken = relatives.family_of(con), {row["name"].lower() for row in known}
+        known, family = people_known(con, user), relatives.family_of(con)
+        taken = {row["name"].lower() for row in con.execute("SELECT name FROM people")}  # also of those who are not given away
         if user["role"] != "owner":
-            known = [row for row in known if row["count"] or row["id"] in family]
             # What another user entered is not here yet, but would become the same person with the same name.
             taken |= {name.lower() for row in con.execute("SELECT person, other FROM main.person_changes WHERE status = 'pending'") for name in row if name}
         return opened, imports.make_plan(opened.tree, known, taken, family, body.same, body.reach), known
@@ -2035,10 +2132,17 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.post("/api/people/changes/{change_id}/decide")
     def decide_person(change_id: int, body: PersonDecision, _=Depends(owner)):
         """Approve what a user changed about a person, as it is or with another value, or ignore it."""
-        with db.write() as con:
+        done = None
+        with library.change() as con:
             row = waiting_change(con, change_id)
             value, kind = json.loads(row["value"]), row["kind"]
-            if body.approve and body.value is not None:
+            if body.approve and kind == "combine":
+                gone, keep = (con.execute("SELECT * FROM people WHERE name = ?", (row[key],)).fetchone() for key in ("person", "other"))
+                if not gone or not keep:
+                    raise Refused(f"{row['person'] if not gone else row['other']} is not known yet. First approve who they are related to.")
+                review.decide_person(con, row, True, value)
+                done = give_name(con, gone["id"], keep["name"], value)
+            elif body.approve and body.value is not None:
                 if kind in ("born", "died"):
                     value = dates.clean_life(body.value, "birth date" if kind == "born" else "death date")
                 elif kind == "family" and (not isinstance(body.value, str) or body.value not in relatives.BACK):
@@ -2049,7 +2153,10 @@ def create_app(config: Config | None = None) -> FastAPI:
                     raise Refused("Enter a description.")
                 else:
                     value = clean_links(body.value) if kind == "links" else clean_text(body.value, 2000, "description") if kind == "description" else body.value
-            review.decide_person(con, row, body.approve, value)
+            if not done:
+                review.decide_person(con, row, body.approve, value)
+        tasks.hurry.set()
+        return done
 
     @app.delete("/api/people/changes/{change_id}")
     def withdraw_person(change_id: int, whole: bool = False, user=Depends(signed_in)):

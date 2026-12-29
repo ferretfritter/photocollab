@@ -130,6 +130,8 @@ def steps(site):
     family = [{"name": "Jun", "kind": "cousin"}, {"name": "Ada", "kind": "child"}]
     yield "set_family", owner, lambda: do(site, owner, "put", f"people/{person('Mary')}/family", {"family": family})
     yield "set_family", owner, lambda: do(site, owner, "put", f"people/{person('Mary')}/family", {"family": [{"name": "Jun", "kind": "sibling"}]})
+    yield "edit_person", owner, lambda: do(site, owner, "put", f"people/{person('Mary')}", {"born": {"k": "year", "y": 1949}, "description": "My aunt"})
+    yield "edit_person", carol, lambda: do(site, carol, "put", f"people/{person('Mary')}", {"died": {"k": "year", "y": 2001}})
     change = lambda kind: rows(site, "SELECT id FROM person_changes WHERE kind = ? ORDER BY id DESC", kind)[0]["id"]
     yield "set_birth_date", carol, lambda: do(site, carol, "put", f"people/{person('Mary')}/born", {"born": {"k": "year", "y": 1951}})
     yield "set_death_date", carol, lambda: do(site, carol, "put", f"people/{person('Mary')}/died", {"died": None})
@@ -147,6 +149,11 @@ def steps(site):
     yield "withdraw_person", carol, lambda: do(site, carol, "delete", f"people/changes/{last(site, 'tree_imports')}?whole=true")
     yield "import_tree", carol, lambda: imported(carol, "Via")
     yield "decide_import", owner, lambda: do(site, owner, "post", f"family-tree/imports/{last(site, 'tree_imports')}/decide", {"approve": True})
+    yield "combine_people", carol, lambda: do(site, carol, "post", f"people/{person('Ida')}/combine", {"keep": person("Mary")})
+    yield "decide_person", owner, lambda: do(site, owner, "post", f"people/changes/{change('combine')}/decide", {"approve": False})
+    yield "combine_people", carol, lambda: do(site, carol, "post", f"people/{person('Via')}/combine", {"keep": person("Ida")})
+    yield "decide_person", owner, lambda: do(site, owner, "post", f"people/changes/{change('combine')}/decide", {"approve": True})
+    yield "combine_people", owner, lambda: do(site, owner, "post", f"people/{person('Ida')}/combine", {"keep": person("Mary")})
     yield "rename_person", owner, lambda: do(site, owner, "patch", f"people/{person('Mary')}", {"name": "Maria"})
     yield "rename_person", owner, lambda: do(site, owner, "patch", f"people/{person('Maria')}", {"name": "Jun"})
     asked = lambda: last(site, "event_changes")
