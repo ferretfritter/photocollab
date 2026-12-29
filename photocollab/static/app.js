@@ -2,6 +2,14 @@
 
 const $ = (selector) => document.querySelector(selector);
 
+// Gives a node these children. Those it already has are not taken out and put back, which is slow for thousands of photos.
+function arrange(parent, nodes) {
+  const kept = new Set(nodes);
+  for (const child of [...parent.childNodes]) if (!kept.has(child)) child.remove();
+  let at = parent.firstChild;
+  for (const node of nodes) if (node === at) at = at.nextSibling; else parent.insertBefore(node, at);
+}
+
 function h(tag, props, ...children) {
   const [name, ...classes] = tag.split('.');
   const node = document.createElement(name || 'div');
@@ -55,7 +63,8 @@ const LATER = 'later'; // what an undo returns if it is a task, which says itsel
 
 const state = {
   user: null, library: null, view: 'all', value: '', q: '', sort: 'taken', down: false, searchSort: 'match', guessed: 0,
-  photos: [], total: 0, photo: null, big: false, selecting: false, selected: new Set(), anchor: null, edit: null,
+  photos: [], total: 0, photo: null, wanted: null, // the photo that is open, and the number of the one being fetched to take its place
+  big: false, selecting: false, selected: new Set(), anchor: null, edit: null,
   before: null, faces: [], face: null, // the faces to name on the People page, and the one whose photos are shown
   waiting: { photos: [], total: 0 }, // the first photos with faces to confirm, on the People page
   fromPeople: false, // whether going through them was started there, to return there
@@ -81,7 +90,7 @@ const onPlaces = () => state.view === 'places' && !state.q;
 const onEvents = () => state.view === 'events' && !state.q;
 const onEvent = () => state.view === 'event' && !state.q;
 const onSimilar = () => state.view === 'similar' && !state.q;
-let listRequest = 0;
+let listRequest = 0, photoRequest = 0;
 
 // Loads the list, keeping as many photos as are shown now. `more` adds a page, `until` keeps going to that photo,
 // and `all` to the end.
@@ -90,7 +99,7 @@ async function loadPhotos({ more, until, all } = {}) {
   if (onPlaces()) return loadUnplaced();
   if (onEvents()) return loadEvents();
   if (onSettings()) { Object.assign(state, { photos: [], total: 0, loading: '' }); return true; }
-  const request = ++listRequest, want = all ? Infinity : more ? state.photos.length + 200 : Math.max(200, state.photos.length);
+  const request = ++listRequest, want = all ? Infinity : more ? state.photos.length + 500 : Math.max(200, state.photos.length);
   let photos = more ? state.photos : [], total, guessed, before;
   do {
     before = photos.length;
@@ -127,18 +136,22 @@ async function loadEvents() {
   return true;
 }
 
+// Returns false if another photo was asked for meanwhile, which is then the one to show.
 async function loadPhoto(id) {
+  const request = ++photoRequest;
+  state.wanted = id ?? null;
   const [photo, face] = await Promise.all([id ? api('GET', '/photos/' + id).catch(() => null) : null,
     state.view === 'face' ? api('GET', '/faces/' + state.value).catch(() => null) : null]);
-  state.face = face;
-  state.photo = photo;
-  state.edit = null;
+  if (request !== photoRequest) return false;
+  Object.assign(state, { face, photo, wanted: null, edit: null });
+  return true;
 }
 
 // Loads everything again after a change, moving to the next photo if the chosen one left the list.
 async function refresh() {
-  const before = state.photos.map((p) => p.id), id = state.photo?.id;
+  const before = state.photos.map((p) => p.id);
   [state.library] = await Promise.all([api('GET', '/library'), loadPhotos()]);
+  const id = state.wanted ?? state.photo?.id; // also one that was clicked just now
   if (state.selecting) { // photos that left the list are not selected any more, and with none left there is nothing to select
     const shown = new Set(state.photos.map((p) => p.id)), had = state.selected.size;
     state.selected = new Set([...state.selected].filter((x) => shown.has(x)));
@@ -204,7 +217,7 @@ async function reload() {
 }
 
 async function open(id) {
-  await loadPhoto(id);
+  if (!await loadPhoto(id)) return;
   render();
   $('.right').scrollTop = 0;
 }
@@ -469,7 +482,7 @@ function renderMain() {
   }
   const count = plural(onSimilar() ? Math.max(0, state.total - 1) : state.total, 'photo'), shown = !state.q && state.view === 'person' && state.library.people.find((p) => p.id === +state.value), life = shown && [shown.born && `born ${shown.born_label}`, shown.died && `died ${shown.died_label}`].filter(Boolean).join(', ');
   const sort = h('select.field', { id: 'sort', onchange: (e) => { state[state.q ? 'searchSort' : 'sort'] = e.target.value; reload(); } }, [...(state.q ? [['match', 'Best match']] : []), ['taken', 'Date taken'], ['added', 'Date added'], ['modified', 'Date modified'], ['name', 'Filename']].map(([value, text]) => h('option', { value, selected: value === sortedBy() }, text)));
-  main.replaceChildren(
+  arrange(main, [
     h('.titlebar', {}, h('div', {}, h('h2', {}, title()), h('p.muted', {}, album && isOwner() ? `${count}, ${sharedWith(album)}` : life ? `${count}, ${life}` : !state.q && state.view === 'unplaced' ? `${count} without a place` : count),
       onEvent() && h('p.small.muted', {}, 'Tick the photos that belong together, then set their date or place, or add them to an album. Done takes this group off the Events page, also if it was not one event.'),
       onSimilar() && h('p.small.muted', {}, similarNote()),
@@ -482,8 +495,8 @@ function renderMain() {
       isOwner() && state.total > 0 && !onUnnamed() && !state.selecting && button('Select', () => { stopSelecting(); state.selecting = true; renderMain(); }),
       onUnnamed() ? unnamedTools() : onEvent() ? eventTools() : onSimilar() ? similarTools() : [!state.q && state.view === 'placeless' && placelessTools(), h('label.row', {}, 'Sort by', sort)],
       !onUnnamed() && !onEvent() && !onSimilar() && sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
-    !state.q && state.view === 'face' && state.face && !state.face.name ? h('.whois', {}, faceForm(state.face, { everyone: true })) : '',
-    state.selecting ? selectionBar() : '', state.photos.length ? grid() : emptyView());
+    !state.q && state.view === 'face' && state.face && !state.face.name ? h('.whois', {}, faceForm(state.face, { everyone: true })) : null,
+    state.selecting ? selectionBar() : null, state.photos.length ? grid() : emptyView()].filter(Boolean));
   main.scrollTop = top;
 }
 
@@ -1149,35 +1162,59 @@ const pointOut = (face) => [h('span.spot', { style: place(face) }),
 
 function tile(photo) {
   const whole = photo.face && photo.width / photo.height; // the whole photo is shown, so that the face is never cut off
-  const ratio = Math.min(2.4, Math.max(.6, photo.width / photo.height)), on = state.selecting ? state.selected.has(photo.id) : photo.id === state.photo?.id;
+  const ratio = Math.min(2.4, Math.max(.6, photo.width / photo.height));
   const alt = `${photo.date_label || 'No date yet'}, ${photo.name}`;
-  return h('.tile', { style: whole ? `flex: none; width: min(100%, ${Math.round(230 * whole)}px * var(--size))` : `--ratio: ${ratio}; flex-grow: ${ratio}`, 'data-id': photo.id },
-    h('button', { type: 'button', style: whole ? `height: auto; aspect-ratio: ${whole}` : null, 'aria-pressed': String(on), 'aria-label': alt, onclick: (e) => choose(photo.id, e), ondblclick: (e) => !state.selecting && !picking(e) && showBig(photo.id), oncontextmenu: (e) => photoMenu(e, photo.id) },
+  return mark(h('.tile', { style: whole ? `flex: none; width: min(100%, ${Math.round(230 * whole)}px * var(--size))` : `--ratio: ${ratio}; flex-grow: ${ratio}`, 'data-id': photo.id },
+    h('button', { type: 'button', style: whole ? `height: auto; aspect-ratio: ${whole}` : null, 'aria-label': alt, onclick: (e) => choose(photo.id, e), ondblclick: (e) => !state.selecting && !picking(e) && showBig(photo.id), oncontextmenu: (e) => photoMenu(e, photo.id) },
       h('img', { src: pictureOf(photo.id), 'data-photo': photo.id, ...asFile(photo), alt: '', loading: 'lazy', decoding: 'async' }), photo.face && pointOut(photo.face),
-      photo.pending > 0 && h('span.badge', {}, plural(photo.pending, 'change')), state.selecting && h('span.tick', { 'aria-hidden': 'true' }, on ? '✓' : '')),
-    h('p', {}, photo.date_label || 'No date yet', photo.age && `, ${photo.age}`), onSimilar() && photo.box && h('p.small.muted.from', {}, photo.box));
+      photo.pending > 0 && h('span.badge', {}, plural(photo.pending, 'change'))),
+    h('p', {}, photo.date_label || 'No date yet', photo.age && `, ${photo.age}`), onSimilar() && photo.box && h('p.small.muted.from', {}, photo.box)));
 }
 
+// Shows on a photo in the grid whether it is the chosen one, or while selecting, whether it is selected.
+function mark(node) {
+  const box = node.firstChild, id = +node.dataset.id, on = state.selecting ? state.selected.has(id) : id === (state.wanted ?? state.photo?.id);
+  if (box.getAttribute('aria-pressed') !== String(on)) box.setAttribute('aria-pressed', String(on));
+  let tick = box.querySelector('.tick');
+  if (!state.selecting) tick?.remove(); else {
+    if (!tick) box.append(tick = h('span.tick', { 'aria-hidden': 'true' }));
+    if (tick.textContent !== (on ? '✓' : '')) tick.textContent = on ? '✓' : '';
+  }
+  return node;
+}
+
+// What the grid was made of the last time. Photos that did not change keep their place on the page, so that loading
+// more of them, selecting one or saving something does not draw thousands again.
+let drawn = { list: '', wrap: null, parts: new Map() };
+
 function grid() {
+  const list = JSON.stringify([state.user.id, state.view, state.value, state.q]), old = drawn.list === list ? drawn : { wrap: h('div'), parts: new Map() }, parts = new Map();
+  const part = (key, make) => { const node = old.parts.get(key) ?? make(); parts.set(key, node); return node; };
   const heading = (photo) => (onUnnamed() ? (photo.guess ? 'With a suggested name' : 'Without a suggestion') : onEvent() ? photo.box
     : onSimilar() ? (photo.id === parseInt(state.value, 10) ? 'This photo' : photo.likely ? (everySimilar() ? 'Very alike' : 'Probably the same event') : 'Somewhat alike') : '');
-  const byYear = !onUnnamed() && !onEvent() && !onSimilar() && sortedBy() === 'taken' && !['year', 'undated'].includes(state.view), wrap = h('div');
+  const byYear = !onUnnamed() && !onEvent() && !onSimilar() && sortedBy() === 'taken' && !['year', 'undated'].includes(state.view), inside = [], times = {};
+  const rows = new Map();
   let last, row;
   for (const photo of state.photos) {
     const group = byYear ? photo.year ?? 'Undated' : heading(photo);
     if (!row || group !== last) {
-      if (group) wrap.append(h('h3.year', {}, String(group)));
-      wrap.append(row = h('.grid'));
+      const key = `${group} ${times[group] = (times[group] ?? 0) + 1}`;
+      if (group) inside.push(part('heading ' + key, () => h('h3.year', {}, String(group))));
+      inside.push(row = part('row ' + key, () => h('.grid')));
+      rows.set(row, []);
       last = group;
     }
-    row.append(tile(photo));
+    rows.get(row).push(mark(part(pictureOf(photo.id) + JSON.stringify(photo), () => tile(photo))));
   }
-  if (onSimilar() && state.total === 1) wrap.append(h('p.muted', { style: 'margin-top: 18px' }, !state.photos[0].seen ? 'This photo has not been looked at yet. Try again in a while.' : everySimilar() ? 'No other photo is like this one.' : 'No photo from another box is like this one. All also shows those from the same box and from other years.'));
-  return wrap;
+  for (const [node, tiles] of rows) arrange(node, tiles);
+  if (onSimilar() && state.total === 1) inside.push(h('p.muted', { style: 'margin-top: 18px' }, !state.photos[0].seen ? 'This photo has not been looked at yet. Try again in a while.' : everySimilar() ? 'No other photo is like this one.' : 'No photo from another box is like this one. All also shows those from the same box and from other years.'));
+  arrange(old.wrap, inside);
+  drawn = { list, wrap: old.wrap, parts };
+  return old.wrap;
 }
 
 let loadingMore = false;
-const nearEnd = () => { const main = $('main'); return !state.big && !state.loading && state.photos.length > 0 && state.photos.length < state.total && main.scrollTop + main.clientHeight >= main.scrollHeight - 1200; };
+const nearEnd = () => { const main = $('main'); return !state.big && !state.loading && state.photos.length > 0 && state.photos.length < state.total && main.scrollTop + main.clientHeight >= main.scrollHeight - Math.max(2500, 4 * main.clientHeight); };
 async function maybeMore() {
   if (loadingMore || !nearEnd()) return;
   loadingMore = true;
@@ -1193,8 +1230,12 @@ async function maybeMore() {
 
 // Marks the chosen photo without redrawing the grid.
 function markChosen() {
-  for (const node of document.querySelectorAll('.tile')) node.firstChild.setAttribute('aria-pressed', String(+node.dataset.id === state.photo?.id));
+  document.querySelectorAll('.tile').forEach(mark);
+  waitForDetails();
 }
+
+// Until the details of the photo that was clicked are there, those of another one cannot be used by mistake.
+const waitForDetails = () => $('.right').classList.toggle('changing', state.wanted !== null && Boolean(state.photo) && state.wanted !== state.photo.id);
 
 // A click beside the photos lets go of the chosen one, unless a comment is being written.
 function letGo(event) {
@@ -1227,7 +1268,9 @@ async function choose(id, event) {
     state.anchor = chosen;
   }
   if (!state.selecting) {
-    await loadPhoto(id);
+    const loading = loadPhoto(id);
+    markChosen(); // at once, since the details can take a moment
+    if (!await loading) return;
     markChosen();
     renderDetails();
     $('.right').scrollTop = 0;
@@ -1319,7 +1362,7 @@ function selectedDetails() {
     section('Delete', button(`Delete ${many}`, () => attempt(async () => done(...await deletePhotos(ids))), 'button.danger')))];
 }
 
-async function showBig(id) { if (id !== state.photo?.id) await loadPhoto(id); state.big = true; $('.right').classList.remove('open'); render(); }
+async function showBig(id) { if ((state.wanted || id !== state.photo?.id) && !await loadPhoto(id)) return; state.big = true; $('.right').classList.remove('open'); render(); }
 
 // The zoom of the enlarged photo: `scale` is in screen pixels for each pixel of the photo, or null to fit it in, and
 // `x` and `y` are the part of the photo that is in the middle. It stays when the page is drawn again, not for another photo.
@@ -1943,6 +1986,7 @@ let unsent = null; // a comment that was being written when photos were selected
 
 function renderDetails() {
   const pane = $('.right'), photo = state.photo, top = pane.scrollTop, comment = $('#comment');
+  waitForDetails();
   if (comment) unsent = { photo: comment.dataset.photo, text: comment.value };
   if (state.selecting && !state.big) { pane.replaceChildren(...selectedDetails()); pane.scrollTop = top; return; }
   const draft = unsent?.photo === String(photo?.id) ? unsent.text : '';
@@ -2480,13 +2524,13 @@ const runsOn = (processor) => processor && (processor.gpu ? `Runs on the GPU, ${
 
 // The work PhotoCollab does by itself. `part` is how much is done, from 0 to 1.
 function tasks() {
-  const { scan, contents, finder, writer, all } = state.library;
+  const { scan, pictures, contents, finder, writer, all } = state.library;
   const list = state.again.map((one) => ({ name: 'Looking again for faces', now: 'Looking again for faces', job: { running: !one.result, file: one.name }, part: one.result ? 1 : null, result: one.result, photo: one.name, detail: [one.result && `${one.name}: ${one.result}`] }));
   list.push({ name: 'Copying photos', now: scan.step, job: scan, part: !scan.running ? 1 : scan.total ? scan.done / scan.total : null,
     detail: [scan.running && scan.total > 0 && `${scan.done.toLocaleString()} of ${plural(scan.total, 'new photo')} looked at`, (scan.running || scan.added > 0) && `${scan.added.toLocaleString()} copied`,
       scan.done > scan.added + scan.problems && `${(scan.done - scan.added - scan.problems).toLocaleString()} skipped as exact copies of others`,
       scan.problems > 0 && `${plural(scan.problems, 'file')} could not be read`, scan.note, !scan.running && scan.finished_at && `Last checked ${new Date(scan.finished_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`] });
-  for (const [job, name] of [[contents, 'Learning what photos show'], [finder, 'Finding faces']]) {
+  for (const [job, name] of [[pictures, 'Preparing larger thumbnails'], [contents, 'Learning what photos show'], [finder, 'Finding faces']]) {
     if (job) list.push({ name, now: name, job, part: all ? Math.max(0, 1 - job.left / all) : 1, detail: [`${(all - job.left).toLocaleString()} of ${plural(all, 'photo')} done`, runsOn(job.processor)] });
   }
   if (writer.left || writer.running || writer.total || writer.error) {
@@ -2544,7 +2588,7 @@ async function watchScan() {
   if (watching || !isOwner()) return;
   watching = true;
   loadNames().then(() => { if (!onSettings()) renderMain(); }).catch(() => {});
-  const lists = () => JSON.stringify({ ...state.library, scan: 0, finder: 0, contents: 0, writer: 0, tasks: 0 });
+  const lists = () => JSON.stringify({ ...state.library, scan: 0, finder: 0, contents: 0, pictures: 0, writer: 0, tasks: 0 });
   while (state.user) {
     const busy = tasks().some((task) => task.state === 'Working' || task.state === 'Waiting');
     await new Promise((resolve) => { wake = resolve; setTimeout(resolve, $('#task-details') && $('#dialog').open || state.library.tasks.some((task) => !task.said) ? 1000 : state.library.scan.running ? 2000 : busy ? 5000 : 30000); });

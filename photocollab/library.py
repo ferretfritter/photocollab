@@ -17,7 +17,7 @@ from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 
 from . import dates, metadata, places
-from .background import Job
+from .background import THREADS, Job, ahead, turn
 from .config import Config
 from .db import Database
 
@@ -393,9 +393,13 @@ class Library:
         folder.mkdir(exist_ok=True)
         return folder / f"{photo_id}-{size}.webp"
 
-    def picture(self, photo_id: int, path: str, size: str) -> Path:
-        """A web copy of a photo, made the first time it is asked for."""
+    def picture(self, photo_id: int, path: str, size: str, waiting: bool = False) -> Path:
+        """A web copy of a photo, made the first time it is asked for. While a person is `waiting` for it, the work in
+        the background makes room."""
         target = self._cache_path(photo_id, size)
+        if waiting and not target.exists():
+            with turn.first():
+                return self.picture(photo_id, path, size)
         if not target.exists():
             partial = target.with_name(f"{target.stem}-{threading.get_ident()}.tmp")
             with Image.open(self.config.library / path) as image:
@@ -804,6 +808,49 @@ class Library:
         con.executemany("INSERT INTO face_rejects VALUES (?, ?, ?)", before.get("rejects", []))
         con.execute("DELETE FROM changes WHERE id = ?", (change_id,))
         return change["photo_id"]
+
+
+class PictureMaker(Job):
+    """Makes the larger thumbnails of all photos before anyone asks for them. Making one takes a moment, and while a
+    browser waits for several of them, a click on a photo has to wait too."""
+
+    problem = "Preparing larger thumbnails stopped and will be tried again. The container log has the details."
+    SIZE = "medium"
+
+    def __init__(self, db: Database, library: Library):
+        super().__init__()
+        self.db, self.library = db, library
+        self.upto = 0  # photos up to this number were seen to. Which have a thumbnail shows in the cache itself
+
+    WAITING = "FROM photos WHERE id > ? AND id NOT IN (SELECT photo_id FROM deleted)"
+
+    def left(self, con) -> int:
+        return con.execute(f"SELECT count(*) {self.WAITING}", (self.upto,)).fetchone()[0]
+
+    def look(self, stopping: threading.Event | None = None) -> None:
+        with self.db.read() as con:
+            photos = con.execute(f"SELECT id, path {self.WAITING} ORDER BY id", (self.upto,)).fetchall()
+        made = {path.name for path in self.library.config.cache.glob(f"*/*-{self.SIZE}.webp")} if photos else ()
+        missing = [photo for photo in photos if f"{photo['id']}-{self.SIZE}.webp" not in made]
+        self.status.update(running=bool(missing), done=0, total=len(missing))
+        for photo, making in ahead(self._make, missing, min(2, THREADS)):
+            if stopping and stopping.is_set():
+                return
+            self.status["file"] = photo["path"]
+            try:
+                making.result()
+            except Exception as error:  # it is tried again when someone looks at it
+                log.warning("Could not make a larger thumbnail of %s: %s", photo["path"], error)
+            self.upto = photo["id"]
+            self.status["done"] += 1
+        if photos:
+            self.upto = photos[-1]["id"]
+
+    def _make(self, photo) -> None:
+        picture = self.library.picture(photo["id"], photo["path"], self.SIZE)
+        with self.db.lock, self.db.read() as con:  # nothing may stay of a photo that was deleted for good meanwhile
+            if not con.execute("SELECT 1 FROM photos WHERE id = ?", (photo["id"],)).fetchone():
+                picture.unlink(missing_ok=True)
 
 
 class DetailsWriter(Job):

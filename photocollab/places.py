@@ -11,6 +11,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from functools import cache, lru_cache
 from pathlib import Path
+from threading import Lock
 
 TOWNS = Path(__file__).parent / "places.tsv.gz"  # made by tools/build_places.py, largest towns first
 NEAR_KM = 50
@@ -138,7 +139,18 @@ def plain(text: str) -> str:
     return re.sub(r"[.'\u2019]", "", letters).lower()
 
 
-@cache
+def once(work):
+    """Remembers the only result, and lets others wait for it. With `cache` alone, everyone who asks meanwhile starts over."""
+    lock, remembered = Lock(), cache(work)
+
+    def result():
+        with lock:
+            return remembered()
+
+    return result
+
+
+@once
 def _towns() -> tuple[bytes, list[int], dict]:
     """The list as text, where each line starts, and the lines and pins in each square degree."""
     text = b"\n" + gzip.decompress(TOWNS.read_bytes())

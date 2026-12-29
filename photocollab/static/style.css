@@ -144,6 +144,9 @@ body:has(.app:not(.below) .big) #toast { bottom: 66px; } /* above the buttons */
 /* As wide as the photo, its name and the headings need. Whatever can wrap does not count. */
 .right.fitting { position: absolute; width: max-content; }
 .fitting :is(p, form, .facts, .row, .results, .card, .field, .more-about) { width: 0; min-width: 100%; }
+.right > * { transition: opacity .1s; }
+.right.changing { pointer-events: none; }
+.right.changing > * { opacity: .45; transition-delay: .25s; } /* not when it is quick */
 .right .photo { padding: 16px 20px; }
 .right .photo img { display: block; max-width: 100%; max-height: 380px; margin: 0 auto; border-radius: 6px; background: var(--blank); }
 .together h2 { margin-bottom: 10px; }

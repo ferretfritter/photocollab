@@ -2,7 +2,7 @@
 import gzip
 import json
 import math
-from functools import cache, lru_cache
+from functools import lru_cache
 from pathlib import Path
 
 from . import places
@@ -30,6 +30,12 @@ class Shape:
         return None
 
 
+def get_ready() -> None:
+    """Read the outlines and towns. It takes long enough to hold up everything else, so it is done before anyone is waiting."""
+    _outlines()
+    places.nearest(0, 0)
+
+
 def _box(points) -> tuple:
     across, up = [p[0] for p in points], [p[1] for p in points]
     return min(across), min(up), max(across), max(up)
@@ -44,7 +50,7 @@ def _inside(ring, lat: float, lon: float) -> bool:
     return inside
 
 
-@cache
+@places.once
 def _outlines() -> dict[str, list[Shape]]:
     layers = {}
     for layer, topology in json.loads(gzip.decompress(OUTLINES.read_bytes())).items():
