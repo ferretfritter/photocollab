@@ -355,6 +355,21 @@ dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px);
 .pin-map .goto .results:empty { display: none; }
 .map-pin path { fill: var(--pin); stroke: #fff; stroke-width: 1.5; }
 .map-pin circle { fill: #fff; }
+.ask-claude { width: min(1200px, calc(100vw - 32px)); }
+.ask-claude .sides { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.ask-claude .sides > img { position: sticky; top: 0; width: 100%; max-height: calc(100dvh - 130px); object-fit: contain; border-radius: 6px; background: var(--well); }
+.answers-given { display: flex; flex-direction: column; gap: 22px; max-height: 52dvh; overflow-y: auto; }
+.answers-given:empty { display: none; }
+.answers-given .question { align-self: flex-end; max-width: 85%; padding: 9px 13px; border-radius: 12px; background: var(--well); }
+.answers-given .answer { flex: none; }
+dialog .clues { margin: 0; padding-left: 20px; list-style: disc; }
+dialog .clues li { display: list-item; min-height: 0; margin-bottom: 4px; }
+.answers-given .suggested { background: var(--well); }
+@media (max-width: 720px) {
+  .ask-claude .sides { grid-template-columns: minmax(0, 1fr); }
+  .ask-claude .sides > img { position: static; order: -1; max-height: 34dvh; }
+  .answers-given { max-height: none; }
+}
 dialog::backdrop { background: rgb(0 0 0 / .45); }
 .problem { display: grid; gap: 2px; width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: none; color: inherit; font-size: 14px; font-weight: 400; text-align: left; overflow-wrap: anywhere; }
 .problem:hover { background: var(--well); }

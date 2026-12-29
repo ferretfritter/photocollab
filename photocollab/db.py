@@ -107,6 +107,11 @@ CREATE INDEX IF NOT EXISTS task_items_state ON task_items (task_id, state, posit
 -- Where Claude thinks a photo was taken, kept so that looking at it again costs nothing; see locate.py.
 CREATE TABLE IF NOT EXISTS locations_found (
   photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE, answer TEXT NOT NULL, found_at REAL NOT NULL);
+-- What the owner asked Claude about a photo, with the answers; see questions.py.
+CREATE TABLE IF NOT EXISTS questions (
+  id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE, question TEXT NOT NULL,
+  answer TEXT NOT NULL, at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS questions_photo ON questions (photo_id);
 CREATE TABLE IF NOT EXISTS face_scans (
   photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE, problem TEXT);
 CREATE TABLE IF NOT EXISTS contents (

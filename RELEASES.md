@@ -2,6 +2,16 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.58 (2026-12-29)
+
+### New
+- **Ask Claude** under a photo lets the owner ask anything about it, such as what a sign says or which years a car is from.
+  You can go on asking, and the answers are kept with the photo. Only the owner sees them.
+- **Find date** next to **Date taken** asks Claude when the photo was taken. The answer says what in the photo points to that,
+  such as clothes, cars or a stamp on the border, and how sure Claude is. **Use this date** saves it to the photo, exact or
+  approximate, and **Change it first** lets you correct it. Nothing is saved before that.
+- Both use the same Anthropic key as **Find location**, and each question is paid from that account.
+
 ## 0.9.55 (2026-12-29)
 
 ### Changed

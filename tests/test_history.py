@@ -4,7 +4,7 @@ import time
 
 import numpy as np
 
-from photocollab import history, locate, review
+from photocollab import claude, history, review
 from tests.test_app import comment, detail, suggest, tag
 from tests.test_faces import JUN, MARY, faces, like, site  # noqa: F401
 
@@ -173,6 +173,7 @@ def steps(site):
     yield "delete_photos", owner, lambda: do(site, owner, "post", "photos/delete", {"ids": [one, two]})
     yield "restore_photos", owner, lambda: do(site, owner, "post", "photos/restore", {"ids": [two]})
     yield "find_location", owner, lambda: do(site, owner, "post", f"photos/{two}/find-location", {"hint": ""})
+    yield "ask_claude", owner, lambda: do(site, owner, "post", f"photos/{two}/questions", {"question": "When?"})
     yield "scan", owner, lambda: do(site, owner, "post", "scan")
     yield "retry", owner, lambda: do(site, owner, "post", "retry")
     yield "erase_photos", owner, lambda: do(site, owner, "post", "tasks/erase", {"ids": [one]})
@@ -182,12 +183,12 @@ def test_everything_anyone_does_is_kept_and_can_be_taken_back(site, monkeypatch)
     site.finder.look()
     site.finder.engine.drawn, site.finder.engine.more = list(JUN), [
         type(face)(.6, .6, .2, .3, 50, np.eye(8, dtype=np.float32)[7]) for face in site.finder.engine.find(site.source / "1.jpg")]
-    site.app.state.locator.key = "key"
+    site.app.state.claude.key = "key"
 
     def no_answer(*_):
-        raise locate.Failed("No answer.")
+        raise claude.Failed("No answer.")
 
-    monkeypatch.setattr(site.app.state.locator, "_ask", no_answer)
+    monkeypatch.setattr(site.app.state.claude, "ask", no_answer)
     who = {None: None, site.owner: 1, site.carol: rows(site, "SELECT id FROM users WHERE role = 'relative'")[0]["id"]}
     done = {row["kind"] for row in rows(site, "SELECT kind FROM actions WHERE user_id = 1")}
     assert "setup" in done
@@ -202,7 +203,7 @@ def test_everything_anyone_does_is_kept_and_can_be_taken_back(site, monkeypatch)
         changed = rows(site, "SELECT * FROM history WHERE id > ?", since)
         assert all(abs(row["at"] - time.time()) < 60 and (row["action_id"] == new[0]["id"] or kind in ("find_more_faces", "scan", "retry"))
                    for row in changed)
-        assert changed or kind in ("forgot_password", "make_reset_link", "ignore_reset", "login", "logout", "download", "find_location", "scan", "retry"), kind
+        assert changed or kind in ("forgot_password", "make_reset_link", "ignore_reset", "login", "logout", "download", "find_location", "ask_claude", "scan", "retry"), kind
         done.add(kind)
     assert done == set(history.ACTIONS), "add a step above for each new action"
 
@@ -219,7 +220,7 @@ def test_nothing_a_user_does_is_final_before_the_owner_approves(site, monkeypatc
     tried = set()
     for kind, client, step in steps(site):
         if client not in (site.carol, None):  # None is someone who is not signed in
-            if kind not in ("find_location", "find_more_faces", "add_face", "recognize_face", "forget_face", "show_faces"):
+            if kind not in ("find_location", "ask_claude", "find_more_faces", "add_face", "recognize_face", "forget_face", "show_faces"):
                 step()
             continue
         before, files = everything(site), {p: p.read_bytes() for p in site.library.rglob("*") if p.is_file()}
