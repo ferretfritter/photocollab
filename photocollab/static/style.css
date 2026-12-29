@@ -92,6 +92,14 @@ header .search { flex: 0 1 clamp(200px, 100vw - 480px, 520px); }
 .task { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; }
 .task .name { flex: 1; }
 .task .file { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+dialog:has(.history) { width: min(720px, calc(100vw - 24px)); }
+.done-list { max-height: 60vh; overflow-y: auto; }
+.done-list h3 { position: sticky; top: 0; z-index: 1; margin: 0; padding: 8px 0; background: var(--paper); font-size: 15px; }
+dialog .done-list li.done { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; align-items: start; gap: 4px 12px; padding: 10px 6px 10px 0; border-top: 1px solid var(--line); }
+.done time { padding-top: 2px; }
+.done.undone .what { opacity: .6; }
+.small-photos { display: flex; gap: 6px; margin-top: 6px; }
+.small-photos img { width: 52px; height: 52px; border-radius: 6px; object-fit: cover; background: var(--well); }
 .stored table { width: 100%; border-collapse: collapse; }
 .stored th, .stored td { padding: 6px 0; text-align: left; font-weight: inherit; border-top: 1px solid var(--line); }
 .stored :is(th, td) + :is(th, td) { padding-left: 12px; text-align: right; font-variant-numeric: tabular-nums; }

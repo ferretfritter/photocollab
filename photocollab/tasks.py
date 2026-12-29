@@ -40,7 +40,7 @@ def _words(kind: str, what: dict) -> tuple[str, str, str]:
     nothing = "Nothing had to be changed."
     if kind == "erase":
         return "Deleting {} for good", "Deleted {} for good.", nothing
-    if kind == "undo":
+    if kind in ("undo", "back"):
         return "Undoing the change of {}", "Undone in {}.", nothing
     if kind == "name":
         who = " and ".join(what["names"])

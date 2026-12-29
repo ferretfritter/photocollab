@@ -79,7 +79,8 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
 - Below an enlarged photo is a bar to zoom in. **100%** shows every pixel, and **Fit** the whole photo. While the photo is
   larger than its room, drag it with the mouse to move around. A double click or a pinch on a trackpad also zooms.
 - **Changes to review** holds every photo and album that a user changed. Choose **Approve**, **Modify** or **Ignore** for each
-  change. What you decide about a photo can be undone from the message that follows it. See
+  change. What you decide about a photo can be undone from the message that follows it, or later in the
+  [history](#history-and-undo). See
   [What users change](#what-users-change).
 
 ### The import folder
@@ -120,8 +121,9 @@ such a photo for good really removes it, and the app says so first. Keep your ow
 
 Setting the place or date of many photos, editing a place, renaming a person, naming a face everywhere and
 deleting for good are done by the server. You can go on or close the page, and it also goes on after a restart. The lower
-left shows how far it is, with **Stop**, and then what was done, with **Undo** where that is possible. If something goes
-wrong with a photo, the others are still done, and **Why?** says which photo it was and lets you try again.
+left shows how far it is, with **Stop**, and then for ten seconds what was done, with **Undo** where that is possible. After
+that it can be undone in the [history](#history-and-undo). If something goes wrong with a photo, the others are still done,
+that message stays until you close it, and **Why?** says which photo it was and lets you try again.
 
 With an exact day for many photos, each one keeps the time it has, unless you enter a time for all of them.
 
@@ -134,10 +136,20 @@ itself after some time. Restoring brings back everything that was known about a 
 **Delete for good** removes PhotoCollab's copy and everything known about it. The original stays in the photo folder, as
 always, but a photo from the import folder has no other copy. PhotoCollab remembers it, so it is not copied in again, also not under another name.
 
-### The record of changes
+### History and undo
 
-PhotoCollab keeps who did what and when, for the owner and all other users, with how it was before and after. There is no
-page for it yet: it is in `photocollab.db`, in the tables `actions` and `history`, for a history and more ways to undo later.
+**History**, at the lower left and in the menu under your picture, lists what was done, the newest first. The owner sees what
+everyone did and can choose one person. Other users see only what they did themselves.
+
+**Undo** puts back what that one action changed, however long ago it was, also in the photo files. What was changed again since
+then is kept as it is now. If that is all of it, nothing is undone, and you read what was changed later if PhotoCollab can tell.
+An undo is in the list too, so it can be undone as well. The owner can undo nearly everything that they did, also combining two
+people. Deleting for good, a face that was taken back, and changes to users and their settings cannot be undone there. What
+another user changed is answered in **Changes to review**, and that answer can be undone. Users can undo what still waits
+for the owner.
+
+PhotoCollab keeps who did what and when, for the owner and all other users, with how it was before and after. It does so since
+version 0.9.40, in the tables `actions` and `history` of `photocollab.db`. Messages and accounts are not shown in the list.
 Of a photo that was deleted for good, only its file name stays there, and who did what to it and when. Passwords,
 profile pictures and the text of messages between users are not kept.
 
@@ -286,7 +298,7 @@ If someone is in PhotoCollab twice, such as after an import, choose **Combine du
 whose names and dates are alike, and you can search for anyone else. You see both beside each other and choose which one to keep.
 The other one's photos and named faces move to that one, together with the relationships, dates and notes that only the other one
 has. If both have a different date, you choose the right one. If they are related to the same person in different ways, the
-relationship of the one you keep stays. The name is changed in the photo files too. There is no button to undo this.
+relationship of the one you keep stays. The name is changed in the photo files too. The [history](#history-and-undo) can undo this.
 
 A user can do this too, and it then waits for the owner under **Changes to review**.
 

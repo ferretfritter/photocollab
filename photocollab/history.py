@@ -30,7 +30,7 @@ ACTIONS = {
     "suggest": "Changed something about a photo", "withdraw": "Took back a change to a photo",
     "add_comment": "Wrote a comment", "edit_comment": "Edited their comment", "delete_comment": "Deleted a comment",
     "decide": "Approved or ignored a change", "approve_all": "Approved the changes to a photo",
-    "change_photos": "Changed photos", "change_many": "Changed many photos", "undo": "Undid a change",
+    "change_photos": "Changed photos", "change_many": "Changed many photos", "undo": "Undid a change", "undo_action": "Undid something in the history",
     "tend_task": "Undid, stopped, tried again or closed a change of many photos",
     "delete_photos": "Deleted photos", "restore_photos": "Restored photos", "erase_photos": "Deleted photos for good",
     "download": "Downloaded a photo",
