@@ -248,7 +248,7 @@ def test_sorting_and_people(site):
     site.app.state.tasks.look()
     assert site.owner.get("/api/library").json()["people"] == [{"id": joined, "name": "June", "count": 2, "face": None, "born": None, "born_label": "",
                                                                      "died": None, "died_label": "", "family": [],
-                                                                     "description": "", "links": []}]
+                                                                     "description": "", "links": [], "waiting": [], "answers": []}]
     assert tags(site.library / "Undated/scan_0147.jpg")["XMP-iptcExt:PersonInImage"] == "June"
     assert names(q="june", sort="name") == ["19660601_000000_sc.png", "scan_0147.jpg", "scan_0148.jpg"]  # a month too
 
@@ -999,6 +999,11 @@ def test_ages(born, taken, label):
     assert dates.age_label(born, taken) == label
 
 
+def hide_family(site, name="Carol"):
+    """Turn off family details for a user, who then sees no birth dates, relationships or notes."""
+    assert site.owner.patch(f"/api/users/{site.users[name]}", json={"can_family": False}).status_code == 200
+
+
 def person(client, name):
     return next((p for p in client.get("/api/library").json()["people"] if p["name"] == name), None)
 
@@ -1029,7 +1034,8 @@ def test_the_owner_dates_a_photo_by_an_age(site):
     assert "1950" not in json.dumps(tags(site.library / found["path"]))  # it is not written into the photo
 
 
-def test_a_relative_suggests_an_age_but_never_sees_a_birth_date(site):
+def test_a_relative_without_family_details_suggests_an_age_but_never_sees_a_birth_date(site):
+    hide_family(site)
     tag(site.app.state, site.first, "Mary")
     assert suggest(site.carol, site.first, "age", {"person": "Bob", "age": 2}).status_code == 400
     assert suggest(site.carol, site.first, "age", {"person": "Mary", "age": 3}).status_code == 200
@@ -1105,6 +1111,7 @@ def family(site, name):
 
 
 def test_death_dates(site):
+    hide_family(site)
     tag(site.app.state, site.first, "Mary")
     mary = person(site.owner, "Mary")["id"]
     set_died = lambda died, client=site.owner: client.put(f"/api/people/{mary}/died", json={"died": died})
@@ -1133,6 +1140,7 @@ def test_relatives_show_from_both_sides(site):
     assert family(site, "Mary") == {"Bob": "child", "Ann": "aunt"} and family(site, "Bob") == {"Mary": "parent"}
     for bad in ({"Mary": "child"}, {"mary": "child"}, {"Ann": "boss"}, {"Ann": "child", "ANN": "aunt"}, {" ": "child"}):
         assert set_family(site.owner, mary, **bad).status_code == 400
+    hide_family(site)
     assert set_family(site.carol, mary).status_code == 403 and set_family(site.owner, 9999).status_code == 404
     assert len(family(site, "Mary")) == 2
     tag(site.app.state, site.second, "Ann")
@@ -1222,7 +1230,8 @@ def test_details_follow_a_new_name_and_joining(site):
     assert person(site.owner, "Aunt Mary")["description"] == "Baker"  # kept while in no photo
 
 
-def test_only_the_owner_sees_and_sets_details(site):
+def test_details_are_checked_and_can_be_kept_from_a_user(site):
+    hide_family(site)
     tag(site.app.state, site.first, "Mary")
     assert set_details(site, "Mary", "Baker", "not a link").status_code == 400
     assert set_details(site, "Mary", "x" * 2001).status_code == 400

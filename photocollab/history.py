@@ -43,6 +43,7 @@ ACTIONS = {
     "set_family": "Set someone's family", "set_details": "Set someone's details",
     "add_album": "Made an album", "change_album": "Changed an album", "delete_album": "Deleted an album",
     "withdraw_album": "Took back changes to an album", "decide_album": "Approved or ignored changes to an album",
+    "withdraw_person": "Took back a change to a person", "decide_person": "Approved or ignored a change to a person",
     "start_chat": "Started a conversation", "send_message": "Sent a message", "delete_message": "Took back a message",
     "change_chat": "Changed a group conversation", "leave_chat": "Left a group conversation",
     "event_done": "Answered an event", "event_again": "Took back the answer to an event",
@@ -54,7 +55,7 @@ BY_ITSELF = {"import": "Copied in photos and read their files", "faces": "Found 
 
 # The tables whose changes are kept, with the columns that are not: those that follow from others, and technical ones.
 KEPT = {"users": {"created_at"}, "people": set(), "photo_people": set(), "family": set(), "albums": {"created_at"},
-        "album_photos": set(), "album_users": set(), "suggestions": set(), "album_changes": set(), "comments": {"edited_at"}, "deleted": set(),
+        "album_photos": set(), "album_users": set(), "suggestions": set(), "album_changes": set(), "person_changes": set(), "comments": {"edited_at"}, "deleted": set(),
         "face_rejects": set(), "event_answers": set(),
         "chats": {"created_at"}, "chat_users": {"read_id"}, "chat_messages": {"at"},
         "photos": {"sha256", "name", "width", "height", "date_label", "taken", "year", "added_at", "modified_at", "location_label",
