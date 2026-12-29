@@ -14,6 +14,11 @@ services:
       TRUST_EXIF_DATES: "false"
       # GOOGLE_MAPS_KEY: ""                 # for Google Maps when putting a pin on a map, see the README
       # ANTHROPIC_API_KEY: ""               # to ask Claude where a photo was taken, see the README
+      # To email a link to people who forgot their password, see the README:
+      # SMTP_HOST: "smtp.example.com"
+      # SMTP_USER: "you@example.com"
+      # SMTP_PASSWORD: ""
+      # APP_ADDRESS: "https://photos.example.com"
     volumes:
       - /mnt/POOL/photos:/photos:ro         # your originals, read-only
       - /mnt/POOL/apps/photocollab:/data    # PhotoCollab's copies and database

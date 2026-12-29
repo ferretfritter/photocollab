@@ -28,6 +28,56 @@ const button = (text, onclick, kind = 'button', props) => h(`button.${kind}`, { 
 const labelled = (text, control) => h('label', {}, text, control);
 const plural = (n, one, many = one + 's') => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
+// An eye, crossed out while the password can be read. Pressing it shows or hides what is typed in `input`.
+function eye(input) {
+  const draw = () => {
+    const shown = input.type === 'text', s = (tag, props) => { const node = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [key, value] of Object.entries(props)) node.setAttribute(key, value); return node; };
+    const icon = s('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' });
+    icon.append(s('path', { d: 'M2 12c2.5-4.5 6-6.8 10-6.8s7.5 2.3 10 6.8c-2.5 4.5-6 6.8-10 6.8S4.5 16.5 2 12Z' }), s('circle', { cx: 12, cy: 12, r: 3.1 }), ...(shown ? [s('path', { d: 'M4 20 20 4' })] : []));
+    node.replaceChildren(icon);
+    node.title = shown ? 'Hide password' : 'Show password';
+    node.setAttribute('aria-label', node.title);
+  };
+  const node = h('button.eye', { type: 'button', onclick: () => { input.type = input.type === 'text' ? 'password' : 'text'; draw(); } });
+  input.redrawEye = draw;
+  draw();
+  return node;
+}
+
+// A box for a password, with an eye to read what is typed. The label is a sibling, so that a click on the eye is not one on the label.
+function passwordBox(text, props) {
+  const input = h('input.field', { type: 'password', required: true, maxLength: 200, ...props });
+  return { input, node: h('div', {}, h('label', { htmlFor: input.id }, text), h('.secret', {}, input, eye(input))) };
+}
+
+// Four groups of four characters that are not mistaken for each other. That is 80 bits, so nobody guesses it.
+function strongPassword() {
+  const letters = 'abcdefghijkmnpqrstuvwxyz23456789'; // 32 of them, so each is as likely
+  return [...crypto.getRandomValues(new Uint8Array(16))].map((n) => letters[n % 32]).join('').replace(/.{4}(?=.)/g, '$&-');
+}
+
+// Copies what is in a box. Browsers only have `navigator.clipboard` on https, and many use the app at home without it.
+async function copyFrom(input) {
+  try { await navigator.clipboard.writeText(input.value); return true; } catch { /* the older way */ }
+  const type = input.type;
+  input.type = 'text';
+  input.select();
+  try { return document.execCommand('copy'); } catch { return false; } finally { input.type = type; }
+}
+
+// A box for a password that the owner makes for someone else, with a button that fills in a strong one and copies it.
+function newPasswordBox(text, props) {
+  const box = passwordBox(text, { minLength: 8, autocomplete: 'new-password', ...props }), said = h('span.small.muted', { role: 'status' });
+  const make = button('Create and copy a strong password', async () => {
+    box.input.value = strongPassword();
+    box.input.type = 'text';
+    box.input.redrawEye();
+    said.textContent = await copyFrom(box.input) ? 'Copied. Save it here, then send it to them.' : 'Your browser did not allow copying. Select it and copy it yourself.';
+  });
+  box.input.addEventListener('input', () => { said.textContent = ''; });
+  return { input: box.input, node: h('.stack', {}, box.node, h('.row', {}, make, said)), reset: () => { said.textContent = ''; box.input.type = 'password'; box.input.redrawEye(); } };
+}
+
 async function api(method, path, body) {
   let response;
   if (method !== 'GET' && !path.endsWith('/path')) $('#toast').replaceChildren(); // its Undo is about to be out of date
@@ -86,6 +136,7 @@ const sortedBy = () => (state.q ? state.searchSort : state.sort); // a search st
 const isOwner = () => state.user.role === 'owner';
 const maySuggest = () => isOwner() || state.user.can_suggest;
 const mayComment = () => isOwner() || state.user.can_comment;
+const SAVED = 'Saved. The owner still has to approve it.'; // what users change shows for them at once
 const mayMakeAlbums = () => isOwner() || state.user.can_make_albums;
 const mayChange = (album) => isOwner() || (album.mine && mayMakeAlbums());
 const albumTitle = (album) => (album.by && !album.mine ? `${album.name} (${album.by})` : album.name); // two people can use the same name
@@ -98,6 +149,7 @@ const onPlaces = () => state.view === 'places' && !state.q;
 const onEvents = () => state.view === 'events' && !state.q;
 const onEvent = () => state.view === 'event' && !state.q;
 const onSimilar = () => state.view === 'similar' && !state.q;
+const onReview = () => state.view === 'review' && !state.q && isOwner();
 const onComments = () => state.view === 'comments' && !state.q;
 const onAlbum = () => state.view === 'album' && !state.q;
 let listRequest = 0, photoRequest = 0;
@@ -120,7 +172,9 @@ async function loadPhotos({ more, until, all } = {}) {
     photos = photos.concat(result.photos.filter((p) => !known.has(p.id)));
     ({ total, guessed } = result);
   } while (photos.length > before && photos.length < total && (until ? !photos.some((p) => p.id === until) : photos.length < want));
-  Object.assign(state, { photos, total, guessed, loading: '' });
+  const reviews = onReview() ? await api('GET', '/review/albums') : [];
+  if (request !== listRequest) return false;
+  Object.assign(state, { photos, total, guessed, reviews, loading: '' });
   return true;
 }
 
@@ -178,6 +232,7 @@ async function refresh() {
   render();
 }
 
+const logo = () => $('#logo').content.cloneNode(true);
 const clearSearch = () => { if ($('#search')) $('#search').value = ''; };
 
 async function go(view, value = '') {
@@ -237,19 +292,60 @@ async function open(id) {
 
 function signIn(setup) {
   const username = h('input.field', { id: 'username', autocomplete: 'username', autocapitalize: 'none', required: true, maxLength: 100 });
-  const password = h('input.field', { id: 'password', type: 'password', autocomplete: setup ? 'new-password' : 'current-password', required: true, minLength: setup ? 8 : 1 });
+  const { input: password, node: passwordNode } = passwordBox(setup ? 'Password, at least 8 characters' : 'Password', { id: 'password', autocomplete: setup ? 'new-password' : 'current-password', minLength: setup ? 8 : 1 });
   const error = h('p.error', { role: 'alert' });
   const submit = async (event) => {
     event.preventDefault();
     error.textContent = '';
     try { await api('POST', setup ? '/setup' : '/login', { username: username.value, password: password.value }); await boot(); } catch (e) { error.replaceChildren(...errorText(e)); }
   };
-  $('#root').replaceChildren(h('.signin', {}, h('form.stack', { onsubmit: submit }, h('h1', {}, 'PhotoCollab'),
+  $('#root').replaceChildren(h('.signin', {}, h('form.stack', { onsubmit: submit }, h('h1', {}, logo()),
     h('p.muted', {}, setup ? 'Create the owner account. The owner approves every change and decides who sees what.' : 'Sign in to see the family photos.'),
-    labelled('Username', username), labelled(setup ? 'Password, at least 8 characters' : 'Password', password), error,
-    h('button.button.primary', { type: 'submit' }, setup ? 'Create owner account' : 'Sign in'))));
+    labelled('Username', username), passwordNode, error,
+    h('button.button.primary', { type: 'submit' }, setup ? 'Create owner account' : 'Sign in'), !setup && button('Forgot password?', forgotPassword, 'link', { style: 'align-self: flex-start' }))));
   username.focus();
 }
+
+// A page like the one for signing in, with one form.
+function signedOutPage(heading, action, label, ...content) {
+  const error = h('p.error', { role: 'alert' }), submit = h('button.button.primary', { type: 'submit' }, label);
+  $('#root').replaceChildren(h('.signin', {}, h('form.stack', { onsubmit: async (event) => {
+    event.preventDefault();
+    error.textContent = '';
+    submit.disabled = true;
+    try { await action(); } catch (e) { error.textContent = e.message; }
+    submit.disabled = false;
+  } }, h('h1', {}, heading), content, error, submit, button('Back to sign in', () => boot(), 'link', { style: 'align-self: flex-start' }))));
+}
+
+function forgotPassword() {
+  const name = h('input.field', { id: 'forgotten', autocomplete: 'username', autocapitalize: 'none', required: true, maxLength: 254 });
+  signedOutPage('Forgot password', async () => {
+    await api('POST', '/forgot', { name: name.value });
+    $('.signin form').replaceChildren(h('h1', {}, 'Request received'), h('p', { role: 'status' }, 'If an account has exactly that username or email address, a link to set a new password was sent to its email address, or the owner was asked to send you one.'),
+      h('p.muted', {}, 'Nothing after a few minutes? Check the spelling and your spam folder, or ask the owner.'), button('Back to sign in', () => boot(), 'button.primary'));
+  }, 'Send request', h('p.muted', {}, 'Enter your username or email address exactly as it is in your account.'), labelled('Username or email address', name));
+  name.focus();
+}
+
+// Someone opened a link to set a new password.
+async function resetPassword(token) {
+  history.replaceState(null, '', location.pathname); // so that it does not stay in the address bar
+  if ($('#dialog').open) $('#dialog').close();
+  state.user = null;
+  try {
+    const { username } = await api('POST', '/reset/look', { token });
+    const { input, node } = passwordBox('New password, at least 8 characters', { id: 'reset', autocomplete: 'new-password', minLength: 8 });
+    signedOutPage('Set a new password', async () => { await api('POST', '/reset', { token, password: input.value }); await boot(); toast('Your new password is saved.'); }, 'Save and sign in',
+      h('p', {}, 'For the username ', h('strong.login', {}, username)), h('input', { type: 'text', autocomplete: 'username', value: username, hidden: true }), node);
+    input.focus();
+  } catch (error) {
+    $('#root').replaceChildren(h('.signin', {}, h('form.stack', {}, h('h1', {}, 'Set a new password'), h('p.error', { role: 'alert' }, error.message), button('Forgot password', forgotPassword, 'button.primary'), button('Back to sign in', () => boot(), 'link', { style: 'align-self: flex-start' }))));
+  }
+}
+
+const resetToken = () => location.hash.match(/^#reset=([\w-]+)$/)?.[1];
+addEventListener('hashchange', () => resetToken() && resetPassword(resetToken()));
 
 async function boot() {
   // Both at once, since every question takes a while from far away. Without a sign-in there is no library.
@@ -261,7 +357,7 @@ async function boot() {
   if (!user) return signIn(setup);
   state.library = library ?? await api('GET', '/library');
   state.photo = state.before = null;
-  state.alerts = { comments: state.library.new };
+  state.alerts = countAlerts();
   checkAlerts().catch(() => {});
   const first = !state.user.all_photos && state.library.albums.find((a) => !a.mine);
   if (isOwner()) await go(state.library.review ? 'review' : 'all');
@@ -279,6 +375,7 @@ function title() {
   if (state.view === 'place') return state.value;
   if (state.view === 'unplaced') return groupName(state.value);
   if (state.view === 'person') return state.library.people.find((p) => p.id === +state.value)?.name ?? 'Person';
+  if (state.view === 'decade') return state.value + 's';
   return state.view === 'year' ? state.value : TITLES()[state.view];
 }
 
@@ -298,7 +395,7 @@ function buildShell() {
     timer = setTimeout(() => { Object.assign(state, { q: search.value.trim(), big: false, photos: [], photo: null }); reload(); }, 250);
   } });
   $('#root').replaceChildren(h('.app', {},
-    h('header', {}, button('Browse', () => $('.left').classList.add('open'), 'button.phone'), h('h1', {}, 'PhotoCollab'), h('.search', {}, search),
+    h('header', {}, h('.brand', {}, button('Browse', () => $('.left').classList.add('open'), 'button.phone'), h('h1', {}, logo())), h('.search', {}, search),
       h('div', { id: 'account' })),
     h('.left', {}, h('nav.pane.lists', { 'aria-label': 'Library' }), isOwner() && h('section', { id: 'tasks', 'aria-label': 'What PhotoCollab is doing' })), h('main.pane', { onscroll: maybeMore, onclick: letGo }), h('aside.pane.right', { 'aria-label': 'Photo details' }), sizeSlider(), divider()));
   drawAccount();
@@ -455,21 +552,21 @@ function renderNav() {
     face && faceImage(face), h('span.name', {}, text), fresh > 0 && h('span.count.hot', {}, `${fresh.toLocaleString()} new`), h('span.count' + (hot && count ? '.hot' : ''), {}, count.toLocaleString()));
   const section = (heading, items, extra) => (items.length || extra) && h('section', {}, h('.heading', {}, heading, extra), items);
   const page = (text, count, view, inside) => { const node = item(text, count, view); if (!state.q && inside.includes(state.view)) node.setAttribute('aria-current', 'true'); return node; };
-  // A list that opens and closes. Closed, it still shows the entry being looked at.
-  const fold = (kind, text, count, items, start = 'no') => {
+  // A list that opens and closes. Closed, it still shows the entry being looked at. With an `entry` of its own, only the arrow opens it.
+  const fold = (text, items, { start = 'no', entry } = {}) => {
     const open = isOpen(text, start), id = 'list-' + text.toLowerCase(), current = (node) => node.getAttribute('aria-current') === 'true';
-    return [h(`button.${kind}.fold`, { type: 'button', 'aria-expanded': String(open), 'aria-controls': id, onclick: () => { localStorage.setItem('open ' + text, open ? 'no' : 'yes'); renderNav(); $(`[aria-controls="${id}"]`).focus(); } },
-      h('span.name', {}, text), count > 0 && h('span.count', {}, count.toLocaleString())),
-    h('div', { id }, open ? items : items.flatMap((node) => [node, ...node.querySelectorAll('.nav')]).filter(current))];
+    const opener = h(`button.${entry ? 'arrow' : 'heading'}.fold`, { type: 'button', 'aria-label': entry ? `Years in the ${text}` : null, 'aria-expanded': String(open), 'aria-controls': id, onclick: () => { localStorage.setItem('open ' + text, open ? 'no' : 'yes'); renderNav(); $(`[aria-controls="${id}"]`).focus(); } },
+      h('span.name', {}, entry ? '' : text));
+    return [entry ? h('.entry', {}, opener, entry) : opener, h('div', { id }, open ? items : items.flatMap((node) => [node, ...node.querySelectorAll('.nav')]).filter(current))];
   };
   const decades = new Map();
-  for (const y of lib.years) { const name = `${Math.floor(y.year / 10)}0s`; decades.set(name, [...(decades.get(name) || []), y]); }
+  for (const y of lib.years) { const first = Math.floor(y.year / 10) * 10; decades.set(first, [...(decades.get(first) || []), y]); }
   nav.replaceChildren(button('Close', () => $('.left').classList.remove('open'), 'button.phone'),
-    h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), (lib.comments > 0 || lib.new > 0 || state.view === 'comments') && item('Comments', lib.comments, 'comments', '', false, null, lib.new), isOwner() && (lib.deleted > 0 || state.view === 'deleted') && item(TITLES().deleted, lib.deleted, 'deleted')),
+    h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), (lib.comments > 0 || lib.new > 0 || state.view === 'comments') && item('Comments', lib.comments, 'comments', '', false, null, lib.new), isOwner() && (lib.deleted > 0 || state.view === 'deleted') && item(TITLES().deleted, lib.deleted, 'deleted'), lib.resets > 0 && h('button.nav', { type: 'button', onclick: () => openSettings('users') }, h('span.name', {}, 'Forgot their password'), h('span.count.hot', {}, lib.resets.toLocaleString()))),
     h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face', 'unnamed']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced', 'placeless']), isOwner() && lib.events !== null && page('Events', lib.events, 'events', ['events', 'event'])),
     section('Albums', lib.albums.map((a) => item(albumTitle(a), a.count, 'album', a.id, false, null, a.new)), mayMakeAlbums() && button('New album', () => newAlbum(), 'link')) || '',
-    lib.years.length ? h('section', {}, fold('heading', 'Years', 0, [...decades].map(([name, years]) => h('.decade', {},
-      fold('nav', name, years.reduce((sum, y) => sum + y.count, 0), years.map((y) => item(String(y.year), y.count, 'year', y.year))))), 'yes')) : '');
+    lib.years.length ? h('section', {}, fold('Years', [...decades].map(([first, years]) => h('.decade', {},
+      fold(first + 's', years.map((y) => item(String(y.year), y.count, 'year', y.year)), { entry: item(first + 's', years.reduce((sum, y) => sum + y.count, 0), 'decade', first) }))), { start: 'yes' })) : '');
   nav.scrollTop = top;
   renderTasks();
 }
@@ -477,7 +574,7 @@ function renderNav() {
 function sharedWith(album) {
   const names = (album?.users || []).map((id) => state.names?.[id]).filter(Boolean);
   const shared = names.length ? 'shared with ' + new Intl.ListFormat('en').format(names) : album?.users.length ? 'shared' : album.by ? 'not shared with others' : 'not shared as an album';
-  return album.by ? `made by ${album.by}, ${shared}${album.users.length && !album.approved ? ', changed since and hidden from them until you save its settings' : ''}` : shared;
+  return album.by ? `made by ${album.by}, ${shared}` : shared;
 }
 
 function renderMain() {
@@ -498,10 +595,11 @@ function renderMain() {
     main.scrollTop = top;
     return;
   }
-  const count = plural(onSimilar() ? Math.max(0, state.total - 1) : state.total, 'photo'), shown = !state.q && state.view === 'person' && state.library.people.find((p) => p.id === +state.value), life = shown && [shown.born && `born ${shown.born_label}`, shown.died && `died ${shown.died_label}`].filter(Boolean).join(', ');
+  const count = [onReview() && state.reviews.length > 0 && plural(state.reviews.length, 'album'), plural(onSimilar() ? Math.max(0, state.total - 1) : state.total, 'photo')].filter(Boolean).join(', '), shown = !state.q && state.view === 'person' && state.library.people.find((p) => p.id === +state.value), life = shown && [shown.born && `born ${shown.born_label}`, shown.died && `died ${shown.died_label}`].filter(Boolean).join(', ');
   const sort = h('select.field', { id: 'sort', onchange: (e) => { state[state.q ? 'searchSort' : 'sort'] = e.target.value; reload(); } }, [...(state.q ? [['match', 'Best match']] : []), ['taken', 'Date taken'], ['added', 'Date added'], ['modified', 'Date modified'], ['name', 'Filename']].map(([value, text]) => h('option', { value, selected: value === sortedBy() }, text)));
   arrange(main, [
     h('.titlebar', {}, h('div', {}, h('h2', {}, title()), h('p.muted', {}, album && isOwner() ? `${count}, ${sharedWith(album)}` : album?.by ? `${count}, made by ${album.mine ? 'you' : album.by}` : life ? `${count}, ${life}` : !state.q && state.view === 'unplaced' ? `${count} without a place` : count),
+      album?.waiting && h('.row.pending', {}, `Waiting for the owner: ${album.waiting}`, button('Undo', () => act(() => api('DELETE', `/albums/${album.id}/changes`), 'Undone.'), 'link')), album?.answer && h('p.small.muted', {}, album.answer),
       onEvent() && h('p.small.muted', {}, 'Tick the photos that belong together, then set their date or place, or add them to an album. Done takes this group off the Events page, also if it was not one event.'),
       onSimilar() && h('p.small.muted', {}, similarNote()),
       onDeleted() && h('p.small.muted', {}, 'They stay here until you restore them or delete them for good. Restoring brings back their names, dates, comments and albums.'),
@@ -516,7 +614,7 @@ function renderMain() {
       !onUnnamed() && !onEvent() && !onSimilar() && !onComments() && sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
     !state.q && state.view === 'face' && state.face && !state.face.name ? h('.whois', {}, faceForm(state.face, { everyone: true })) : null,
     onComments() && state.library.albums.some((a) => a.new > 0) ? h('.row.albums-new', {}, state.library.albums.filter((a) => a.new > 0).map((a) => button(`${albumTitle(a)}: ${plural(a.new, 'new comment')}`, async () => { await go('album', a.id); showAlbum(); }))) : null,
-    state.selecting ? selectionBar() : null, state.photos.length ? grid() : emptyView()].filter(Boolean));
+    onReview() && albumReviews(), state.selecting ? selectionBar() : null, state.photos.length || (onReview() && state.reviews.length) ? grid() : emptyView()].filter(Boolean));
   main.scrollTop = top;
 }
 
@@ -680,7 +778,7 @@ function placesView() {
   const { places } = state.library, { unplaced } = state, left = unplaced.reduce((sum, g) => sum + g.count, 0);
   return sifted(finderBar('Places', plural(places.length, 'place'), left > 0 && button(`Photos without a place (${left.toLocaleString()})`, () => attempt(() => showPlaceless(localStorage.getItem('without a place') === 'together')))),
     places.length ? h('.places', {}, places.map((p) => card(p.name, p.count, placePicture(p), () => go('place', p.name), [p.address !== p.name && p.address, pinText(p), p.also.length && `Also ${p.also.join(', ')}`].filter(Boolean).join('. ')))) : h('p.muted', {}, maySuggest() ? 'No places yet. Open a photo and set its place.' : 'No places yet.'),
-    left > 0 ? h('section', { id: 'to-place' }, h('.spread', {}, h('h3', {}, 'Photos without a place'), placelessTools()), h('p.muted', {}, isOwner() ? 'Grouped by the folder they came from. Open one to set the place of all its photos, or of some.' : 'Do you know where these were taken? Open a photo and suggest a place. The owner approves each one.'),
+    left > 0 ? h('section', { id: 'to-place' }, h('.spread', {}, h('h3', {}, 'Photos without a place'), placelessTools()), h('p.muted', {}, isOwner() ? 'Grouped by the folder they came from. Open one to set the place of all its photos, or of some.' : 'Do you know where these were taken? Open a photo and set its place. The owner approves each one.'),
       h('.places', {}, unplaced.map((g) => card(groupName(g.key), g.count, h('img.map', { src: pictureOf(g.photo), 'data-photo': g.photo, alt: '', loading: 'lazy' }), () => go('unplaced', g.key))))) : '');
 }
 
@@ -689,7 +787,9 @@ async function giveName(face, name, all) {
   if (!isOwner()) {
     await api('POST', `/photos/${face.photo}/suggestions/person`, { value: name, face: face.id, everywhere: all });
     await refresh();
-    return toast('Sent to the owner for approval.');
+    const person = all && state.view === 'face' && state.library.people.find((p) => p.name.toLowerCase() === name.toLowerCase());
+    if (person) await go('person', person.id);
+    return toast(SAVED);
   }
   const { changes, task } = await api('POST', `/faces/${face.id}/name`, { name, only: !all });
   if (state.view === 'face' && !all && +state.value === face.id) { // this page is about the others now
@@ -944,7 +1044,7 @@ function lookingAgain(photo) {
 function yesOrNo(face, all, onFrame) {
   const where = all && face.photos > 1 ? ` in all ${face.photos} photos` : '';
   const round = (kind, sign, text, action) => button(sign, (event) => { const both = [...event.target.parentNode.children]; both.forEach((b) => { b.disabled = true; }); return attempt(action).finally(() => both.forEach((b) => { b.disabled = false; })); }, `answer.${kind}`, { title: text, 'aria-label': text });
-  return h('span.answers', {}, round('yes', '✓', isOwner() ? `Yes, this is ${face.guess}${where}` : `Suggest ${face.guess}`, () => giveName(face, face.guess, all)),
+  return h('span.answers', {}, round('yes', '✓', `Yes, this is ${face.guess}${where}`, () => giveName(face, face.guess, all)),
     isOwner() && round('no', '✕', `No, this is not ${face.guess}${where}`, () => notThem(face, all, onFrame)));
 }
 
@@ -967,9 +1067,9 @@ function faceForm(face, { everyone = false, cancel } = {}) {
   const others = !everyone && !face.name && face.photos > 1;
   const form = h('form.stack', { 'data-face': !everyone && face.id, onsubmit: (event) => { event.preventDefault(); give(everyone); } }, h('.row', {}, faceImage(face.id), h('div', {}, h('label', { htmlFor: id }, face.name ? `Not ${face.name}? Who is this?` : face.guess ? `Is this ${face.guess}?` : 'Who is this?'),
     others && state.view !== 'face' && h('div', {}, button(`See all ${face.photos} photos`, () => go('face', face.id), 'link'))), face.guess && yesOrNo(face, everyone)), input,
-  h('.row', {}, h('button.button.primary', { type: 'submit' }, !isOwner() ? 'Suggest name' : everyone && face.photos > 1 ? `Name in ${face.photos} photos` : 'Save name'), cancel && button('Cancel', cancel), isOwner() && !face.name && button("Don't ask again", hide)),
-  !everyone && isOwner() && h('p.small.muted', {}, 'This changes only this photo.'),
-  others && isOwner() && button(`Name in all ${face.photos} photos instead`, () => give(true), 'link', { style: 'align-self: flex-start' }));
+  h('.row', {}, h('button.button.primary', { type: 'submit' }, everyone && face.photos > 1 ? `Name in ${face.photos} photos` : 'Save name'), cancel && button('Cancel', cancel), isOwner() && !face.name && button("Don't ask again", hide)),
+  !everyone && h('p.small.muted', {}, 'This changes only this photo.'),
+  others && button(`Name in all ${face.photos} photos instead`, () => give(true), 'link', { style: 'align-self: flex-start' }));
   return form;
 }
 
@@ -1007,7 +1107,7 @@ function withFaces(photo, image, all) {
   const typeName = (face) => {
     const { node } = labels.find((l) => l.face === face), was = [...node.childNodes];
     const input = nameInput({ required: true, placeholder: 'Type a name', 'aria-label': face.name ? `Who is this, if not ${face.name}?` : 'Who is this?' });
-    const save = h('button.button.primary', { type: 'submit' }, isOwner() ? 'Save' : 'Suggest'), place = () => placeLabels(framed, image, labels);
+    const save = h('button.button.primary', { type: 'submit' }, 'Save'), place = () => placeLabels(framed, image, labels);
     const close = () => { node.classList.remove('typing'); node.replaceChildren(...was); place(); };
     const form = h('form', { onsubmit: (event) => { event.preventDefault(); save.disabled = true; return attempt(() => giveName(face, input.value.trim(), false)).finally(() => { save.disabled = false; }); },
       onkeydown: (event) => { if (event.key === 'Escape') close(); }, onfocusout: (event) => { if (!input.value.trim() && form.isConnected && !form.contains(event.relatedTarget)) close(); } }, input, save), unname = removeNameButton(face);
@@ -1145,9 +1245,39 @@ async function nextUnnamed() {
   toast(waiting.length ? `That was the last one. ${plural(waiting.length, 'photo still has', 'photos still have')} faces to confirm.` : 'All faces are done.');
 }
 
+// The changes that users made to their albums, above the photos with changes.
+function albumReviews() {
+  return state.reviews.length > 0 && h('.album-reviews', {}, state.reviews.map(albumReview));
+}
+
+function albumReview(album) {
+  const editing = state.editAlbum === album.id, left = new Set(), all = [...album.add, ...album.remove, album.new_name, album.new_details, album.delete].filter(Boolean).map((c) => c.id);
+  const name = editing && album.new_name && h('input.field', { id: 'review-name', value: album.new_name.value, maxLength: 100 });
+  const details = editing && album.new_details && h('textarea.field', { id: 'review-details', rows: 4, maxLength: 5000, value: album.new_details.value });
+  const decide = (approve, text) => attempt(async () => {
+    await api('POST', `/albums/${album.id}/decide`, { approve, ignore: all.filter((id) => !approve.includes(id)), ...(name && { name: name.value }), ...(details && { details: details.value }) });
+    state.editAlbum = null;
+    await refresh();
+    toast(text);
+  });
+  const modify = (on) => { state.editAlbum = on ? album.id : null; renderMain(); };
+  const photos = (text, changes) => changes.length > 0 && h('div', {}, h('p.small.muted', {}, `${text} ${plural(changes.length, 'photo')}`), h('.few', {}, changes.slice(0, editing ? undefined : 12).map((change) => {
+    const image = h('img', { src: `/api/photos/${change.photo}/image`, alt: '', loading: 'lazy' });
+    return !editing ? image : h('label.pick', {}, h('input', { type: 'checkbox', checked: true, 'aria-label': `${text} this photo`, onchange: (e) => (e.target.checked ? left.delete(change.id) : left.add(change.id)) }), image);
+  }), !editing && changes.length > 12 && h('span', {}, `+${(changes.length - 12).toLocaleString()}`)));
+  return h('section.card', {}, h('.spread', {}, h('strong', {}, `${album.by} changed the album ${album.name}`), button('Open album', () => go('album', album.id), 'link')),
+    album.delete && h('p.value', {}, 'Deletes this album. The photos stay.'),
+    album.new_name && (editing ? labelled('New name', name) : h('p.value.wrap', {}, `New name: ${album.new_name.value}`)),
+    album.new_details && (editing ? labelled('New details', details) : h('div', {}, h('p.wrap', {}, album.new_details.value ? `New details: ${album.new_details.value}` : 'Takes the details away'), album.details && h('p.small.muted.wrap', {}, `Now: ${album.details}`))),
+    photos('Added', album.add), photos('Taken out', album.remove),
+    editing && album.add.length + album.remove.length > 0 && h('p.small.muted', {}, 'Untick what you do not want. That is ignored.'),
+    h('.row', {}, button(editing ? 'Save and approve' : 'Approve', () => decide(all.filter((id) => !left.has(id)), 'Approved. The album is changed.'), 'button.primary'),
+      editing ? button('Cancel', () => modify(false)) : [all.length > 0 && !(album.delete && all.length === 1) && button('Modify', () => modify(true)), button('Ignore', () => decide([], 'Ignored. The album was not changed.'))]));
+}
+
 function emptyView() {
   const [head, text] = state.q ? ['No photos match', `Try a name, a year, or something in the photo, such as beach.${state.library.contents?.running ? ' Not every photo has been looked at yet.' : ''}`]
-    : state.view === 'review' ? ['All caught up', isOwner() ? 'New suggestions from users will show up here.' : 'Nothing is waiting for the owner.']
+    : state.view === 'review' ? ['All caught up', isOwner() ? 'What users change shows up here.' : 'Nothing is waiting for the owner.']
       : state.view === 'album' && mayMakeAlbums() && state.library.albums.some((a) => a.id === +state.value && mayChange(a)) ? ['This album is empty', 'Open All photos, choose Select, and add photos to it.']
         : state.view === 'unnamed' ? [onlyGuesses() ? 'No suggested names to confirm' : 'No faces to confirm', state.library.finder?.running ? 'Photos are still being looked at.' : '']
         : state.view === 'event' ? ['These photos are gone', '']
@@ -1378,10 +1508,10 @@ function selectedDetails() {
   const add = h('select.field', { id: 'add-to-album', 'aria-label': 'Add to album', onchange: () => attempt(async () => {
     const to = state.library.albums.find((a) => a.id === +add.value);
     await api('PATCH', '/albums/' + to.id, { add: ids });
-    await done(`Added ${many} to ${to.name}.`);
+    await done(`Added ${many} to ${to.name}.${isOwner() ? '' : ' The owner still has to approve it.'}`);
   }) }, h('option', { value: '' }, 'Add to album'), albums.map((a) => h('option', { value: a.id }, a.name)));
   const albumPart = section('Album', albums.length > 0 && add, button('New album', () => newAlbum(ids)),
-    album && button('Remove from album', () => attempt(async () => { await api('PATCH', '/albums/' + album.id, { remove: ids }); await done(`Removed ${many} from the album.`); })));
+    album && button('Remove from album', () => attempt(async () => { await api('PATCH', '/albums/' + album.id, { remove: ids }); await done(`Removed ${many} from the album.${isOwner() ? '' : ' The owner still has to approve it.'}`); })));
   if (!isOwner()) return [top, h('.fields', {}, albumPart)];
   return [top, h('.fields', {},
     section('Date taken', button('Set date', () => bulkDate(ids, given, start))),
@@ -1831,15 +1961,15 @@ function satellite(place) {
 function placeSection(photo, pending) {
   const editing = state.edit?.place, place = photo.location, editor = editing && placeEditor(place);
   const save = () => (isOwner() ? act(async () => api('POST', '/photos/change', { ids: [photo.id], location: await editor.value() }), () => `Place saved to the photo. ${editor.said()}`.trim())
-    : act(async () => api('POST', `/photos/${photo.id}/suggestions/location`, { value: await editor.value() }), 'Sent to the owner for approval.'));
+    : act(async () => api('POST', `/photos/${photo.id}/suggestions/location`, { value: await editor.value() }), SAVED));
   const remove = () => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], clear_location: true }), 'The place was removed.')
-    : act(() => api('POST', `/photos/${photo.id}/suggestions/location`, { value: null }), 'Sent to the owner for approval.'));
-  return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Place'), !editing && maySuggest() && h('span.row', { style: 'gap: 14px' }, button(isOwner() ? (place ? 'Change' : 'Set place') : 'Suggest a place', () => edit({ place: true }), 'link'),
-    isOwner() && button('Find location', () => findLocation(photo), 'link', { title: 'Ask Claude where this photo was taken' }), isOwner() && place && button('Remove', remove, 'link', { 'aria-label': 'Remove place' }))),
-    place ? h('div', {}, h('p.value.wrap', {}, place.label), placeDetail(place), mapLink(place), !isOwner() && !editing && maySuggest() && !pending.some((s) => s.mine && s.kind === 'location' && !s.value) && h('div', {}, button('Suggest removing this place', remove, 'link'))) : h('p.value', {}, 'No place yet'),
+    : act(() => api('POST', `/photos/${photo.id}/suggestions/location`, { value: null }), SAVED));
+  return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Place'), !editing && maySuggest() && h('span.row', { style: 'gap: 14px' }, button(place ? 'Change' : 'Set place', () => edit({ place: true }), 'link'),
+    isOwner() && button('Find location', () => findLocation(photo), 'link', { title: 'Ask Claude where this photo was taken' }), place && button('Remove', remove, 'link', { 'aria-label': 'Remove place' }))),
+    place ? h('div', {}, h('p.value.wrap', {}, place.label), placeDetail(place), mapLink(place)) : h('p.value', {}, 'No place yet'),
     place && satellite(place),
-    !isOwner() && pending.filter((s) => s.kind === 'location').map((s) => h('.row.pending', {}, `${s.mine ? 'You' : s.by} suggested ${s.value ? s.label : 'removing the place'}, pending.`, withdraw(s))),
-    editing && editor.node, editing && h('.row', {}, button(isOwner() ? 'Save to photo' : 'Send suggestion', save, 'button.primary'), button('Cancel', () => edit(null))));
+    waitingFor(photo, pending, 'location', (s) => (s.value ? s.label : 'no place')),
+    editing && editor.node, editing && h('.row', {}, button('Save to photo', save, 'button.primary'), button('Cancel', () => edit(null))));
 }
 
 // ---- asking Claude for the place --------------------------------------------
@@ -2080,9 +2210,9 @@ function reviewSection(photo, pending) {
   const others = (s) => (photo.faces.find((f) => f.id === s.face && !f.name)?.photos ?? 1) - 1;
   const decide = (s, approve, value) => act(() => api('POST', `/suggestions/${s.id}/decide`, { approve, value }), (r) => (approve
     ? s.kind === 'date' || s.kind === 'age' ? `Approved. Saved as ${r.path}.` : s.kind === 'location' ? (value ?? s.value ? 'Approved. The place is saved to the photo.' : 'Approved. The place was removed.') : s.kind === 'person' ? 'Approved. The person is tagged in the photo.' : 'Approved. The description is saved to the photo.'
-    : 'Disapproved. The photo was not changed.'));
+    : 'Ignored. The photo was not changed.'));
   const card = (s) => {
-    const head = h('p.small.muted.row', {}, s.face && faceImage(s.face), `${s.by} ${{ date: 'suggests a date', age: 'says how old someone is', location: s.value ? 'suggests a place' : 'suggests removing the place', person: 'tagged a person', description: 'suggests a description' }[s.kind]}`);
+    const head = h('p.small.muted.row', {}, s.face && faceImage(s.face), `${s.by} ${{ date: 'set the date', age: 'said how old someone is', location: s.value ? 'set the place' : 'removed the place', person: 'tagged a person', description: 'wrote a description' }[s.kind]}`);
     if (state.edit?.id === s.id) {
       const editor = ['date', 'age'].includes(s.kind) ? dateEditor(s.kind === 'age' ? s.date : s.value, wouldFile(photo)) : s.kind === 'location' ? placeEditor(s.value) : null;
       const input = editor ? null : s.kind === 'person' ? nameInput({ id: 'edit-text', value: s.value, onkeydown: (event) => { if (event.key === 'Enter' && event.keyCode !== 229) { event.preventDefault(); approve(); } } }) : h('textarea.field', { id: 'edit-text', rows: 3, value: s.value });
@@ -2091,24 +2221,34 @@ function reviewSection(photo, pending) {
         h('.row', {}, button('Save and approve', approve, 'button.primary'), button('Cancel', () => edit(null))));
     }
     return h('.card', { 'data-face': s.face }, head, h('p.value.wrap', {}, s.kind === 'location' && !s.value ? 'No place' : s.label), s.kind === 'location' && s.value && [placeDetail(s.value), mapLink(s.value)], h('p.small.muted.wrap', {}, s.kind === 'date' ? `Files as ${s.path}` : s.kind === 'age' ? s.problem || ageResult(s) : s.kind === 'location' ? (s.value ? "Approving replaces the photo's place" : photo.location ? `Approving removes ${photo.location.label}` : 'This photo has no place now') : s.kind === 'person' ? s.everywhere && others(s) > 0 ? `Names the same face in ${others(s) + 1} photos` : 'Approving tags this person in the photo' : photo.description ? `Approving replaces: ${photo.description}` : 'Approving writes this into the photo'),
-      h('.row', {}, button('Approve', () => decide(s, true), 'button.primary', { disabled: !!s.problem }), button(s.kind === 'age' ? 'Edit date' : 'Edit', () => edit({ id: s.id })), button('Disapprove', () => decide(s, false))));
+      h('.row', {}, button('Approve', () => decide(s, true), 'button.primary', { disabled: !!s.problem }), button(s.kind === 'age' ? 'Modify date' : 'Modify', () => edit({ id: s.id }), 'button', { disabled: s.kind === 'location' && !s.value }), button('Ignore', () => decide(s, false))));
   };
   const several = pending.length > 1 && !state.edit && !pending.some((s) => s.problem) && [['date', 'age'], ['location'], ['description']].every((kinds) => pending.filter((s) => kinds.includes(s.kind)).length < 2);
-  return h('section.review', {}, h('h3', {}, 'Suggested changes'), pending.map(card),
+  return h('section.review', {}, h('h3', {}, 'Changes by users'), pending.map(card),
     several && button(`Approve all ${pending.length}`, () => act(() => api('POST', `/photos/${photo.id}/approve`, { ids: pending.map((s) => s.id) }), `Approved ${pending.length} changes.`)));
 }
 
-const withdraw = (s) => s.mine && button('Withdraw', () => act(() => api('DELETE', '/suggestions/' + s.id), 'Withdrawn.'), 'link');
+const withdraw = (s, text = 'Withdraw', done = 'Withdrawn.') => s.mine && button(text, () => act(() => api('DELETE', '/suggestions/' + s.id), done), 'link');
+
+// What users see below something that they or another user changed: that it waits for the owner, or what the owner decided
+// instead. Their own changes are already in the photo as they see it. With `each`, there can be several.
+function waitingFor(photo, pending, kind, label, each) {
+  if (isOwner()) return '';
+  const lines = pending.filter((s) => s.kind === kind).map((s) => h('.row.pending', {}, !s.mine ? `${s.by} entered ${label(s)}, waiting for the owner` : each ? `${label(s)}: waiting for the owner` : 'Waiting for the owner', withdraw(s, 'Undo', 'Undone.')));
+  const none = { date: 'no date', location: 'no place', description: 'none' }[kind];
+  return [lines, photo.answers.filter((a) => a.kind === kind).map((a) => h('p.small.muted.wrap', {}, none ? `You entered ${a.asked || none}. The owner kept ${a.kept || none}.`
+    : a.kept ? `You entered ${a.asked}. The owner made it ${a.kept}.` : `You entered ${a.asked}. The owner did not keep it.`))];
+}
 
 function dateSection(photo, pending) {
   const editing = state.edit?.date;
   const editor = editing && dateEditor(photo.date, isOwner() ? wouldFile(photo) : null);
   const save = () => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], date: editor.value() }), (r) => `Saved as ${r.path}.`)
-    : act(() => api('POST', `/photos/${photo.id}/suggestions/date`, { value: editor.value() }), 'Sent to the owner for approval.'));
-  return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Date taken'), !editing && maySuggest() && button(!isOwner() ? 'Suggest a date' : photo.date ? 'Change' : 'Set date', () => edit({ date: true }), 'link')),
+    : act(() => api('POST', `/photos/${photo.id}/suggestions/date`, { value: editor.value() }), SAVED));
+  return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Date taken'), !editing && maySuggest() && button(photo.date ? 'Change' : 'Set date', () => edit({ date: true }), 'link')),
     h('p.value', {}, photo.date_label || 'No date yet'),
-    !isOwner() && pending.filter((s) => s.kind === 'date').map((s) => h('.row.pending', {}, `${s.mine ? 'You' : s.by} suggested ${s.label}, pending.`, withdraw(s))),
-    editing && editor.node, editing && h('.row', {}, button(isOwner() ? 'Save to photo' : 'Send suggestion', save, 'button.primary'), button('Cancel', () => edit(null)),
+    waitingFor(photo, pending, 'date', (s) => s.label),
+    editing && editor.node, editing && h('.row', {}, button('Save to photo', save, 'button.primary'), button('Cancel', () => edit(null)),
       isOwner() && photo.date && button('Remove date', () => act(() => api('POST', '/photos/change', { ids: [photo.id], clear_date: true }), 'The date was removed.'), 'button.danger')));
 }
 
@@ -2210,7 +2350,7 @@ function personCard(photo, name) {
   const person = state.library.people.find((p) => p.name === name), face = photo.faces.find((f) => f.name === name && f.id === state.edit.seen) ?? photo.faces.find((f) => f.name === name), owner = isOwner(), age = photo.ages?.[name];
   if (!person) return '';
   const input = h('input.field', { id: 'age', type: 'number', inputMode: 'numeric', min: 0, max: 120, required: true, style: 'width: 90px' });
-  const note = h('p.small.muted.wrap', { 'aria-live': 'polite' }), submit = h('button.button.primary', { type: 'submit', disabled: true }, owner ? 'Set date' : 'Suggest');
+  const note = h('p.small.muted.wrap', { 'aria-live': 'polite' }), submit = h('button.button.primary', { type: 'submit', disabled: true }, owner ? 'Set date' : 'Save');
   let result, turn = 0;
   input.addEventListener('input', async () => {
     const mine = ++turn, valid = input.value !== '' && input.checkValidity();
@@ -2227,7 +2367,7 @@ function personCard(photo, name) {
   const save = (event) => {
     event.preventDefault();
     return owner ? act(() => api('POST', '/photos/change', { ids: [photo.id], date: result }), (r) => `Saved as ${r.path}.`)
-      : act(() => api('POST', `/photos/${photo.id}/suggestions/age`, { value: { person: name, age: +input.value } }), 'Sent to the owner for approval.');
+      : act(() => api('POST', `/photos/${photo.id}/suggestions/age`, { value: { person: name, age: +input.value } }), SAVED);
   };
   return h('.card.who', { 'data-face': face?.id }, h('.row', {}, face && faceImage(face.id), h('strong.grow', {}, name), button('Close', () => edit(null), 'link')),
     age && h('p', {}, `In this photo: ${age}`),
@@ -2241,7 +2381,7 @@ function personCard(photo, name) {
 
 function peopleSection(photo, pending) {
   const input = state.edit?.person && nameInput({ id: 'person', required: true });
-  const save = (event) => { event.preventDefault(); return isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], add_person: input.value }), 'Saved to the photo.') : act(() => api('POST', `/photos/${photo.id}/suggestions/person`, { value: input.value }), 'Sent to the owner for approval.'); };
+  const save = (event) => { event.preventDefault(); return isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], add_person: input.value }), 'Saved to the photo.') : act(() => api('POST', `/photos/${photo.id}/suggestions/person`, { value: input.value }), SAVED); };
   const faceOf = (name) => photo.faces.find((f) => f.name === name), facesOf = (name) => photo.faces.filter((f) => f.name === name).map((f) => f.id).join(' '), unnamed = photo.faces.filter((f) => !f.name && maySuggest()), chosen = unnamed.find((f) => f.id === state.edit?.face);
   if (input || chosen) setTimeout(() => (input || $('#face-name'))?.focus());
   return h('section', {}, h('h3', {}, 'People'),
@@ -2249,21 +2389,20 @@ function peopleSection(photo, pending) {
       isOwner() && button('✕', () => act(() => api('POST', '/photos/change', { ids: [photo.id], remove_person: name }), `${name} was removed from this photo.`), '', { 'aria-label': `Remove ${name}` }))),
       unnamed.filter((f) => f !== chosen).map((f) => h('span.person.unnamed', { 'data-face': f.id }, faceImage(f.id), button(f.guess ? `${f.guess}?` : 'Who is this?', () => edit({ face: f.id }), ''), f.guess && yesOrNo(f, false)))),
     photo.people.includes(state.edit?.who) && personCard(photo, state.edit.who), isOwner() && !state.edit?.who && !chosen && !input && moreAboutThem(photo), chosen && faceForm(chosen, { cancel: () => edit(null) }),
-    !isOwner() && pending.filter((s) => s.kind === 'age').map((s) => h('.row.pending', {}, `${s.mine ? 'You' : s.by} suggested: ${s.label}, pending.`, withdraw(s))),
-    !isOwner() && pending.filter((s) => s.kind === 'person').map((s) => h('.row.pending', {}, `${s.label}, suggested by ${s.mine ? 'you' : s.by}, pending.`, withdraw(s))),
-    input ? h('form.stack', { onsubmit: save }, labelled('Who is in this photo?', input), h('.row', {}, h('button.button.primary', { type: 'submit' }, isOwner() ? 'Save name' : 'Suggest name'), button('Cancel', () => edit(null))))
+    waitingFor(photo, pending, 'person', (s) => s.label, true), waitingFor(photo, pending, 'age', (s) => s.label, true),
+    input ? h('form.stack', { onsubmit: save }, labelled('Who is in this photo?', input), h('.row', {}, h('button.button.primary', { type: 'submit' }, 'Save name'), button('Cancel', () => edit(null))))
       : maySuggest() && button(photo.people.length ? 'Add someone else' : 'Add a person', () => edit({ person: true }), 'link', { style: 'align-self: flex-start' }));
 }
 
 function descriptionSection(photo, pending) {
-  const editing = state.edit?.description, mine = pending.find((s) => s.mine && s.kind === 'description');
-  const input = editing && h('textarea.field', { id: 'description', rows: 4, maxLength: 5000, value: mine?.value ?? photo.description });
+  const editing = state.edit?.description;
+  const input = editing && h('textarea.field', { id: 'description', rows: 4, maxLength: 5000, value: photo.description });
   const save = () => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], description: input.value }), 'Description saved.')
-    : act(() => api('POST', `/photos/${photo.id}/suggestions/description`, { value: input.value }), 'Sent to the owner for approval.'));
-  return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Description'), !editing && maySuggest() && button(!isOwner() ? 'Suggest a description' : photo.description ? 'Edit' : 'Add', () => { edit({ description: true }); $('#description').focus(); }, 'link')),
-    editing ? h('.stack', {}, labelled(isOwner() ? 'Written into the photo' : 'Written into the photo once the owner approves', input), h('.row', {}, button(isOwner() ? 'Save to photo' : 'Send suggestion', save, 'button.primary'), button('Cancel', () => edit(null))))
+    : act(() => api('POST', `/photos/${photo.id}/suggestions/description`, { value: input.value }), SAVED));
+  return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Description'), !editing && maySuggest() && button(photo.description ? 'Edit' : 'Add', () => { edit({ description: true }); $('#description').focus(); }, 'link')),
+    editing ? h('.stack', {}, labelled(isOwner() ? 'Written into the photo' : 'Written into the photo once the owner approves', input), h('.row', {}, button('Save to photo', save, 'button.primary'), button('Cancel', () => edit(null))))
       : h('p.wrap.written' + (photo.description ? '' : '.muted'), {}, photo.description || 'No description yet'),
-    !isOwner() && pending.filter((s) => s.kind === 'description').map((s) => h('.row.pending', {}, h('span.wrap', {}, `${s.mine ? 'You' : s.by} suggested “${s.label}”, pending.`), withdraw(s))));
+    waitingFor(photo, pending, 'description', (s) => `“${s.label}”`));
 }
 
 // ---- comments: conversations about a photo or an album ---------------------
@@ -2364,14 +2503,15 @@ setInterval(() => {
 
 // The number on the account button says how much is new, and the lines in its menu lead there. `alerts` has a count of each kind.
 // Messages have a line there that is always shown.
-const ALERTS = { comments: ['new comment', () => go('comments')], messages: null };
+const ALERTS = { comments: ['new comment', () => go('comments')], resets: ['forgotten password', () => openSettings('users')], messages: null };
+const countAlerts = () => ({ comments: state.library.new, resets: state.library.resets ?? 0 });
 
 async function checkAlerts() {
-  const before = state.alerts?.comments, alerts = await api('GET', '/alerts');
+  const before = state.alerts, alerts = await api('GET', '/alerts');
   if (!state.user) return;
   state.alerts = alerts;
   showAlerts();
-  if (alerts.comments !== before && $('.app')) { state.library = await api('GET', '/library'); renderNav(); }
+  if ((alerts.comments !== before?.comments || (alerts.resets ?? 0) !== (before?.resets ?? 0)) && $('.app')) { state.library = await api('GET', '/library'); renderNav(); }
 }
 
 function showAlerts() {
@@ -2389,7 +2529,7 @@ function showAlerts() {
 // After comments were seen, written or deleted.
 async function countNew() {
   state.library = await api('GET', '/library');
-  state.alerts = { ...state.alerts, comments: state.library.new };
+  state.alerts = { ...state.alerts, ...countAlerts() };
   renderNav();
   showAlerts();
 }
@@ -2406,7 +2546,7 @@ function showAlbum() {
 
 function albumDetails(album) {
   const editing = state.edit?.album, input = editing && h('textarea.field', { id: 'album-details', rows: 5, maxLength: 5000, value: album.details });
-  const save = () => attempt(async () => { await api('PATCH', '/albums/' + album.id, { details: input.value }); album.details = input.value.trim(); edit(null); toast(isOwner() ? 'Details saved.' : 'Details saved. Others see them once the owner approves.'); });
+  const save = () => attempt(async () => { await api('PATCH', '/albums/' + album.id, { details: input.value }); album.details = input.value.trim(); edit(null); if (!isOwner()) { state.library = await api('GET', '/library'); renderMain(); } toast(isOwner() ? 'Details saved.' : SAVED); });
   return [h('section.about', {}, button('Back to photos', () => $('.right').classList.remove('open'), 'button.phone', { style: 'align-self: flex-start' }), h('h2', {}, album.name),
     h('.spread', {}, h('h3', {}, 'Details'), !editing && mayChange(state.library.albums.find((a) => a.id === album.id)) && button(album.details ? 'Edit' : 'Add', () => { edit({ album: true }); $('#album-details').focus(); }, 'link')),
     editing ? h('.stack', {}, labelled('About this album. Not written into photos', input), h('.row', {}, button('Save', save, 'button.primary'), button('Cancel', () => edit(null))))
@@ -2487,12 +2627,12 @@ const albumDialog = (album) => attempt(async () => {
   const remove = button('Delete album', () => attempt(async () => {
     if (!sure) { sure = true; remove.textContent = 'Delete it? The photos stay'; return; }
     await api('DELETE', '/albums/' + album.id); box.close(); state.library = await api('GET', '/library'); await go('all');
+    if (!isOwner()) toast(SAVED.replace('Saved', 'Deleted'), () => api('DELETE', `/albums/${album.id}/changes`));
   }), 'button.danger');
   const box = dialog('Album settings', labelled('Name', name), isOwner() && h('strong', {}, 'Who can see this album?'),
-    isOwner() && album.by && album.users.length > 0 && !album.approved && h('p', { role: 'status' }, `${album.by} changed this album after you shared it. The others see it again once you save.`),
-    album.by && h('p.small.muted', {}, isOwner() ? `${album.by} made this album. Others you choose see only the photos in it that you also share with them in another way.` : 'The owner also sees this album, and can show it to others. If you change it, they see it again after the owner approves.'),
+    album.by && h('p.small.muted', {}, isOwner() ? `${album.by} made this album. Others you choose see only the photos in it that you also share with them in another way.` : 'The owner also sees this album, and can show it to others. What you change in it shows for them after the owner approves it.'),
     !isOwner() ? null : users.length ? h('ul', {}, users.map((u) => h('li', {}, h('label.check', {}, h('input', { type: 'checkbox', checked: chosen.has(u.id), onchange: (e) => (e.target.checked ? chosen.add(u.id) : chosen.delete(u.id)) }), u.name, !u.active && h('span.muted', {}, 'no access'))))) : h('p.muted', {}, 'Add users in Settings first. Open it from your picture at the top.'),
-    error, h('.row', {}, button('Save', async () => { try { await api('PATCH', '/albums/' + album.id, { name: name.value, ...(isOwner() && { users: [...chosen] }) }); box.close(); await refresh(); } catch (e) { error.replaceChildren(...errorText(e)); } }, 'button.primary'), h('span.grow'), remove));
+    error, h('.row', {}, button('Save', async () => { try { await api('PATCH', '/albums/' + album.id, { name: name.value, ...(isOwner() && { users: [...chosen] }) }); box.close(); await refresh(); if (!isOwner() && name.value.trim() !== album.name) toast(SAVED); } catch (e) { error.replaceChildren(...errorText(e)); } }, 'button.primary'), h('span.grow'), remove));
 });
 
 // ---- account menu and settings ---------------------------------------------
@@ -2580,13 +2720,55 @@ function layoutSection() {
 
 function profileSettings() {
   const { user } = state, fields = profileFields(user);
-  const secret = (id, autocomplete, minLength) => h('input.field', { id, type: 'password', autocomplete, required: true, minLength, maxLength: 200 });
-  const current = secret('current', 'current-password', 1), next = secret('next', 'new-password', 8);
+  const current = passwordBox('Current password', { id: 'current', autocomplete: 'current-password' }), next = passwordBox('New password, at least 8 characters', { id: 'next', autocomplete: 'new-password', minLength: 8 });
   return [layoutSection(), pictureSection(),
-    h('section.card', {}, h('h3', {}, 'Your details'), h('p.small.muted', {}, `You sign in as ${user.username}. Your comments and suggestions show your first and last name, or your username while those are empty. ${isOwner() ? 'Other users cannot see your middle name, email or picture.' : 'Only you and the owner can see your middle name, email and picture.'}`),
+    h('section.card', {}, h('h3', {}, 'Your details'), h('p.small.muted', {}, ['You sign in as ', h('strong.login', {}, user.username), `. Your comments and changes show your first and last name, or your username while those are empty. ${isOwner() ? 'Other users cannot see your middle name, email or picture.' : 'Only you and the owner can see your middle name, email and picture.'}`]),
       settingsForm(async () => { await api('PATCH', '/me', fields.value()); await reloadUser(); }, 'Save details', fields.node)),
-    h('section.card', {}, h('h3', {}, 'Password'), settingsForm(async (form) => { await api('POST', '/password', { current: current.value, new: next.value }); form.reset(); return 'Password changed. Other devices were signed out.'; }, 'Change password',
-      h('input', { type: 'text', autocomplete: 'username', value: user.username, hidden: true }), labelled('Current password', current), labelled('New password, at least 8 characters', next)))];
+    h('section.card', {}, h('h3', {}, 'Password'), settingsForm(async (form) => { await api('POST', '/password', { current: current.input.value, new: next.input.value }); form.reset(); return 'Password changed. Other devices were signed out.'; }, 'Change password',
+      h('input', { type: 'text', autocomplete: 'username', value: user.username, hidden: true }), current.node, next.node))];
+}
+
+// What someone signs in with. The password itself is not kept, only a scrambled form that cannot be turned back.
+const signInSection = (user, redraw) => h('.stack.signs-in', {}, h('h3', {}, 'Signing in'),
+  h('dl.facts', {}, h('dt', {}, 'Username'), h('dd.login', {}, h('strong', {}, user.username)), h('dt', {}, 'Password'), h('dd', {}, h('span.muted', {}, 'Nobody can look it up, not even you. If they forgot it, send them a reset link or set a new one.'))),
+  user.asked && h('.asked-reset', {}, h('p', { role: 'status' }, `Someone asked for a new password for this account on ${new Date(user.asked * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}. If it was them, send them a reset link. If not, ignore it.`),
+    button('Ignore', () => attempt(async () => { await api('DELETE', `/users/${user.id}/reset`); await afterReset(redraw); }))),
+  h('.row', {}, user.active && button('Create reset link', () => attempt(() => resetLink(user, redraw)), user.asked ? 'button.primary' : 'button'), button('Set a new password', () => newPasswordDialog(user, redraw))));
+
+async function afterReset(redraw) {
+  await countNew();
+  await redraw();
+}
+
+// A link with which someone chooses a new password without the owner knowing it.
+async function resetLink(user, redraw) {
+  const { address, link } = await api('POST', `/users/${user.id}/reset`), said = h('span.small.muted', { role: 'status' });
+  const input = h('input.field', { id: 'reset-link', readOnly: true, value: (address || location.origin) + link, onfocus: () => input.select() });
+  dialog('Reset link', h('p', {}, 'Send this to the person who signs in as ', h('strong.login', {}, user.username), ', and to nobody else. Whoever opens it can choose a new password for the account. It works once, for 24 hours.'),
+    labelled('Link', input), !address && h('p.small.muted', {}, `It starts with the address you are using now, ${location.origin}. If they use another one, replace that part, or set APP_ADDRESS in the settings of the app on your server.`),
+    h('.row', {}, button('Copy link', async () => { said.textContent = await copyFrom(input) ? 'Copied.' : 'Your browser did not allow copying. Select the link and copy it yourself.'; }, 'button.primary'), said));
+  await afterReset(redraw);
+}
+
+function newPasswordDialog(user, redraw) {
+  const { input, node } = newPasswordBox('New password, at least 8 characters', { id: 'answer' }), error = h('p.error', { role: 'alert' });
+  const box = dialog('New password', h('form.stack', { onsubmit: async (event) => {
+    event.preventDefault();
+    try { await api('PATCH', '/users/' + user.id, { password: input.value }); box.close(); toast(`${user.username} has a new password.`); await afterReset(redraw); } catch (x) { error.textContent = x.message; }
+  } }, h('p', {}, 'For the username ', h('strong.login', {}, user.username), '. They are signed out everywhere, and sign in again with this password.'), node, error, h('.row', {}, h('button.button.primary', { type: 'submit' }, 'Save password'))));
+  input.focus();
+}
+
+function deleteUser(user) {
+  const error = h('p.error', { role: 'alert' });
+  const sure = button(`Delete ${user.username}`, async () => {
+    sure.disabled = true;
+    try { await api('DELETE', '/users/' + user.id); box.close(); state.library = await api('GET', '/library'); renderNav(); await showUsers(); toast(`${user.username} is deleted.`); } catch (x) { error.textContent = x.message; sure.disabled = false; }
+  }, 'button.danger');
+  const box = dialog(`Delete ${user.name}?`, h('p', {}, 'They are signed out everywhere and can never sign in with this account again. Their password, email address, middle name and picture are deleted. This cannot be undone.'),
+    h('p', {}, `This stays, under the name ${user.name}:`),
+    h('ul.stays', {}, h('li', {}, 'Everything you approved, and the record of what they did.'), h('li', {}, 'Their changes that still wait for you. You can approve, modify or ignore them as usual.'), h('li', {}, 'Their comments, their messages to others, and the albums they made. You can change or delete those albums.')),
+    user.active && h('p.muted', {}, 'To keep them out only for a while, choose Remove access instead.'), error, h('.row', {}, sure, button('Cancel', () => box.close())));
 }
 
 // One user: a line that opens to their details, albums and permissions.
@@ -2596,14 +2778,16 @@ function userSection(user, open) {
   const may = { can_suggest: user.can_suggest, can_comment: user.can_comment, can_make_albums: user.can_make_albums, all_photos: user.all_photos };
   const can = [user.can_suggest && 'suggest changes', user.can_comment && 'comment', user.can_make_albums && 'make albums'].filter(Boolean);
   const redraw = () => showUsers(user.id);
-  return h('details.card', { open, 'data-user': user.id }, h('summary', {}, profilePicture(user), h('span', {}, h('strong', {}, user.name), h('span.small.muted', {}, [user.name !== user.username && user.username, !user.active ? 'no access' : `${user.all_photos ? 'all photos' : plural(seen.size, 'album')}, ${can.length ? 'can ' + new Intl.ListFormat('en').format(can) : 'can only look'}`].filter(Boolean).join(', ')))),
+  return h('details.card', { open, 'data-user': user.id }, h('summary', {}, profilePicture(user), h('span', {}, h('strong', {}, user.name), h('span.login', {}, 'Username ', h('strong', {}, user.username)), h('span.small.muted', {}, [!user.active ? 'no access' : `${user.all_photos ? 'all photos' : plural(seen.size, 'album')}, ${can.length ? 'can ' + new Intl.ListFormat('en').format(can) : 'can only look'}`]))),
+    signInSection(user, redraw),
     settingsForm(async () => { await api('PATCH', '/users/' + user.id, { ...fields.value(), ...may, albums: [...seen] }); state.library = await api('GET', '/library'); renderNav(); await redraw(); toast(`Saved ${user.username}.`); }, 'Save',
       h('h3', {}, 'Details'), fields.node,
       h('fieldset', {}, h('legend', {}, 'Photos they can see'), check('All photos', may.all_photos, (on) => { may.all_photos = on; }), h('p.small.muted', {}, 'Every photo, also the ones added later, but not those you deleted. Without this, they see only the photos in your albums that you choose below.')),
       h('fieldset', {}, h('legend', {}, 'Albums they can see'), albums.length ? albums.map((a) => check(albumTitle(a), seen.has(a.id), (on) => (on ? seen.add(a.id) : seen.delete(a.id)))) : h('p.muted', {}, 'There are no albums yet. Make one in the left pane.')),
-      h('fieldset', {}, h('legend', {}, 'What they can do there'), check('Suggest dates, places, names and descriptions', may.can_suggest, (on) => { may.can_suggest = on; }), check('Comment', may.can_comment, (on) => { may.can_comment = on; }), check('Make their own albums', may.can_make_albums, (on) => { may.can_make_albums = on; }), h('p.small.muted', {}, 'You still approve every suggestion before it goes into a photo. Comments show at once and never go into a photo. Only you and they see the albums they make, until you share one with others.'))),
-    h('.row.access', {}, button('Set a new password', () => ask(`New password for ${user.username}`, 'Password, at least 8 characters', '', 'Save password', async (value) => { await api('PATCH', '/users/' + user.id, { password: value }); toast(`${user.username} has a new password.`); })),
-      button(user.active ? 'Remove access' : 'Give access back', () => attempt(async () => { await api('PATCH', '/users/' + user.id, { active: !user.active }); await redraw(); toast(user.active ? `${user.username} can no longer sign in.` : `${user.username} can sign in again.`); }), user.active ? 'button.danger' : 'button')));
+      h('fieldset', {}, h('legend', {}, 'What they can do there'), check('Change dates, places, names and descriptions', may.can_suggest, (on) => { may.can_suggest = on; }), check('Comment', may.can_comment, (on) => { may.can_comment = on; }), check('Make their own albums', may.can_make_albums, (on) => { may.can_make_albums = on; }), h('p.small.muted', {}, 'They see their changes at once. You approve, modify or ignore each one before others see it as done and before it goes into a photo. New albums and comments do not wait for you, but changes to an album do. Only you and they see the albums they make, until you share one with others.'))),
+    h('.row.access', {}, button(user.active ? 'Remove access' : 'Give access back', () => attempt(async () => { await api('PATCH', '/users/' + user.id, { active: !user.active }); await redraw(); toast(user.active ? `${user.username} can no longer sign in.` : `${user.username} can sign in again.`); })),
+      button('Delete user', () => deleteUser(user), 'button.danger'),
+      h('p.small.muted', {}, user.active ? 'Removing access signs them out until you give it back. Deleting is for good.' : 'They cannot sign in until you give access back. Deleting is for good.')));
 }
 
 // Fills in the users, opening the one with this id.
@@ -2614,15 +2798,16 @@ async function showUsers(open) {
 }
 
 function usersSettings() {
-  const username = h('input.field', { id: 'new-username', autocomplete: 'off', autocapitalize: 'none', required: true, maxLength: 100 }), password = h('input.field', { id: 'new-password', autocomplete: 'off', required: true, minLength: 8, maxLength: 200 });
+  const username = h('input.field', { id: 'new-username', autocomplete: 'off', autocapitalize: 'none', required: true, maxLength: 100 }), password = newPasswordBox('First password, at least 8 characters', { id: 'new-password' });
   attempt(showUsers);
   return [h('p.muted', {}, 'Each user signs in with their own username and password, and sees all photos or only the albums you share.'), h('.stack', { id: 'users' }),
     h('section.card', {}, h('h3', {}, 'Add a user'), settingsForm(async (form) => {
-      const { id } = await api('POST', '/users', { username: username.value, password: password.value });
+      const { id } = await api('POST', '/users', { username: username.value, password: password.input.value });
       form.reset();
+      password.reset();
       await showUsers(id);
       return 'Added. Now choose above what they can see.';
-    }, 'Add user', labelled('Username', username), labelled('First password, at least 8 characters', password)))];
+    }, 'Add user', labelled('Username', username), password.node))];
 }
 
 // Whether the graphics card is used, in one line and an explanation.
@@ -2646,7 +2831,16 @@ function systemDetails() {
 
 function systemSettings() {
   wake?.();
-  return [h('section.card', { id: 'system' }, systemDetails()), guessesSection()];
+  return [h('section.card', { id: 'system' }, systemDetails()), mailSection(), guessesSection()];
+}
+
+// Whether links for forgotten passwords go by email.
+function mailSection() {
+  const missing = state.library.mail_missing, readme = h('a', { href: 'https://github.com/ferretfritter/photocollab/blob/main/README.md#forgotten-passwords', target: '_blank', rel: 'noopener' }, 'How to set up email');
+  return h('section.card', {}, h('.spread', {}, h('h3', {}, 'Email for forgotten passwords'), h('strong', {}, missing.length ? 'Not set up' : 'Set up')),
+    missing.length ? h('p', {}, `When someone forgets their password, you see it in the left pane and send them a link yourself. To let PhotoCollab email the link, add ${new Intl.ListFormat('en').format(missing)} to the settings of the app on your server.`)
+      : settingsForm(async () => `Sent to ${(await api('POST', '/mail/test')).to}.`, 'Send me a test email', h('p', {}, 'Users with an email address in their details get the link by email. For the others, you see it in the left pane and send them a link yourself.')),
+    h('p.small.muted', {}, readme));
 }
 
 // Clearing all suggested names, so that people can name faces by hand without them.
@@ -2954,4 +3148,4 @@ function messagesView() {
   return page;
 }
 
-attempt(boot);
+attempt(() => (resetToken() ? resetPassword(resetToken()) : boot()));

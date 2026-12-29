@@ -18,4 +18,11 @@
   something goes in `ACTIONS` there and gets a step in `tests/test_history.py`, and a new table or column that people change
   goes in `KEPT`. Replace only the rows that differ, so that the record says what really changed. Work that the app does by
   itself says so with `history.by_app`.
+- Everything that anyone but the owner changes waits for the owner, who approves, modifies or ignores it. The user who made the
+  change sees it as done at once, other users see that it waits, and nothing is final or written into a file before the owner
+  approves. `photocollab/review.py` does this: what waits goes in `suggestions` or `album_changes`, `show_own` lays it over
+  what the user sees, and pages for users read with `seen_by(user)`. A new request that users can do goes in `WAITS` there.
+  The owner of this repository decided what does not have to wait: comments, messages between users, and making a new album.
+  Changing an album does wait. Those, a user's own account and taking back one's own change are in `FREE`. Add nothing to it
+  without asking. `test_nothing_a_user_does_is_final_before_the_owner_approves` checks all of this.
 - The originals are never changed. Everything is done to the copies.

@@ -2,6 +2,58 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.48 (2026-12-29)
+
+### New
+- **See a whole decade at once.** Click a decade in the left pane, such as 1960s, to see all its photos, with a heading for each
+  year. The arrow in front of it opens the list of its years, to choose just one.
+
+## 0.9.47 (2026-12-29)
+
+### New
+- **Delete user**, under **Users** in the settings, deletes someone for good. It asks first. They are signed out everywhere,
+  and their password, email address, middle name and picture are deleted. What you approved, their comments, messages and
+  albums, and their changes that still wait for you stay, under their name. Their username can be used again.
+  **Remove access** is still there to keep someone out for a while.
+- **Forgot password?** on the sign-in page. Someone types their exact username or email address, and gets a link to choose a
+  new password. The link goes to the email address of the account if you [set up email](README.md#forgotten-passwords).
+  Otherwise you see **Forgot their password** in the left pane, and send them a link yourself. Links work once and for a
+  limited time, and the page never tells whether an account exists.
+- **Create reset link** in the settings of a user makes such a link at any time, so that you need not know their password.
+- The eye button beside a password shows what you type, wherever you enter one.
+- **Create and copy a strong password** makes a password for someone when you add them or set a new one.
+
+### Changed
+- The username that someone signs in with is now easy to find: it is shown for each user in the list, and at the top when
+  you open them, together with **Set a new password**. A password that is in use cannot be shown, because PhotoCollab only
+  keeps a scrambled form of it that cannot be turned back.
+
+## 0.9.46 (2026-12-29)
+
+### New
+- PhotoCollab has its own logo: the name, with the o of Photo and the C of Collab linked in color. It is at the top left and
+  on the sign-in page, and the two linked letters are the icon on the browser tab.
+
+### Changed
+- The search field is now in the middle at the top of the screen. On phones and in narrow windows it has its own line below
+  the name, and on a phone held sideways it stays next to the name.
+
+## 0.9.45 (2026-12-29)
+
+### New
+- Users now see **their own changes at once**, as if they were final: the date, place, people and description of a photo, on
+  every page and in searches. For you and for others nothing changes until you approve. Other users see that a
+  change is waiting for the owner, and the user can take it back with **Undo**.
+- **Changes to review** now has everything that users change, also in albums: a new name, new details, photos added
+  or taken out, and deleting the album. For an album you can also approve only some of the photos.
+- If you keep something else than a user entered, they see what you kept, with a short note that says so for 30 days.
+
+### Changed
+- The choices for each change are now **Approve**, **Modify** and **Ignore**.
+- Changing an album always waits for your approval, also if only its maker sees it. An album that waits is no
+  longer hidden from others: they see it as it was. Making a new album, comments and messages do not wait.
+- Two users can enter the same name for a photo. Approving one answers both.
+
 ## 0.9.44 (2026-12-29)
 
 ### New

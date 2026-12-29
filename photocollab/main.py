@@ -4,15 +4,16 @@ import json
 import logging
 import re
 import secrets
+import smtplib
 import sqlite3
 import subprocess
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
@@ -20,7 +21,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, chats, comments, dates, history, locate, maps, metadata, places, problems, processor, profiles, relatives
+from . import __version__, addresses, auth, background, chats, comments, dates, history, locate, maps, metadata, places, problems, processor, profiles, relatives, resets, review
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
@@ -66,6 +67,18 @@ class Profile(BaseModel):
 
 class OwnProfile(Profile):
     layout: Literal["right", "below"] | None = None
+
+
+class Forgotten(BaseModel):
+    name: str = Field(max_length=254)
+
+
+class ResetToken(BaseModel):
+    token: str = Field(max_length=100)
+
+
+class NewPassword(ResetToken):
+    password: str = Field(max_length=200)
 
 
 class UserChange(Profile):
@@ -136,6 +149,13 @@ class AlbumChange(BaseModel):
     users: list[int] | None = None
     add: list[int] = Field([], max_length=100_000)
     remove: list[int] = Field([], max_length=100_000)
+
+
+class AlbumDecision(BaseModel):
+    approve: list[int] = Field([], max_length=100_000)
+    ignore: list[int] = Field([], max_length=100_000)
+    name: str | None = None  # instead of the name that the user gave it
+    details: str | None = None
 
 
 class Name(BaseModel):
@@ -279,6 +299,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     lookup = addresses.Lookup("" if config.address_lookup.lower() in ("off", "false", "no", "0") else config.address_lookup)
     locator = locate.Locator(config, db, library, lookup)
     by_address, by_name = auth.Throttle(10), auth.Throttle(50)
+    forgot_by_address, forgot_by_name = auth.Throttle(10), auth.Throttle(3)
+    mail = resets.Mail(config)
     stopping = threading.Event()
 
     def keep_scanning():
@@ -299,7 +321,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         stopping.set()
 
     app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, dependencies=[Depends(recorded)])
-    app.state.locator, app.state.pictures, app.state.enlarged = locator, pictures, enlarged
+    app.state.locator, app.state.pictures, app.state.enlarged, app.state.mail = locator, pictures, enlarged, mail
     app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.events, app.state.writer = db, library, finder, contents, events, writer
 
     @app.exception_handler(Refused)
@@ -394,8 +416,16 @@ def create_app(config: Config | None = None) -> FastAPI:
     def listed(user: dict) -> str:
         """SQL for the albums a user may open: their own and those shared with them. The owner sees all."""
         return "1" if user["role"] == "owner" else (
-            f"(albums.user_id = {int(user['id'])} OR albums.approved AND albums.id IN"
+            f"(albums.user_id = {int(user['id'])} OR albums.id IN"
             f" (SELECT album_id FROM album_users WHERE user_id = {int(user['id'])}))")
+
+    @contextmanager
+    def seen_by(user: dict):
+        """For reading. Users see their own changes as done, also while those still wait for the owner."""
+        with db.read() as con:
+            if user["role"] != "owner":
+                review.show_own(con, user["id"], others_like)
+            yield con
 
     def find(con, user: dict, photo_id: int, deleted: bool = False):
         """A photo the user may see. With `deleted` the owner also finds deleted ones."""
@@ -462,6 +492,54 @@ def create_app(config: Config | None = None) -> FastAPI:
         with db.write() as con:
             sign_in(request, response, con, user["id"])
 
+    @app.post("/api/forgot")
+    def forgot_password(body: Forgotten, request: Request, later: BackgroundTasks):
+        """Start setting a new password. The answer does not tell whether there is such an account."""
+        name, address = body.name.strip().lower(), request.client.host if request.client else ""
+        if not name:
+            raise Refused("Enter your username or email address.")
+        if forgot_by_address.blocked(address) or forgot_by_name.blocked(name):
+            raise HTTPException(429, "Too many tries. Wait fifteen minutes and try again.")
+        forgot_by_address.failed(address)
+        forgot_by_name.failed(name)
+        later.add_task(resets.forgot, db, mail, name)
+
+    def reset_user(con, token: str):
+        user = resets.link_user(con, token)
+        if not user:
+            raise HTTPException(404, "This link does not work any more. Choose Forgot password to get a new one.")
+        return user
+
+    @app.post("/api/reset/look")
+    def look_at_reset(body: ResetToken):
+        with db.read() as con:
+            return {"username": reset_user(con, body.token)["username"]}
+
+    @app.post("/api/reset")
+    def reset_password(body: NewPassword, request: Request, response: Response):
+        with db.read() as con:
+            reset_user(con, body.token)
+        password = new_password(body.password)
+        with db.write() as con:
+            user = reset_user(con, body.token)  # again, because a link works once
+            history.by(user["id"])
+            con.execute("UPDATE users SET password = ? WHERE id = ?", (password, user["id"]))
+            con.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
+            resets.clear(con, user["id"])
+            sign_in(request, response, con, user["id"])
+
+    @app.post("/api/mail/test")
+    def test_mail(user=Depends(owner)):
+        if missing := mail.missing():
+            raise Refused(f"Email is not set up yet. Still needed: {', '.join(missing)}.")
+        if not user["email"]:
+            raise Refused("Enter your own email address under Your profile first.")
+        try:
+            mail.send(user["email"], "PhotoCollab can send email", "This is a test. Links to set a new password can now be sent by email.\n")
+        except (OSError, ValueError, smtplib.SMTPException) as error:
+            raise Refused(f"The email could not be sent: {error}") from error
+        return {"to": user["email"]}
+
     @app.post("/api/logout")
     def logout(request: Request, response: Response):
         with db.write() as con:
@@ -478,6 +556,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         with db.write() as con:
             con.execute("UPDATE users SET password = ? WHERE id = ?", (password, user["id"]))
             con.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
+            resets.clear(con, user["id"])
             sign_in(request, response, con, user["id"])
 
     # ---- profiles --------------------------------------------------------
@@ -523,8 +602,9 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.get("/api/users")
     def users(_=Depends(owner)):
         with db.read() as con:
-            return [{**profiles.details(row), "active": bool(row["active"]), "name": row["name"]} for row in con.execute(
-                f"SELECT *, {profiles.SHOWN_NAME} AS name FROM users WHERE role = 'relative' ORDER BY name COLLATE NOCASE")]
+            return [{**profiles.details(row), "active": bool(row["active"]), "name": row["name"], "asked": row["asked"]} for row in con.execute(
+                f"SELECT *, {profiles.SHOWN_NAME} AS name, (SELECT at FROM reset_asked WHERE user_id = users.id) AS asked FROM users WHERE role = 'relative'"
+                " AND deleted IS NULL ORDER BY name COLLATE NOCASE")]
 
     @app.post("/api/users")
     def add_user(body: Credentials, _=Depends(owner)):
@@ -535,20 +615,46 @@ def create_app(config: Config | None = None) -> FastAPI:
             return {"id": con.execute("INSERT INTO users (username, role, password, created_at)"
                                       " VALUES (?, 'relative', ?, ?)", (name, password, time.time())).lastrowid}
 
+    def find_user(con, user_id: int) -> None:
+        if not con.execute("SELECT 1 FROM users WHERE id = ? AND role = 'relative' AND deleted IS NULL", (user_id,)).fetchone():
+            raise HTTPException(404, "That person was not found.")
+
+    @app.delete("/api/users/{user_id}")
+    def delete_user(user_id: int, _=Depends(owner)):
+        with db.write() as con:
+            find_user(con, user_id)
+            profiles.delete(con, user_id)
+
+    @app.post("/api/users/{user_id}/reset")
+    def make_reset_link(user_id: int, _=Depends(owner)):
+        """A link for the owner to pass on. The page puts its own address in front if the settings have none."""
+        with db.write() as con:
+            find_user(con, user_id)
+            if not con.execute("SELECT active FROM users WHERE id = ?", (user_id,)).fetchone()["active"]:
+                raise Refused("Give them access back first.")
+            con.execute("DELETE FROM reset_asked WHERE user_id = ?", (user_id,))
+            return {"address": mail.address.rstrip("/"), "link": resets.make_link(con, user_id, resets.GIVEN_SECONDS)}
+
+    @app.delete("/api/users/{user_id}/reset")
+    def ignore_reset(user_id: int, _=Depends(owner)):
+        with db.write() as con:
+            find_user(con, user_id)
+            con.execute("DELETE FROM reset_asked WHERE user_id = ?", (user_id,))
+
     @app.patch("/api/users/{user_id}")
     def change_user(user_id: int, body: UserChange, _=Depends(owner)):
         password = new_password(body.password) if body.password is not None else None
         new = profiles.clean(body.model_dump())
         new |= {key: value for key in profiles.PERMISSIONS if (value := getattr(body, key)) is not None}
         with db.write() as con:
-            if not con.execute("SELECT 1 FROM users WHERE id = ? AND role = 'relative'", (user_id,)).fetchone():
-                raise HTTPException(404, "That person was not found.")
+            find_user(con, user_id)
             if password:
                 con.execute("UPDATE users SET password = ? WHERE id = ?", (password, user_id))
             if body.active is not None:
                 con.execute("UPDATE users SET active = ? WHERE id = ?", (body.active, user_id))
             if password or body.active is not None:
                 con.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+                resets.clear(con, user_id)
             profiles.save(con, user_id, new)
             if body.albums is not None:
                 con.execute("DELETE FROM album_users WHERE user_id = ? AND album_id NOT IN (SELECT value FROM json_each(?))",
@@ -563,12 +669,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         """Everything the left pane shows."""
         where, args = visible(user)
         is_owner = user["role"] == "owner"
-        with db.read() as con:
+        with seen_by(user) as con:
             def count(extra="1"):
                 return con.execute(f"SELECT count(*) FROM photos p WHERE {where} AND {extra}", args).fetchone()[0]
 
             albums = [dict(row) for row in con.execute(
-                "SELECT id, name, user_id AS maker, approved, (SELECT count(*) FROM album_photos a WHERE a.album_id = albums.id"
+                "SELECT id, name, user_id AS maker, (SELECT count(*) FROM album_photos a WHERE a.album_id = albums.id"
                 f" AND {visible(user, 'a.photo_id')[0]}) AS count, (SELECT count(*) FROM comments c WHERE c.album_id = albums.id"
                 f" AND {comments.new('album', user['id'])}) AS new,"
                 f" (SELECT {profiles.SHOWN_NAME} FROM users WHERE users.id = albums.user_id) AS by"
@@ -576,7 +682,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             for album in albums:
                 album["mine"] = album["maker"] == (None if is_owner else user["id"])
                 if not is_owner:
-                    del album["maker"], album["approved"]
+                    del album["maker"]
+                    album["waiting"], album["answer"] = (review.said(con, album["id"]), review.answer(con, album)) if album["mine"] else ("", "")
                 else:
                     album["users"] = [row[0] for row in con.execute(
                         "SELECT user_id FROM album_users WHERE album_id = ?", (album["id"],))]
@@ -602,7 +709,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             result = {"albums": albums, "people": people, "years": years, "places": spots, "all": count(),
                       "lookup": bool(lookup.service), "map": pin_map,
                       "undated": count("p.date IS NULL"), "similar": config.find_contents,
-                      "unnamed": count(f"p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"), "review": count(PENDING),
+                      "unnamed": count(f"p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"), "review": count(PENDING) + (len(review.albums(con)) if is_owner else 0),
                       "comments": count(TALKED), "new": new_comments(con, user),
                       "faces": con.execute(f"SELECT count(DISTINCT group_id) FROM faces WHERE {UNNAMED} AND "
                                            + visible(user, "photo_id")[0], args).fetchone()[0]}
@@ -610,6 +717,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                 result["deleted"] = con.execute("SELECT count(*) FROM deleted").fetchone()[0]
                 result["quiet"] = con.execute(f"SELECT count(*) FROM faces WHERE quiet AND {UNNAMED}").fetchone()[0]
                 result["scan"] = library.status
+                result["resets"] = con.execute("SELECT count(*) FROM reset_asked").fetchone()[0]
+                result["mail_missing"] = mail.missing()
                 result["claude"] = bool(locator.key)
                 result["failed"], result["version"] = library.failed(con), __version__
                 result["gpu_image"] = processor.made_for_gpu()
@@ -624,10 +733,10 @@ def create_app(config: Config | None = None) -> FastAPI:
     TALKED = "p.id IN (SELECT photo_id FROM comments)"
     PENDING = "p.id IN (SELECT photo_id FROM suggestions WHERE status = 'pending')"
 
-    def shown(q: str, where: str, args: list) -> dict[int, float]:
+    def shown(user: dict, q: str, where: str, args: list) -> dict[int, float]:
         """Photos that show what is searched for. A search for a person's name is only about that person."""
         wanted = q.strip().lower()
-        with db.read() as con:
+        with seen_by(user) as con:
             names = [row[0].lower() for row in con.execute(
                 "SELECT DISTINCT people.name FROM people JOIN photo_people ON person_id = people.id"
                 f" JOIN photos p ON p.id = photo_id WHERE {where}", args)]
@@ -650,9 +759,9 @@ def create_app(config: Config | None = None) -> FastAPI:
                          " WHERE name LIKE ? ESCAPE '\\')")
             tests.append("p.id IN (SELECT photo_id FROM comments WHERE text LIKE ? ESCAPE '\\')")
             texts, words = f"({' OR '.join(tests)})", [like] * len(tests)
-            looks = shown(q, where, args) if config.find_contents else {}
+            looks = shown(user, q, where, args) if config.find_contents else {}
         elif view == "place":
-            with db.read() as con:
+            with seen_by(user) as con:
                 extra, more = at_place(con, user, value)
             where, args = f"{where} AND {extra}", args + more
         elif view == "unplaced":
@@ -660,14 +769,14 @@ def create_app(config: Config | None = None) -> FastAPI:
         elif view == "similar" and config.find_contents:  # the photo itself first, then those most like it
             source, _, which = value.partition("-")
             source = int(source) if source.isdecimal() and len(source) < 10 else 0
-            with db.read() as con:
+            with seen_by(user) as con:
                 find(con, user, source)
                 among = [row[0] for row in con.execute(f"SELECT p.id FROM photos p WHERE {where}", args)]
             ranked, sure = events.similar(source, among, user["role"] == "owner" and which != "all")
             ranked[source] = 9
         elif view == "event" and user["role"] == "owner":
             ids = [int(part) for part in value.split(",")[:2 * LARGEST] if part.isdecimal() and len(part) < 10]
-            with db.read() as con:
+            with seen_by(user) as con:
                 rows = con.execute(f"SELECT p.id, p.original FROM photos p WHERE {where} AND p.id IN (SELECT value FROM json_each(?))"
                                    f" ORDER BY {SORTS['taken'].format('ASC')}", (json.dumps(ids),)).fetchall()
             rows.sort(key=lambda row: box(row["original"]))
@@ -680,6 +789,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             extra = {"all": "1", "review": PENDING, "comments": TALKED, "undated": "p.date IS NULL", "placeless": "p.location IS NULL",
                      "album": f"p.id IN (SELECT photo_id FROM album_photos JOIN albums ON albums.id = album_id WHERE album_id = ? AND {listed(user)})",
                      "year": "p.year = ?",
+                     "decade": "p.year / 10 = ? / 10",  # 1960 for the 1960s
                      "person": "p.id IN (SELECT photo_id FROM photo_people WHERE person_id = ?)",
                      "face": "p.id IN (SELECT photo_id FROM faces WHERE NOT hidden AND group_id ="
                              " (SELECT group_id FROM faces WHERE id = ?))"}.get(view)
@@ -687,7 +797,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 raise HTTPException(404, "That view was not found.")
             where, args = f"{where} AND {extra}", args + ([number] if "?" in extra else [])
         order, order_args, guessed = SORTS.get(sort, SORTS["taken"]).format("DESC" if down else "ASC"), [], 0
-        with db.read() as con:
+        with seen_by(user) as con:
             if q.strip():  # photos with the words in their details, and photos that show what the words say
                 con.execute("CREATE TEMP TABLE shown (photo_id INTEGER PRIMARY KEY, fit REAL NOT NULL)")
                 con.executemany("INSERT INTO shown VALUES (?, ?)", looks.items())
@@ -785,7 +895,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         """Places already used in photos this person may see, the latest first, then towns. Without a query, only the first."""
         where, args = visible(user)
         words = places.plain(q[:100]).replace(",", " ").split()
-        with db.read() as con:
+        with seen_by(user) as con:
             rows = con.execute(f"SELECT p.location, count(*) AS count FROM photos p WHERE {where} AND p.location IS NOT NULL"
                                " GROUP BY p.location ORDER BY max(p.modified_at) DESC", args).fetchall()
         used = {}  # pins with the same words, such as "Near Dayton, Ohio", are offered once
@@ -834,7 +944,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     def photos_of_a_place(name: str, user=Depends(signed_in)) -> list[int]:
         """The photos of a place, the oldest first, to flip through on its tile."""
         where, args = visible(user)
-        with db.read() as con:
+        with seen_by(user) as con:
             extra, more = at_place(con, user, name)
             return [row[0] for row in con.execute(
                 f"SELECT p.id FROM photos p WHERE {where} AND {extra} ORDER BY {SORTS['taken'].format('ASC')}", args + more)]
@@ -849,7 +959,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         """Groups of photos without a place that were probably taken together, with one photo of each."""
         where, args = visible(user)
         order = "count DESC, key COLLATE NOCASE" if user["role"] == "owner" else "key = '', key"
-        with db.read() as con:
+        with seen_by(user) as con:
             return [dict(row) for row in con.execute(
                 f"SELECT CAST({unplaced(user)} AS TEXT) AS key, count(*) AS count, min(p.id) AS photo FROM photos p"
                 f" WHERE {where} AND p.location IS NULL GROUP BY key ORDER BY {order}", args)]
@@ -864,7 +974,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.get("/api/photos/{photo_id}")
     def photo(photo_id: int, user=Depends(signed_in)):
         is_owner = user["role"] == "owner"
-        with db.read() as con:
+        with seen_by(user) as con:
             row = find(con, user, photo_id, deleted=True)
             result = {key: row[key] for key in ("id", "name", "width", "height", "date_label", "source", "description",
                                                 "added_at", "modified_at")}
@@ -895,6 +1005,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                     except (Refused, dates.BadDate) as error:
                         item["problem"] = str(error)
                 result["suggestions"].append(item)
+            if not is_owner:
+                result["answers"] = answers(con, user, row, result["people"])
             if is_owner:
                 result["problems"] = problems.listed(con, photo_id)
                 result["ages"] = library.ages_in(con, photo_id, result["date"])
@@ -902,6 +1014,31 @@ def create_app(config: Config | None = None) -> FastAPI:
                 result["albums"] = [r[0] for r in con.execute(
                     "SELECT album_id FROM album_photos WHERE photo_id = ?", (photo_id,))]
         return result
+
+    def answers(con, user: dict, photo, people: list[str]) -> list[dict]:
+        """What the user changed in a photo and the owner then decided otherwise, for a short note to them."""
+        rows, found = {}, []
+        for row in con.execute("SELECT * FROM suggestions WHERE photo_id = ? AND user_id = ? AND asked IS NOT NULL ORDER BY id",
+                               (photo["id"], user["id"])):
+            rows[row["kind"], row["asked"] if row["kind"] in ("person", "age") else None] = row  # only the latest answer counts
+        for (kind, _), row in rows.items():
+            if row["status"] not in ("approved", "declined") or (row["answered_at"] or 0) < time.time() - review.ANSWER_SHOWN:
+                continue
+            asked = json.loads(row["asked"])
+            if kind in ("date", "location"):
+                entered, kept = (dates if kind == "date" else places).label(asked), photo[f"{kind}_label"]
+                if entered != kept:
+                    found.append({"kind": kind, "asked": entered, "kept": kept})
+            elif kind == "description":
+                if asked != photo["description"]:
+                    found.append({"kind": kind, "asked": asked, "kept": photo["description"]})
+            elif kind == "person":
+                kept = json.loads(row["value"]) if row["status"] == "approved" else ""
+                if asked.lower() != kept.lower() and asked.lower() not in (name.lower() for name in people):
+                    found.append({"kind": kind, "asked": asked, "kept": kept})
+            elif row["status"] == "declined" and not photo["date"]:
+                found.append({"kind": kind, "asked": age_text(asked), "kept": ""})
+        return found
 
     def from_age(con, photo, value: dict) -> dict:
         """The date a photo gets from someone's age in it, and what follows from that."""
@@ -1018,7 +1155,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     def photos_to_name(guesses: bool = False, user=Depends(signed_in)):
         """The ids of all photos with faces that need an answer, those with a suggested name first."""
         where, args = visible(user)
-        with db.read() as con:
+        with seen_by(user) as con:
             first = with_guess(con, user)
             ids = [row[0] for row in con.execute(
                 f"SELECT p.id FROM photos p WHERE {where} AND p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"
@@ -1030,7 +1167,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     def unnamed_faces(offset: int = 0, limit: int = 60, user=Depends(signed_in)):
         """One face of each person without a name, those in the most photos first."""
         where, args = visible(user, "photo_id")
-        with db.read() as con:
+        with seen_by(user) as con:
             total = con.execute(f"SELECT count(DISTINCT group_id) FROM faces WHERE {UNNAMED} AND {where}", args).fetchone()[0]
             # SQLite takes the other columns from the row that has the highest score.
             rows = [dict(row) for row in con.execute(
@@ -1044,7 +1181,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.get("/api/faces/{face_id}")
     def one_face(face_id: int, user=Depends(signed_in)):
-        with db.read() as con:
+        with seen_by(user) as con:
             face = find_face(con, user, face_id)
             photo = find(con, user, face["photo_id"])
             return next((f for f in faces_in(con, user, photo["id"], library.people_of(con, photo["id"])) if f["id"] == face_id),
@@ -1212,11 +1349,14 @@ def create_app(config: Config | None = None) -> FastAPI:
             face = find_face(con, user, body.face) if kind == "person" and body.face else None
             if face and (face["photo_id"] != photo_id or face["name"]):
                 raise Refused("That face already has a name.")
-            if kind == "description" and value == photo["description"]:
-                raise Refused("That is already the description.")
             if kind in (*ONE_ANSWER, "description"):  # a new one replaces this person's earlier one
-                con.execute("DELETE FROM suggestions WHERE photo_id = ? AND user_id = ? AND kind = ?"
-                            " AND status = 'pending'", (photo_id, user["id"], kind))
+                now = photo["description"] if kind == "description" else json.loads(photo[kind] or "null")
+                earlier = con.execute("DELETE FROM suggestions WHERE photo_id = ? AND user_id = ? AND kind = ?"
+                                      " AND status = 'pending'", (photo_id, user["id"], kind)).rowcount
+                if value == now and earlier:  # back to what it really is
+                    return
+                if value == now and kind == "description":
+                    raise Refused("That is already the description.")
             if kind == "location" and not value and not photo["location"]:
                 raise Refused("This photo has no place to remove.")
             if kind == "age":
@@ -1230,13 +1370,17 @@ def create_app(config: Config | None = None) -> FastAPI:
                 if not face and value.lower() in (name.lower() for name in library.people_of(con, photo_id)):
                     raise Refused(f"{value} is already tagged in this photo.")
                 if con.execute("SELECT 1 FROM suggestions WHERE photo_id = ? AND kind = 'person' AND status = 'pending'"
-                               " AND value = ? COLLATE NOCASE", (photo_id, json.dumps(value, ensure_ascii=False))).fetchone():
-                    raise Refused(f"{value} was already suggested.")
-            con.execute("INSERT INTO suggestions (photo_id, user_id, kind, value, status, created_at, face_id, everywhere)"
-                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                               " AND value = ? COLLATE NOCASE AND user_id = ? AND face_id IS ?",
+                               (photo_id, json.dumps(value, ensure_ascii=False), user["id"], face["id"] if face else None)).fetchone():
+                    raise Refused(f"{value} is already tagged in this photo.")
+                if face:  # another name for the same face replaces the one before
+                    con.execute("DELETE FROM suggestions WHERE face_id = ? AND user_id = ? AND kind = 'person' AND status = 'pending'",
+                                (face["id"], user["id"]))
+            con.execute("INSERT INTO suggestions (photo_id, user_id, kind, value, status, created_at, face_id, everywhere, asked)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (photo_id, user["id"], kind, json.dumps(value, ensure_ascii=False),
                          "pending", time.time(), face["id"] if face else None,
-                         bool(face and body.everywhere)))
+                         bool(face and body.everywhere), json.dumps(value, ensure_ascii=False)))
 
     @app.delete("/api/suggestions/{suggestion_id}")
     def withdraw(suggestion_id: int, user=Depends(signed_in)):
@@ -1247,8 +1391,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                 raise HTTPException(404, "That suggestion can no longer be withdrawn.")
 
     def set_aside(con, photo_id: int, answer: str) -> None:
-        con.executemany("UPDATE suggestions SET status = 'declined' WHERE photo_id = ? AND kind = ? AND status = 'pending'",
-                        [(photo_id, kind) for kind in ONE_ANSWER[answer]])
+        con.executemany("UPDATE suggestions SET status = 'declined', answered_at = ? WHERE photo_id = ? AND kind = ? AND status = 'pending'",
+                        [(time.time(), photo_id, kind) for kind in ONE_ANSWER[answer]])
 
     def suggested(con, row):
         """What approving a suggestion as it is would save. For an age, that is a date."""
@@ -1281,7 +1425,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             else:
                 new["description"] = value
             kept = suggestion["value"] if suggestion["kind"] == "age" else json.dumps(value, ensure_ascii=False)
-            con.execute("UPDATE suggestions SET status = 'approved', value = ? WHERE id = ?", (kept, suggestion["id"]))
+            con.execute("UPDATE suggestions SET status = 'approved', value = ?, answered_at = ? WHERE id = ?", (kept, time.time(), suggestion["id"]))
+            if suggestion["kind"] == "person":  # others who said the same are answered too, unless about another face
+                con.execute("UPDATE suggestions SET status = 'approved', answered_at = ? WHERE photo_id = ? AND kind = 'person' AND status = 'pending'"
+                            " AND value = ? COLLATE NOCASE AND (face_id IS NULL OR face_id IS ?)", (time.time(), photo_id, kept, suggestion["face_id"]))
         path = library.update(con, photo_id, **new)
         task = tasks.add(con, "name", {"names": names}, others, (Item(photo_id), change)) if others else None
         tasks.hurry.set()
@@ -1297,7 +1444,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 value = suggested(con, row) if body.value is None else body.value
                 return approve(con, row["photo_id"], [(row, clean_value("date" if row["kind"] == "age" else row["kind"], value))])
             change = library.snapshot(con, row["photo_id"])
-            con.execute("UPDATE suggestions SET status = 'declined' WHERE id = ?", (suggestion_id,))
+            con.execute("UPDATE suggestions SET status = 'declined', answered_at = ? WHERE id = ?", (time.time(), suggestion_id))
             return {"change": change}
 
     @app.post("/api/photos/{photo_id}/approve")
@@ -1339,7 +1486,10 @@ def create_app(config: Config | None = None) -> FastAPI:
     def alerts(user=Depends(signed_in)):
         """What is new for this user. The page asks for it every few seconds, so it has to be quick."""
         with db.read() as con:
-            return {"comments": new_comments(con, user), "messages": chats.unread(con, user["id"])}
+            new = {"comments": new_comments(con, user), "messages": chats.unread(con, user["id"])}
+            if user["role"] == "owner":
+                new["resets"] = con.execute("SELECT count(*) FROM reset_asked").fetchone()[0]
+            return new
 
     @app.get("/api/{place}s/{place_id}/comments")
     def conversation(place: str, place_id: int, user=Depends(signed_in)):
@@ -1410,8 +1560,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             if new.get(answer):
                 set_aside(con, photo_id, answer)
         if "location" in new and not new["location"]:  # nobody has to ask for that any more
-            con.execute("UPDATE suggestions SET status = 'declined' WHERE photo_id = ? AND kind = 'location'"
-                        " AND value = 'null' AND status = 'pending'", (photo_id,))
+            con.execute("UPDATE suggestions SET status = 'declined', answered_at = ? WHERE photo_id = ? AND kind = 'location'"
+                        " AND value = 'null' AND status = 'pending'", (time.time(), photo_id))
         return change, library.update(con, photo_id, **each)
 
     @app.post("/api/photos/change")
@@ -1673,7 +1823,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.get("/api/albums/{album_id}")
     def album(album_id: int, user=Depends(signed_in)):
-        with db.read() as con:
+        with seen_by(user) as con:
             row = find_album(con, user, album_id)
             return {"id": album_id, "name": row["name"], "details": row["details"],
                     "comments": comments.listed(con, "album", album_id, user["id"])}
@@ -1684,6 +1834,12 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise HTTPException(403, "Only the owner can choose who sees an album.")
         with db.write() as con:
             album = own_album(con, user, album_id)
+            if user["role"] != "owner":  # the maker sees it at once, and everyone else after the owner approved it
+                name = None if body.name is None else album_name(con, body.name, user["id"], album_id)
+                where, args = visible(user)
+                seen = [i for i in dict.fromkeys(body.add) if con.execute(f"SELECT 1 FROM photos p WHERE p.id = ? AND {where}", (i, *args)).fetchone()]
+                details = None if body.details is None else clean_text(body.details, 5000, "details")
+                return review.change_album(con, album, user["id"], {"name": name, "details": details}, seen, body.remove)
             if body.name is not None:
                 con.execute("UPDATE albums SET name = ? WHERE id = ?",
                             (album_name(con, body.name, album["user_id"], album_id), album_id))
@@ -1697,15 +1853,35 @@ def create_app(config: Config | None = None) -> FastAPI:
             fill_album(con, user, album_id, body.add)
             con.executemany("DELETE FROM album_photos WHERE album_id = ? AND photo_id = ?",
                             [(album_id, photo_id) for photo_id in body.remove])
-            # What a user changes waits for the owner, who approves it by saving who sees the album.
-            if user["role"] != "owner" or body.users is not None:
-                con.execute("UPDATE albums SET approved = ? WHERE id = ?", (user["role"] == "owner", album_id))
 
     @app.delete("/api/albums/{album_id}")
     def delete_album(album_id: int, user=Depends(album_maker)):
         with db.write() as con:
-            own_album(con, user, album_id)
+            album = own_album(con, user, album_id)
+            if user["role"] != "owner":
+                return review.delete_album(con, album, user["id"])
             con.execute("DELETE FROM albums WHERE id = ?", (album_id,))
+
+    @app.delete("/api/albums/{album_id}/changes")
+    def withdraw_album(album_id: int, user=Depends(album_maker)):
+        """Take back what still waits for the owner."""
+        with db.write() as con:
+            own_album(con, user, album_id)
+            con.execute("DELETE FROM album_changes WHERE album_id = ? AND user_id = ? AND status = 'pending'", (album_id, user["id"]))
+
+    @app.get("/api/review/albums")
+    def albums_to_review(_=Depends(owner)):
+        with db.read() as con:
+            return review.albums(con)
+
+    @app.post("/api/albums/{album_id}/decide")
+    def decide_album(album_id: int, body: AlbumDecision, user=Depends(owner)):
+        """Approve some of the changes that wait for an album, and ignore others. Changes that arrived meanwhile keep waiting."""
+        with db.write() as con:
+            album = own_album(con, user, album_id)
+            review.decide_album(con, album, body.approve, body.ignore,
+                                {"name": None if body.name is None else album_name(con, body.name, album["user_id"], album_id),
+                                 "details": None if body.details is None else clean_text(body.details, 5000, "details")})
 
     # ---- messages between users -------------------------------------------
 
