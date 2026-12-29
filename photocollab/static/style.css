@@ -53,7 +53,7 @@ a.link { text-decoration: none; }
 .secret .field { padding-right: 50px; }
 .eye { position: absolute; top: 1px; right: 1px; bottom: 1px; display: grid; place-items: center; width: 44px; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--muted); }
 .eye:hover { color: var(--ink); background: var(--soft); }
-.eye svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.eye svg, .browse svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .login { overflow-wrap: anywhere; }
 textarea.field { resize: vertical; }
 label { font-size: 14px; }
@@ -301,6 +301,26 @@ form .avatar { width: 64px; height: 64px; }
 .places button { display: flex; flex-direction: column; gap: 2px; padding: 0 0 12px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--paper); text-align: left; overflow-wrap: anywhere; }
 .places button:hover { background: var(--tint); }
 .places button > :not(.map, .peek) { padding: 0 14px; }
+/* The family tree. Where everyone goes, and how large a card is, comes from tree.py. */
+.tree { margin-bottom: 18px; overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.tree-drawing { position: relative; margin: 0 auto; zoom: var(--size); }
+.tree-drawing svg { position: absolute; inset: 0; fill: none; stroke: var(--edge); stroke-width: 2; }
+.tree-drawing .dashed { stroke-dasharray: 6 5; }
+.tree-drawing .tree-person { position: absolute; }
+.tree-person { position: relative; }
+.who-is { display: flex; flex-direction: column; align-items: center; width: 100%; height: 100%; padding: 10px 6px 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); text-align: center; line-height: 1.25; }
+button.who-is:hover { background: var(--tint); }
+.who-is :is(img, .initial) { flex: none; width: 80px; height: 80px; margin-bottom: 6px; border-radius: 50%; object-fit: cover; background: var(--blank); }
+.who-is .initial { display: grid; place-items: center; background: var(--tint); color: var(--deep); font-size: 30px; font-weight: 700; }
+.who-is strong { display: -webkit-box; overflow: hidden; font-size: 14px; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.who-is .small { font-size: 13px; }
+.change-family { position: absolute; top: 4px; right: 4px; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); }
+.change-family:hover { background: var(--soft); color: var(--ink); }
+.tree-notes { display: grid; gap: 6px; margin-bottom: 16px; padding: 12px 14px; border-radius: 8px; background: var(--paper); }
+.tree-more { margin-top: 22px; }
+.tree-more ul { margin: 8px 0 0; padding-left: 20px; }
+.tree-friends { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; }
+.person-change { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
 .events { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px * var(--size)), 1fr)); gap: 14px; }
 .events button { display: flex; flex-direction: column; gap: 2px; padding: 0 0 12px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--paper); text-align: left; overflow-wrap: anywhere; }
 .events button:hover { background: var(--tint); }
@@ -382,6 +402,7 @@ dialog ul:not(.stays) { margin: 0; padding: 0; list-style: none; }
   .drop { width: 26px; height: 26px; }
   .tag form .field { font-size: 16px; }
   .phone { display: inline-block; }
+  .browse { display: grid; place-items: center; width: 44px; padding: 0; }
   .app, .app.wide { grid-template-columns: minmax(0, 1fr); }
   .left, .right, .divider { display: none; }
   .sizer { grid-column: 1 / 2; }

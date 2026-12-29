@@ -7,11 +7,12 @@ for one connection that only reads. Every page then shows them by itself, becaus
 import json
 import time
 
+from . import dates, relatives
 from .library import Library, Refused
 from .profiles import SHOWN_NAME
 
 # What users can do that waits for the owner, by the name of the function in main.py.
-WAITS = {"suggest", "change_album", "delete_album"}
+WAITS = {"suggest", "change_album", "delete_album", "set_birth_date", "set_death_date", "set_details", "set_family"}
 # What they can do without that, and why. The owner decides on what is added here.
 FREE = {"login": "their own account", "logout": "their own account", "change_password": "their own account",
         "change_profile": "their own account", "set_picture": "their own account", "remove_picture": "their own account",
@@ -21,7 +22,8 @@ FREE = {"login": "their own account", "logout": "their own account", "change_pas
         "add_comment": "a comment never changes a photo, and the owner gets an alert", "edit_comment": "their own comment",
         "delete_comment": "their own comment",
         **dict.fromkeys(("start_chat", "send_message", "delete_message", "change_chat", "leave_chat"), "messages never change a photo"),
-        "withdraw": "takes back what still waits", "withdraw_album": "takes back what still waits"}
+        "withdraw": "takes back what still waits", "withdraw_album": "takes back what still waits",
+        "withdraw_person": "takes back what still waits"}
 ANSWER_SHOWN = 30 * 24 * 3600  # how long a user is told that the owner decided something else
 
 NEW_PERSON = 900_000_000  # people who are only in a user's own changes get numbers from here on
@@ -48,7 +50,8 @@ def show_own(con, user_id: int, others_like) -> None:
     _own_albums(con, user_id)
     waiting = con.execute("SELECT * FROM suggestions WHERE user_id = ? AND status = 'pending' AND kind IN ('date', 'location', 'description', 'person')"
                           " ORDER BY id", (user_id,)).fetchall()
-    if not waiting:
+    about = con.execute(ABOUT_PEOPLE + "user_id = ? ORDER BY id", (user_id,)).fetchall()
+    if not waiting and not about:
         return
     plain = [row for row in waiting if row["kind"] != "person"]
     if plain:
@@ -64,16 +67,20 @@ def show_own(con, user_id: int, others_like) -> None:
                 con.execute("UPDATE own_photos SET location = ?, location_label = ? WHERE id = ?", (*Library._location_columns(value), row["photo_id"]))
     people, tagged, named = {}, set(), {}  # names in lower case with their number, photos with people, and faces
     fresh = []
+
+    def number(name, new):
+        if name.lower() not in people:
+            known = con.execute("SELECT id FROM people WHERE name = ?", (name,)).fetchone()
+            people[name.lower()] = known["id"] if known else new
+            if not known:
+                fresh.append((new, name))
+        return people[name.lower()]
+
     for row in waiting:
         if row["kind"] != "person":
             continue
         name = json.loads(row["value"])
-        if name.lower() not in people:
-            known = con.execute("SELECT id FROM people WHERE name = ?", (name,)).fetchone()
-            people[name.lower()] = known["id"] if known else NEW_PERSON + row["id"]
-            if not known:
-                fresh.append((NEW_PERSON + row["id"], name))
-        person = people[name.lower()]
+        person = number(name, NEW_PERSON + row["id"])
         tagged.add((row["photo_id"], person))
         face = row["face_id"] and con.execute("SELECT * FROM faces WHERE id = ? AND person_id IS NULL AND NOT hidden", (row["face_id"],)).fetchone()
         if face:
@@ -82,9 +89,27 @@ def show_own(con, user_id: int, others_like) -> None:
                 named.setdefault(other.ref, person)
                 tagged.add((other.photo_id, person))
     tagged = [pair for pair in tagged if not con.execute("SELECT 1 FROM photo_people WHERE photo_id = ? AND person_id = ?", pair).fetchone()]
-    if fresh:
-        _copy(con, "people", None)
+    changed, related = [], []
+    for row in about:
+        value, new = json.loads(row["value"]), NEW_PERSON * 2 + row["id"] * 2
+        if row["kind"] != "family":
+            changed.append((row["kind"], None if value is None else json.dumps(value, ensure_ascii=False) if row["kind"] != "description" else value,
+                            number(row["person"], new)))
+        elif value or all(con.execute("SELECT 1 FROM people WHERE name = ?", (row[key],)).fetchone() for key in ("person", "other")):
+            related.append((number(row["person"], new), number(row["other"], new + 1), value))
+    if fresh or changed:
+        _copy(con, "people", {person for _, _, person in changed})
         con.executemany("INSERT INTO own_people (id, name, description, links) VALUES (?, ?, '', '[]')", fresh)
+        for kind, value, person in changed:
+            con.execute(f"UPDATE own_people SET {kind} = ? WHERE id = ?", (value, person))
+    if related:
+        con.execute("CREATE TEMP TABLE own_family (person_id INTEGER, other_id INTEGER, kind TEXT, PRIMARY KEY (person_id, other_id))")
+        con.execute("INSERT INTO own_family SELECT * FROM main.family")
+        for one, other, kind in related:
+            con.execute("DELETE FROM own_family WHERE person_id = ? AND other_id = ? OR other_id = ? AND person_id = ?", (one, other) * 2)
+            if kind:
+                con.execute("INSERT INTO own_family VALUES (?, ?, ?), (?, ?, ?)", (one, other, kind, other, one, relatives.BACK[kind]))
+        con.execute("CREATE TEMP VIEW family AS SELECT * FROM temp.own_family")
     if tagged:
         con.execute("CREATE TEMP TABLE own_photo_people (photo_id INTEGER, person_id INTEGER)")
         con.executemany("INSERT INTO own_photo_people VALUES (?, ?)", tagged)
@@ -92,11 +117,102 @@ def show_own(con, user_id: int, others_like) -> None:
         _copy(con, "faces", named)
         con.executemany("UPDATE own_faces SET person_id = ? WHERE id = ?", [(person, face) for face, person in named.items()])
     # Only now, as everything above has to read what is final.
-    for table, there in (("photos", plain), ("people", fresh), ("faces", named)):
+    for table, there in (("photos", plain), ("people", fresh or changed), ("faces", named)):
         if there:
             _lay_over(con, table)
     if tagged:
         _lay_over(con, "photo_people", replaces=False)
+
+
+# ---- people --------------------------------------------------------------
+
+ABOUT_PEOPLE = "SELECT * FROM person_changes WHERE status = 'pending' AND "
+
+
+def _same(row) -> tuple[str, list]:
+    """SQL for the changes that are about the same thing as this one. A relationship can be entered at either person."""
+    if row["kind"] != "family":
+        return "kind = ? AND person = ?", [row["kind"], row["person"]]
+    return "kind = 'family' AND (person = ? AND other = ? OR other = ? AND person = ?)", [row["person"], row["other"]] * 2
+
+
+def _final(con, row):
+    """What is saved now for what a change is about."""
+    if row["kind"] == "family":
+        found = con.execute("SELECT kind FROM family WHERE person_id = (SELECT id FROM people WHERE name = ?)"
+                            " AND other_id = (SELECT id FROM people WHERE name = ?)", (row["person"], row["other"])).fetchone()
+        return found["kind"] if found else None
+    person = con.execute("SELECT * FROM people WHERE name = ?", (row["person"],)).fetchone()
+    if row["kind"] == "description":
+        return person["description"] if person else ""
+    return json.loads((person and person[row["kind"]]) or ("[]" if row["kind"] == "links" else "null"))
+
+
+def change_person(con, user_id: int, person: str, kind: str, value, other: str | None = None) -> None:
+    """Keep what a user changed about a person. What puts something back as it is does not have to wait."""
+    change = {"person": person, "kind": kind, "other": other}
+    same, args = _same(change)
+    con.execute(f"DELETE FROM person_changes WHERE status = 'pending' AND user_id = ? AND {same}", (user_id, *args))
+    if value != _final(con, change):
+        text = json.dumps(value, ensure_ascii=False)
+        con.execute("INSERT INTO person_changes (user_id, person, kind, other, value, asked, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (user_id, person, kind, other, text, text, time.time()))
+
+
+def _label(kind: str, value):
+    return dates.label(value) if kind in ("born", "died") else value
+
+
+def people(con, user_id: int) -> list[dict]:
+    """What waits for the owner about people, with what is saved now. Everyone who may see family details sees this."""
+    return [{key: row[key] for key in ("id", "person", "kind", "other", "by")}
+            | {"mine": row["user_id"] == user_id, "value": json.loads(row["value"]), "label": _label(row["kind"], json.loads(row["value"])),
+               "now": _label(row["kind"], _final(con, row))}
+            for row in con.execute(f"SELECT c.*, (SELECT {SHOWN_NAME} FROM users WHERE users.id = c.user_id) AS by"
+                                   " FROM main.person_changes c WHERE status = 'pending' ORDER BY person, id")]
+
+
+def people_answers(con, user_id: int) -> list[dict]:
+    """What a user changed about people and the owner then decided otherwise, for a short note to them."""
+    found = []
+    for row in con.execute("SELECT * FROM person_changes WHERE user_id = ? AND answered_at > ? ORDER BY id", (user_id, time.time() - ANSWER_SHOWN)):
+        same, args = _same(row)
+        asked, kept = json.loads(row["asked"]), _final(con, row)
+        if asked != kept and not con.execute(f"SELECT 1 FROM person_changes WHERE user_id = ? AND id > ? AND {same}", (user_id, row["id"], *args)).fetchone():
+            found.append({key: row[key] for key in ("person", "kind", "other")} | {"asked": _label(row["kind"], asked), "kept": _label(row["kind"], kept)})
+    return found
+
+
+def decide_person(con, row, approve: bool, value) -> None:
+    """Save a change to a person, or something else in its place, or ignore it. Only one answer to the same question can be right."""
+    now, known = time.time(), con.execute("SELECT * FROM people WHERE name = ?", (row["person"],)).fetchone()
+    con.execute("UPDATE person_changes SET status = ?, value = ?, answered_at = ? WHERE id = ?",
+                ("approved" if approve else "declined", json.dumps(value, ensure_ascii=False), now, row["id"]))
+    if not approve:
+        return
+    same, args = _same(row)
+    con.execute(f"UPDATE person_changes SET status = 'declined', answered_at = ? WHERE status = 'pending' AND {same}", (now, *args))
+    if row["kind"] == "family":
+        if row["person"].lower() == row["other"].lower():
+            raise Refused(f"{row['person']} cannot be their own relative.")
+        relatives.set_one(con, row["person"], row["other"], value)
+    elif not known:
+        raise Refused(f"{row['person']} is not known yet. First approve who they are related to.")
+    elif row["kind"] in ("born", "died"):
+        life = {key: json.loads(known[key] or "null") for key in ("born", "died")} | {row["kind"]: value}
+        dates.check_life(**life)
+        con.execute(f"UPDATE people SET {row['kind']} = ? WHERE id = ?", (json.dumps(value) if value else None, known["id"]))
+    else:
+        now = {"description": known["description"], "links": json.loads(known["links"])} | {row["kind"]: value}
+        Library.set_details(con, known["id"], **now)
+    Library._drop_unused_people(con)
+
+
+def renamed(con, old: str, name: str) -> None:
+    """What waits about a person goes along when the owner gives them another name."""
+    for column in ("person", "other"):
+        con.execute(f"UPDATE person_changes SET {column} = ? WHERE {column} = ? AND status = 'pending'", (name, old))
+    con.execute("DELETE FROM person_changes WHERE status = 'pending' AND person = other")
 
 
 # ---- albums --------------------------------------------------------------
