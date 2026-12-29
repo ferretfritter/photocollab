@@ -2,6 +2,17 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.71 (2026-12-29)
+
+### Changed
+- **Previous and Next show the photo almost at once.** PhotoCollab now gets the photos on both sides, with their details, while you
+  look at one. Several quick clicks on Next all count.
+- **Going through the faces to name is faster**, also right after opening a photo. With many named faces, PhotoCollab compared all
+  of them again at each step. Now it remembers the result until something changes.
+- Going back to the photos, choosing one and opening other pages is quicker after you scrolled through thousands of photos.
+- The family tree opens quickly the second time, if no relationships or birth dates changed. With thousands of relatives, every page is a bit
+  quicker too.
+
 ## 0.9.70 (2026-12-29)
 
 ### New

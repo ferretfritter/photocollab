@@ -6,11 +6,11 @@ BACK = {"parent": "child", "child": "parent", "partner": "partner", "sibling": "
         "cousin": "cousin", "friend": "friend"}
 
 
-def family_of(con) -> dict[int, list[dict]]:
-    """Everyone's relationships, by the number of the person, in the order of `BACK`."""
+def family_of(con, who: str = "1") -> dict[int, list[dict]]:
+    """Everyone's relationships, by the number of the person, in the order of `BACK`. `who` is SQL to only get those of some people."""
     found = {}
     for row in con.execute("SELECT person_id, people.id, people.name, kind FROM family JOIN people ON people.id = other_id"
-                           " ORDER BY people.name COLLATE NOCASE"):
+                           f" WHERE {who} ORDER BY people.name COLLATE NOCASE"):
         found.setdefault(row["person_id"], []).append({key: row[key] for key in ("id", "name", "kind")})
     order = list(BACK)
     return {person: sorted(them, key=lambda one: order.index(one["kind"])) for person, them in found.items()}

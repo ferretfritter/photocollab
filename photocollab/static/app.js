@@ -87,7 +87,29 @@ function newPasswordBox(text, props) {
   return { input: box.input, node: h('.stack', {}, box.node, h('.row', {}, make, said)), reset: () => { said.textContent = ''; box.input.type = 'password'; box.input.redrawEye(); } };
 }
 
+// The details of the photos beside the enlarged one, fetched before anyone asks, so that going there does not have to wait.
+// They are only used for a short while, and not after a change, because that can be about any photo.
+const ahead = new Map(), FRESH = 20000;
+function fetchAhead(id) {
+  if (!id || performance.now() - ahead.get(id)?.at < FRESH / 2 || state.library.tasks?.some((task) => !task.said)) return ahead.get(id)?.photo ?? Promise.resolve(null);
+  const one = { at: performance.now(), photo: api('GET', '/photos/' + id).catch(() => null) };
+  ahead.set(id, one);
+  return one.photo;
+}
+
+async function detailsOf(id) {
+  const one = ahead.get(id);
+  ahead.delete(id); // what is shown may be changed, so the next visit needs new ones
+  return (one && performance.now() - one.at < FRESH && await one.photo) || api('GET', '/photos/' + id).catch(() => null);
+}
+
 async function api(method, path, body) {
+  const changes = method !== 'GET' && !path.endsWith('/path');
+  if (changes) ahead.clear();
+  try { return await sendRequest(method, path, body); } finally { if (changes) ahead.clear(); } // also what was fetched meanwhile
+}
+
+async function sendRequest(method, path, body) {
   let response;
   if (method !== 'GET' && !path.endsWith('/path')) $('#toast').replaceChildren(); // its Undo is about to be out of date
   try {
@@ -241,7 +263,7 @@ async function loadTree() {
 async function loadPhoto(id) {
   const request = ++photoRequest;
   state.wanted = id ?? null;
-  const [photo, face, album] = await Promise.all([id ? api('GET', '/photos/' + id).catch(() => null) : null,
+  const [photo, face, album] = await Promise.all([id ? detailsOf(id) : null,
     state.view === 'face' ? api('GET', '/faces/' + state.value).catch(() => null) : null,
     !onAlbum() ? null : id && state.album?.id === +state.value ? state.album : api('GET', '/albums/' + state.value).catch(() => null)]);
   if (request !== photoRequest) return false;
@@ -345,7 +367,7 @@ async function reload(goal = {}) {
 
 async function open(id) {
   if (!await loadPhoto(id)) return;
-  render();
+  if ($('.app')) { renderMain(); renderDetails(); } else render(); // the lists stay as they are
   $('.right').scrollTop = 0;
 }
 
@@ -1816,12 +1838,23 @@ const partOf = (photo, size) => Math.min(1, COPIES[size] / Math.max(photo.width,
 const copyFor = (photo, scale) => (partOf(photo, 'medium') === 1 || scale <= partOf(photo, 'medium') * 1.2 ? 'medium' : partOf(photo, 'large') === 1 || scale <= partOf(photo, 'large') ? 'large' : 'full');
 const fitIn = (stage, photo) => Math.min(stage.clientWidth / photo.width, (stage.clientHeight - LABEL_ROOM) / photo.height, partOf(photo, 'large')) * devicePixelRatio;
 
-// Fetches the next photo when the enlarged one is there, so that Next shows it at once.
-function preload(photo, stage) {
+// Fetches the photos beside the enlarged one when that is there, with their details, so that Next and Previous show them at
+// once. The pictures are kept ready to be drawn, which takes longer than fetching them.
+let ready = [];
+async function preload(photo, stage) {
   if (slow() || !stage.isConnected || !stage.clientWidth) return;
-  const id = onUnnamed() && state.queue ? state.queue[state.queue.indexOf(photo.id) + 1] : state.photos[state.photos.findIndex((p) => p.id === photo.id) + 1]?.id;
-  const next = id && state.photos.find((p) => p.id === id);
-  if (next) new Image().src = copyOf(next, copyFor(next, fitIn(stage, next)));
+  const ids = onUnnamed() && state.queue ? state.queue : state.photos.map((p) => p.id), at = ids.indexOf(photo.id);
+  if (at < 0) return;
+  const beside = await Promise.all([ids[at + 1], ids[at - 1]].map(fetchAhead));
+  if (!stage.isConnected) return;
+  const pictures = beside.filter(Boolean).flatMap((one) => [copyOf(one, copyFor(one, fitIn(stage, one))), `/api/photos/${one.id}/image`]);
+  ready = [...new Set([...pictures, ...ready.map((image) => image.name)])].slice(0, 6).map((url) => {
+    const known = ready.find((image) => image.name === url);
+    if (known) return known;
+    const image = Object.assign(new Image(), { name: url, src: url });
+    image.decode().catch(() => {}); // it is tried again when it is shown
+    return image;
+  });
 }
 
 // An enlarged photo that never needs to scroll, and the bar to zoom it. A photo that is larger than its room can be
@@ -1931,7 +1964,8 @@ function bigView() {
       button('Previous', once(() => open(state.queue[place - 1])), 'button', { disabled: place < 1 }), button('Next', once(nextUnnamed), 'button.primary')), stage, under());
   }
   const step = (by) => async () => {
-    const at = state.photos.findIndex((p) => p.id === state.photo.id), next = state.photos[at + by];
+    // From the one that was asked for last, so that every quick click counts.
+    const at = state.photos.findIndex((p) => p.id === (state.wanted ?? state.photo.id)), next = at >= 0 && state.photos[at + by];
     if (next) await open(next.id);
   };
   const at = state.photos.findIndex((p) => p.id === state.photo.id);
