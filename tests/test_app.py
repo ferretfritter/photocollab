@@ -1381,6 +1381,7 @@ def test_deleting_a_user(site):
     suggest(site.carol, site.first, "date", SUMMER)
     site.carol.post(f"/api/photos/{site.first}/comments", json={"text": "At the lake"})
     album = site.carol.post("/api/albums", json={"name": "Mine"}).json()["id"]
+    assert site.carol.patch(f"/api/albums/{album}", json={"name": "Ours"}).status_code == 200
     chat = site.carol.post("/api/chats", json={"users": [site.users["Ray"]], "text": "See you there"}).json()["id"]
     owner.post(f"/api/users/{carol}/reset")
     assert site.ray.delete(f"/api/users/{carol}").status_code == 403
@@ -1396,7 +1397,10 @@ def test_deleting_a_user(site):
     assert [c["by"] for c in photo["comments"]] == ["Carol"] and [s["by"] for s in photo["suggestions"]] == ["Carol"]
     assert decide(owner, photo["suggestions"][0]).status_code == 200
     albums = {a["id"]: a for a in owner.get("/api/library").json()["albums"]}
-    assert albums[album]["by"] == "Carol" and albums[site.album]["users"] == [site.users["Ray"]]
+    assert albums[album]["by"] == "Carol" and albums[album]["name"] == "Mine"
+    approve_albums(site)  # what they changed before is still decided on
+    albums = {a["id"]: a for a in owner.get("/api/library").json()["albums"]}
+    assert albums[album]["name"] == "Ours" and albums[album]["by"] == "Carol" and albums[site.album]["users"] == [site.users["Ray"]]
     with site.app.state.db.read() as con:
         kept = " ".join(f"{row['before']} {row['after']}" for row in con.execute("SELECT * FROM history WHERE item = 'users'"))
         assert "c@example.com" not in kept and '"Q"' not in kept and "arol" in kept
