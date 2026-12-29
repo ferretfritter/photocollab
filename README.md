@@ -1,8 +1,8 @@
 # PhotoCollab
 
 Label and date old family photos together. The people you invite sign in, add dates
-("summer 1978" is fine), places, names and descriptions, and talk about the photos. The owner approves, edits or disapproves each
-suggestion, and approved ones are written into the photo files.
+("summer 1978" is fine), places, names and descriptions, and talk about the photos. They see their changes at once. The owner approves,
+modifies or ignores each one, and only then is it final and written into the photo files.
 
 The originals are never changed. PhotoCollab reads them from a read-only folder and
 works on its own copies.
@@ -77,8 +77,9 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
   the notes about people are left out of it.
 - Below an enlarged photo is a bar to zoom in. **100%** shows every pixel, and **Fit** the whole photo. While the photo is
   larger than its room, drag it with the mouse to move around. A double click or a pinch on a trackpad also zooms.
-- **Changes to review** holds every photo with a suggestion. Each change can be undone
-  from the message that follows it.
+- **Changes to review** holds every photo and album that a user changed. Choose **Approve**, **Modify** or **Ignore** for each
+  change. What you decide about a photo can be undone from the message that follows it. See
+  [What users change](#what-users-change).
 
 ### Changes to many photos
 
@@ -115,9 +116,24 @@ square, and nothing else in the uploaded file is kept.
 photos, or below them with the fields side by side. Everyone chooses this for themselves.
 
 The owner also gets **Users** there, to add people and choose for each one whether they see all photos or
-only some albums, and whether they can suggest dates, places, names and descriptions, comment, and make their own albums. Others see someone's first and last
+only some albums, and whether they can change dates, places, names and descriptions, comment, and make their own albums. Others see someone's first and last
 name, or the username while those are empty. Only that person and the owner see the rest. PhotoCollab does not
 send any email.
+
+## What users change
+
+A user who changes a date, place, name or description, or an album they made, sees that as done at once, on every page.
+For everyone else nothing changes yet: other users see that the change waits, and the owner finds it under
+**Changes to review**. Nothing is written into a file before the owner approves.
+
+- **Approve** makes the change final for everyone.
+- **Modify** lets the owner correct it first. For an album, the owner can also take over only some of the photos.
+- **Ignore** leaves everything as it was.
+
+If the owner kept something else, the user sees that instead, with a short note that says so for 30 days. Until the owner
+decides, the user can take a change back with **Undo**.
+
+Comments, messages and new albums do not wait for the owner. Changes to an album do.
 
 ### Messages
 
@@ -131,7 +147,7 @@ the server's files could read them.
 
 ## Descriptions and comments
 
-The **description** of a photo is written into its file. The owner edits it, and users can suggest one, which replaces it
+The **description** of a photo is written into its file. The owner edits it. What a user writes replaces it
 once the owner approves.
 
 **Comments** are a conversation about one photo, like text messages. Everyone who can see the photo can read them. They
@@ -173,7 +189,7 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed, but 
   tag others. **Name in all photos instead** names it everywhere. Removing a person with **✕** is also for
   that photo only, and that face is not given the name again.
 - The same person as a child and as an adult is often listed twice. Give both the same name.
-- A user can suggest a name for a face in the albums they see. Approving a name suggested on the
+- A user can name a face in the photos they see. Approving a name suggested on the
   **People** page names every photo, and one suggested inside a photo names only that photo.
 
 Set `FIND_FACES` to `false` to turn this off.

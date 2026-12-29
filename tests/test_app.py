@@ -81,6 +81,14 @@ def decide(client, suggestion, approve=True, value=None):
     return client.post(f"/api/suggestions/{suggestion['id']}/decide", json={"approve": approve, "value": value})
 
 
+def approve_albums(site):
+    """Approve everything that users changed in their albums."""
+    for album in site.owner.get("/api/review/albums").json():
+        one = [album[key]["id"] for key in ("new_name", "new_details", "delete") if album[key]]
+        ids = one + [change["id"] for change in album["add"] + album["remove"]]
+        assert site.owner.post(f"/api/albums/{album['id']}/decide", json={"approve": ids}).status_code == 200
+
+
 def test_import_files_by_date_and_leaves_originals_alone(site):
     paths = {str(p.relative_to(site.library)) for p in site.library.rglob("*") if p.is_file()}
     assert "1981/12/19811225_091500_sc.jpg" in paths
@@ -409,7 +417,8 @@ def test_suggest_and_approve_a_place(site):
     assert suggest(site.owner, site.first, "location", HOUSE).status_code == 404
     seen = detail(site.ray, site.first)
     assert [s["label"] for s in seen["suggestions"]] == ["Dayton, Ohio, United States", "Grandma's house"]
-    assert seen["location"] is None and place_tags(file) == (None,) * 6
+    assert seen["location"]["label"] == "Grandma's house" and place_tags(file) == (None,) * 6  # Ray sees his own
+    assert detail(site.carol, site.first)["location"]["label"] == "Dayton, Ohio, United States" and detail(site.owner, site.first)["location"] is None
     assert site.owner.post(f"/api/photos/{site.first}/approve",
                            json={"ids": [s["id"] for s in seen["suggestions"]]}).status_code == 400
     change = decide(site.owner, seen["suggestions"][0]).json()["change"]
@@ -886,7 +895,7 @@ def test_a_relative_suggests_removing_a_place(site):
     assert suggest(site.carol, site.first, "location", DAYTON).status_code == 200
     assert suggest(site.carol, site.first, "location", None).status_code == 200  # replaces the one before
     [wish] = detail(site.owner, site.first)["suggestions"]
-    assert wish["value"] is None and detail(site.carol, site.first)["location"]
+    assert wish["value"] is None and detail(site.ray, site.first)["location"] and not detail(site.carol, site.first)["location"]
     done = decide(site.owner, wish).json()
     after = detail(site.owner, site.first)
     assert after["location"] is None and after["suggestions"][0]["status"] == "approved"
@@ -1395,7 +1404,9 @@ def test_users_make_albums_of_photos_they_see(site):
     mine = site.carol.post("/api/albums", json={"name": "Best", "add": [site.first, hidden]}).json()["id"]
     address = f"/api/albums/{mine}"
     assert site.carol.patch(address, json={"add": [hidden, site.second], "remove": [site.first]}).status_code == 200
-    assert inside(site.carol, mine) == inside(site.owner, mine) == {site.second}  # the hidden one never got in
+    assert inside(site.carol, mine) == {site.second} and inside(site.owner, mine) == {site.first}  # the hidden one never got in
+    approve_albums(site)
+    assert inside(site.carol, mine) == inside(site.owner, mine) == {site.second}
     assert site.carol.get(f"/api/photos/{hidden}").status_code == 404
     assert albums(site.carol)["Best"]["mine"] and "users" not in albums(site.carol)["Best"] and not albums(site.carol)["Lake"]["mine"]
     assert albums(site.owner)["Best"]["by"] == "Carol" and not albums(site.owner)["Best"]["mine"]
@@ -1417,12 +1428,9 @@ def test_users_make_albums_of_photos_they_see(site):
 
     # What its maker changes later waits for the owner, but not for the maker.
     site.carol.patch(address, json={"name": "Finest"})
-    assert "Finest" in albums(site.carol) and not albums(site.owner)["Finest"]["approved"]
-    assert "Finest" not in albums(site.ray) and inside(site.ray, mine) == set()
-    site.owner.patch(address, json={"name": "Best"})  # only saving who sees it approves
-    assert "Best" not in albums(site.ray)
-    site.owner.patch(address, json={"users": list(site.users.values())})
-    assert albums(site.owner)["Best"]["approved"] and inside(site.ray, mine) == {site.second}
+    assert "Finest" in albums(site.carol) and "Best" in albums(site.owner)
+    assert "Best" in albums(site.ray) and inside(site.ray, mine) == {site.second}
+    assert site.carol.delete(address + "/changes").status_code == 200 and "Best" in albums(site.carol)
 
     site.owner.patch(f"/api/users/{site.users['Carol']}", json={"albums": [mine]})  # nor does one's own album
     assert site.carol.get("/api/library").json()["all"] == 0 and albums(site.carol)["Best"]["count"] == 0
@@ -1430,7 +1438,9 @@ def test_users_make_albums_of_photos_they_see(site):
     site.owner.patch(f"/api/users/{site.users['Carol']}", json={"can_make_albums": False})
     assert site.carol.post("/api/albums", json={"name": "More"}).status_code == site.carol.delete(address).status_code == 403
     site.owner.patch(f"/api/users/{site.users['Carol']}", json={"can_make_albums": True})
-    assert site.carol.delete(address).status_code == 200 and "Best" not in albums(site.owner)
+    assert site.carol.delete(address).status_code == 200 and "Best" not in albums(site.carol)
+    approve_albums(site)
+    assert "Best" not in albums(site.owner)
 
 
 def test_sharing_all_photos_and_users_albums_are_in_the_record(site):
@@ -1571,8 +1581,8 @@ def test_a_suggested_description_replaces_the_old_one(site):
     site.owner.post("/api/photos/change", json={"ids": [site.first], "description": "A lake"})
     suggest(site.carol, site.first, "description", "The lake")
     suggest(site.carol, site.first, "description", "The lake near Dayton")
-    suggest(site.ray, site.first, "description", "Our lake")
     assert suggest(site.ray, site.first, "description", "A lake").status_code == 400  # it says that already
+    suggest(site.ray, site.first, "description", "Our lake")
     assert suggest(site.ray, site.first, "description", " ").status_code == 400
     waiting = detail(site.owner, site.first)["suggestions"]
     assert [s["label"] for s in waiting] == ["The lake near Dayton", "Our lake"]
@@ -1685,6 +1695,8 @@ def test_the_maker_of_an_album_writes_its_details(site):
     album = site.carol.post("/api/albums", json={"name": "Mine", "add": [site.first]}).json()["id"]
     url = f"/api/albums/{album}"
     assert site.carol.patch(url, json={"details": "My favourites"}).status_code == 200
+    assert site.carol.get(url).json()["details"] == "My favourites" and site.owner.get(url).json()["details"] == ""
+    approve_albums(site)
     assert site.ray.get(url).status_code == 404 and comment(site.ray, album, "Hi", place="albums").status_code == 404
     site.owner.patch(url, json={"users": [site.users["Ray"]]})
     assert site.ray.get(url).json()["details"] == "My favourites"
@@ -1692,5 +1704,6 @@ def test_the_maker_of_an_album_writes_its_details(site):
     comment(site.carol, album, "Look", place="albums")
     assert site.ray.get("/api/alerts").json() == {"messages": 0, "comments": 1}
     site.carol.patch(url, json={"details": "Changed"})  # others do not see it until the owner agrees
-    assert site.ray.get(url).status_code == 404 and site.ray.get("/api/alerts").json() == {"messages": 0, "comments": 0}
-    assert site.owner.get(url).json()["details"] == "Changed"
+    assert site.ray.get(url).json()["details"] == site.owner.get(url).json()["details"] == "My favourites"
+    approve_albums(site)
+    assert site.ray.get(url).json()["details"] == "Changed"

@@ -4,7 +4,7 @@ import time
 
 import numpy as np
 
-from photocollab import history, locate
+from photocollab import history, locate, review
 from tests.test_app import comment, detail, suggest
 from tests.test_faces import JUN, MARY, faces, like, site  # noqa: F401
 
@@ -127,6 +127,18 @@ def steps(site):
     yield "set_family", owner, lambda: do(site, owner, "put", f"people/{person('Mary')}/family", {"family": [{"name": "Jun", "kind": "sibling"}]})
     yield "rename_person", owner, lambda: do(site, owner, "patch", f"people/{person('Mary')}", {"name": "Maria"})
     yield "rename_person", owner, lambda: do(site, owner, "patch", f"people/{person('Maria')}", {"name": "Jun"})
+    yield "add_album", carol, lambda: do(site, carol, "post", "albums", {"name": "Mine", "add": [one]})
+    mine = lambda: last(site, "albums")
+    yield "change_album", carol, lambda: do(site, carol, "patch", f"albums/{mine()}", {"name": "Ours", "add": [two], "remove": [one]})
+    yield "withdraw_album", carol, lambda: do(site, carol, "delete", f"albums/{mine()}/changes")
+    yield "change_album", carol, lambda: do(site, carol, "patch", f"albums/{mine()}", {"name": "Ours", "add": [two]})
+    yield "delete_album", carol, lambda: do(site, carol, "delete", f"albums/{mine()}")
+
+    def waiting(*kinds):
+        return [row["id"] for row in rows(site, "SELECT * FROM album_changes WHERE status = 'pending'") if row["kind"] in kinds]
+
+    yield "decide_album", owner, lambda: do(site, owner, "post", f"albums/{mine()}/decide", {
+        "approve": waiting("name", "add"), "ignore": waiting("delete"), "name": "Everyone's"})
     yield "add_album", owner, lambda: do(site, owner, "post", "albums", {"name": "Box 2"})
     yield "change_album", owner, lambda: do(site, owner, "patch", f"albums/{album}", {"name": "Lakes", "add": [three], "remove": [two], "users": []})
     yield "change_user", owner, lambda: do(site, owner, "patch", f"users/{user}", {"albums": [album], "can_comment": False, "all_photos": True, "password": "another one"})
@@ -139,6 +151,12 @@ def steps(site):
     yield "delete_message", owner, lambda: do(site, owner, "delete", f"chats/{group()}/messages/{last(site, 'chat_messages')}")
     yield "change_chat", owner, lambda: do(site, owner, "patch", f"chats/{group()}", {"name": "Summer reunion"})
     yield "leave_chat", owner, lambda: do(site, owner, "post", f"chats/{group()}/leave")
+    yield "login", carol, lambda: do(site, carol, "post", "login", {"username": "Carol", "password": "another one"})  # the owner changed it
+    yield "start_chat", carol, lambda: do(site, carol, "post", "chats", {"users": [1, others[-1]], "name": "Us", "text": "Hi"})
+    yield "send_message", carol, lambda: do(site, carol, "post", f"chats/{group()}/messages", {"text": "Hello?"})
+    yield "delete_message", carol, lambda: do(site, carol, "delete", f"chats/{group()}/messages/{last(site, 'chat_messages')}")
+    yield "change_chat", carol, lambda: do(site, carol, "patch", f"chats/{group()}", {"name": "All of us"})
+    yield "leave_chat", carol, lambda: do(site, carol, "post", f"chats/{group()}/leave")
     yield "event_done", owner, lambda: do(site, owner, "post", "events/done", {"ids": [one, two]})
     yield "event_again", owner, lambda: do(site, owner, "post", "events/again", {"ids": [one, two]})
     yield "delete_photos", owner, lambda: do(site, owner, "post", "photos/delete", {"ids": [one, two]})
@@ -176,6 +194,31 @@ def test_everything_anyone_does_is_kept_and_can_be_taken_back(site, monkeypatch)
         assert changed or kind in ("login", "logout", "download", "find_location", "scan", "retry"), kind
         done.add(kind)
     assert done == set(history.ACTIONS), "add a step above for each new action"
+
+
+def test_nothing_a_user_does_is_final_before_the_owner_approves(site, monkeypatch):
+    """The rule of the owner: everything a user changes waits, except what is in review.FREE."""
+    routes = [route for route in site.app.routes if getattr(route, "methods", None) and route.methods - {"GET", "HEAD"}]
+    name_of = lambda call: getattr(call, "__name__", "")
+    for_all = {name_of(route.endpoint) for route in routes if "owner" not in {name_of(d.call) for d in route.dependant.dependencies}}
+    asked = for_all - history.QUESTIONS - {"setup"}  # the first person who sets up the app is the owner
+    assert asked == review.WAITS | set(review.FREE), "a request that users can do either waits for the owner or is in review.FREE"
+    site.finder.look()
+    own = {"users", "comments", "chats", "chat_users", "chat_messages", "suggestions", "album_changes"}  # a user's account, comments and messages, and what waits
+    tried = set()
+    for kind, client, step in steps(site):
+        if client is not site.carol:
+            if kind not in ("find_location", "find_more_faces", "add_face", "recognize_face", "forget_face", "show_faces"):
+                step()
+            continue
+        before, files = everything(site), {p: p.read_bytes() for p in site.library.rglob("*") if p.is_file()}
+        step()
+        after = everything(site)
+        changed = {table for table in after if after[table] != before[table]}
+        assert not changed - own - ({"albums", "album_photos"} if kind == "add_album" else set()), kind
+        assert files == {p: p.read_bytes() for p in site.library.rglob("*") if p.is_file()}, kind
+        tried.add(kind)
+    assert tried >= asked, "add a step above for each request that users can do"
 
 
 def test_every_request_and_table_is_known(site):
