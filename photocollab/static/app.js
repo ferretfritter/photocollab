@@ -2831,7 +2831,16 @@ function systemDetails() {
 
 function systemSettings() {
   wake?.();
-  return [h('section.card', { id: 'system' }, systemDetails()), mailSection(), guessesSection()];
+  return [h('section.card', { id: 'system' }, systemDetails()), backupSection(), mailSection(), guessesSection()];
+}
+
+// Where everything is kept, and whether the daily copy of the database was made.
+function backupSection() {
+  const { last, error, details } = state.library.backup, readme = h('a', { href: 'https://github.com/ferretfritter/photocollab/blob/main/README.md#backups', target: '_blank', rel: 'noopener' }, 'How to back up, restore or move PhotoCollab');
+  return h('section.card', {}, h('h3', {}, 'Backup'),
+    h('p', {}, 'Everything is in the data folder of the app: the photos in “library”, and all comments, messages, names and other details in “photocollab.db”. To save or move PhotoCollab, stop the app and copy the whole folder.'),
+    error ? h('p.error', { role: 'status' }, error, ' ', details) : h('p.small.muted', { role: 'status' }, last ? `Newest daily copy of the database: ${new Date(last * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}. It is in “backups”.` : 'The first daily copy of the database is not made yet.'),
+    h('p.small.muted', {}, readme));
 }
 
 // Whether links for forgotten passwords go by email.

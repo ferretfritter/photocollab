@@ -53,5 +53,9 @@ class Config:
         return self.data / "cache"
 
     @property
+    def backups(self) -> Path:
+        return self.data / "backups"
+
+    @property
     def database(self) -> Path:
         return self.data / "photocollab.db"

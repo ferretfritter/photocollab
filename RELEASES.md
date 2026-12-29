@@ -2,6 +2,19 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.49 (2026-12-29)
+
+### New
+- PhotoCollab makes a **copy of its database every day**, in the new folder `backups` inside the data folder, and keeps the newest
+  seven. The database holds everything that is not in the photo files, such as comments, messages, users and albums.
+- **Settings > System > Backup** says when the newest copy was made. The [README](README.md#backups) now has steps to back up,
+  restore, and move to another server.
+
+### Changed
+- If the data folder has photos but no database, for example because only part of it was copied, PhotoCollab does not start
+  and the container log says what is missing. Before, it started empty, and could copy the original photos over the ones that
+  you worked on.
+
 ## 0.9.48 (2026-12-29)
 
 ### New
