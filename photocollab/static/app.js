@@ -186,9 +186,11 @@ async function loadPhotos({ more, until, all, count } = {}) {
     photos = photos.concat(result.photos.filter((p) => !known.has(p.id)));
     ({ total, guessed } = result);
   } while (photos.length > before && photos.length < total && (until ? !photos.some((p) => p.id === until) : photos.length < want));
-  const [reviews, personReviews] = onReview() ? await Promise.all([api('GET', '/review/albums'), api('GET', '/review/people')]) : [[], []];
+  const [reviews, personReviews, importReviews] = onReview() ? await Promise.all([api('GET', '/review/albums'), api('GET', '/review/people'), api('GET', '/review/imports')]) : [[], [], []];
+  // The changes in the import that the owner is looking through one by one.
+  const importChanges = importReviews.some((one) => one.id === state.openImport) ? await api('GET', `/review/people?import_id=${state.openImport}`) : [];
   if (request !== listRequest) return false;
-  Object.assign(state, { photos, total, guessed, reviews, personReviews, loading: '' });
+  Object.assign(state, { photos, total, guessed, reviews, personReviews, importReviews, importChanges, loading: '' });
   return true;
 }
 
@@ -653,7 +655,7 @@ function renderMain() {
     main.scrollTop = top;
     return;
   }
-  const count = [onReview() && state.reviews.length > 0 && plural(state.reviews.length, 'album'), onReview() && state.personReviews.length > 0 && plural(state.personReviews.length, 'change to family details', 'changes to family details'), plural(onSimilar() ? Math.max(0, state.total - 1) : state.total, 'photo')].filter(Boolean).join(', '), shown = !state.q && state.view === 'person' && state.library.people.find((p) => p.id === +state.value), life = shown && [shown.born && `born ${shown.born_label}`, shown.died && `died ${shown.died_label}`].filter(Boolean).join(', ');
+  const count = [onReview() && state.reviews.length > 0 && plural(state.reviews.length, 'album'), onReview() && state.personReviews.length > 0 && plural(state.personReviews.length, 'change to family details', 'changes to family details'), onReview() && state.importReviews.length > 0 && plural(state.importReviews.length, 'family tree'), plural(onSimilar() ? Math.max(0, state.total - 1) : state.total, 'photo')].filter(Boolean).join(', '), shown = !state.q && state.view === 'person' && state.library.people.find((p) => p.id === +state.value), life = shown && [shown.born && `born ${shown.born_label}`, shown.died && `died ${shown.died_label}`].filter(Boolean).join(', ');
   const sort = h('select.field', { id: 'sort', onchange: (e) => { state[state.q ? 'searchSort' : 'sort'] = e.target.value; reload(); } }, [...(state.q ? [['match', 'Best match']] : []), ['taken', 'Date taken'], ['added', 'Date added'], ['modified', 'Date modified'], ['name', 'Filename']].map(([value, text]) => h('option', { value, selected: value === sortedBy() }, text)));
   arrange(main, [
     h('.titlebar', {}, h('div', {}, backButton(), h('h2', {}, title()), h('p.muted', {}, album && isOwner() ? `${count}, ${sharedWith(album)}` : album?.by ? `${count}, made by ${album.mine ? 'you' : album.by}` : life ? `${count}, ${life}` : !state.q && state.view === 'unplaced' ? `${count} without a place` : count),
@@ -672,7 +674,7 @@ function renderMain() {
       !onUnnamed() && !onEvent() && !onSimilar() && !onComments() && sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
     !state.q && state.view === 'face' && state.face && !state.face.name ? h('.whois', {}, faceForm(state.face, { everyone: true })) : null,
     onComments() && state.library.albums.some((a) => a.new > 0) ? h('.row.albums-new', {}, state.library.albums.filter((a) => a.new > 0).map((a) => button(`${albumTitle(a)}: ${plural(a.new, 'new comment')}`, async () => { await go('album', a.id); showAlbum(); }))) : null,
-    onReview() && personReviews(), onReview() && albumReviews(), state.selecting ? selectionBar() : null, state.photos.length || (onReview() && state.reviews.length + state.personReviews.length) ? grid() : emptyView()].filter(Boolean));
+    onReview() && importReviews(), onReview() && personReviews(), onReview() && albumReviews(), state.selecting ? selectionBar() : null, state.photos.length || (onReview() && state.reviews.length + state.personReviews.length + state.importReviews.length) ? grid() : emptyView()].filter(Boolean));
   main.scrollTop = top;
 }
 
@@ -1335,9 +1337,25 @@ function albumReview(album) {
 }
 
 // What users changed about people, one card for each person and user.
-function personReviews() {
+// What importing a file added, or would add, in words.
+const importSays = ({ people, links, dates }) => [people && plural(people, 'new person', 'new people'), links && plural(links, 'relationship'), dates && plural(dates, 'birth or death date')].filter(Boolean).join(', ') || 'nothing new';
+
+function importReviews() {
+  const decide = (one, approve) => act(() => api('POST', `/family-tree/imports/${one.id}/decide`, { approve }), ({ skipped }) => (!approve ? 'Ignored. Nothing was changed.'
+    : `Approved.${skipped ? ` ${skipped.toLocaleString()} of the changes ${skipped === 1 ? 'was' : 'were'} left out, because something else is filled in there now.` : ''} You can undo this on the Family tree page, under Import a family tree.`));
+  const look = (id) => attempt(async () => { state.openImport = id; await loadPhotos(); renderMain(); });
+  return state.importReviews.length > 0 && h('.album-reviews', {}, state.importReviews.map((one) => {
+    const open = state.openImport === one.id, some = state.importChanges.slice(0, 200);
+    return h('section.card', {}, h('strong.wrap', {}, `${one.by} imported a family tree`), h('p.wrap', {}, `${one.file}: ${importSays(one)}`),
+      one.left < one.links + one.dates && h('p.small.muted', {}, `${plural(one.left, 'change')} still to answer`),
+      h('.row', {}, button('Approve all', () => decide(one, true), 'button.primary'), button(open ? 'Hide the changes' : 'Look at each change', () => look(open ? null : one.id)), button('Ignore all', () => decide(one, false))),
+      open && h('.import-changes', {}, some.length < state.importChanges.length && h('p.small.muted', {}, `The first ${some.length} of ${state.importChanges.length.toLocaleString()}. The others follow when you have answered these.`), personReviews(some)));
+  }));
+}
+
+function personReviews(changes = state.personReviews) {
   const cards = new Map();
-  for (const change of state.personReviews) { const key = `${change.by}\n${change.person}`; cards.set(key, [...(cards.get(key) || []), change]); }
+  for (const change of changes) { const key = `${change.by}\n${change.person}`; cards.set(key, [...(cards.get(key) || []), change]); }
   return cards.size > 0 && h('.album-reviews', {}, [...cards.values()].map(personReview));
 }
 
@@ -2500,30 +2518,132 @@ function waitingAbout({ waiting = [], answers = [] }) {
 const treeLeft = new Map(); // how far each family was scrolled sideways, to stay there after a change and after Back
 
 function treeView() {
-  const { card, trees, people, friends, also, waiting, answers } = state.tree, who = new Map(people.map((p) => [p.id, p])), name = (id) => who.get(id).name;
+  const { card, trees, people, friends, also, waiting, answers, imports, refused } = state.tree, who = new Map(people.map((p) => [p.id, p])), name = (id) => who.get(id).name;
   const portrait = (p) => (p.face ? h('img', { src: `/api/faces/${p.face}/image`, alt: '', loading: 'lazy' }) : h('span.initial', { 'aria-hidden': 'true' }, [...p.name][0]));
   const inside = (p, more) => [portrait(p), h('strong', {}, p.name), h('span.small.muted', {}, more ?? p.life)];
   const open = (p) => go('person', p.id, [here()]);
   const person = (p, props, more) => h('.tree-person', props, p.count ? h('button.who-is', { type: 'button', title: `See ${plural(p.count, 'photo')} of ${p.name}`, onclick: () => open(p) }, inside(p, more)) : h('.who-is', { title: p.name }, inside(p, more)),
     mayFamily() && button('✎', () => familyDialog(p), 'change-family', { title: `Change the family of ${p.name}`, 'aria-label': `Change the family of ${p.name}` }));
+  // Where the oldest generation is, which would be out of sight in a wide tree otherwise.
+  const middle = ({ people: all, width }) => { const top = all.filter((p) => p.y === all[0].y); return (top.reduce((sum, p) => sum + p.x, 0) / top.length + card.width / 2) / width; };
   const drawing = (tree, at) => {
     const s = (tag, props, ...children) => { const node = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [key, value] of Object.entries(props)) node.setAttribute(key, value); node.append(...children); return node; };
     const box = h('.tree', { tabIndex: 0, role: 'region', 'aria-label': trees.length > 1 ? `Family ${at + 1} of ${trees.length}` : 'Family tree', onscroll: () => treeLeft.set(at, box.scrollLeft / Math.max(1, box.scrollWidth)) },
       h('.tree-drawing', { style: `width: ${tree.width}px; height: ${tree.height}px` },
         s('svg', { width: tree.width, height: tree.height, 'aria-hidden': 'true' }, ...tree.lines.map((d) => s('path', { d })), ...tree.dashed.map((d) => s('path', { d, class: 'dashed' }))),
         tree.people.map(({ id, x, y }) => person(who.get(id), { style: `left: ${x}px; top: ${y}px; width: ${card.width}px; height: ${card.height}px` }))));
-    queueMicrotask(() => { box.scrollLeft = treeLeft.has(at) ? treeLeft.get(at) * box.scrollWidth : (box.scrollWidth - box.clientWidth) / 2; });
+    queueMicrotask(() => { box.scrollLeft = treeLeft.has(at) ? treeLeft.get(at) * box.scrollWidth : middle(tree) * box.scrollWidth - box.clientWidth / 2; });
     return box;
   };
   const friendOf = (id) => 'friend of ' + new Intl.ListFormat('en').format(who.get(id).family.map((one) => one.name));
   const others = also.filter((c) => !(c.kind === 'friend' && (friends.includes(c.one) || friends.includes(c.other))));
   return h('div', {}, h('.titlebar', {}, h('div', {}, h('h2', {}, 'Family tree'), h('p.muted', {}, plural(people.length, 'person', 'people')),
-    people.length > 0 && h('p.small.muted', {}, `Click someone to see their photos${mayFamily() ? ', or ✎ to change their family' : ''}.${trees.some((t) => t.dashed.length) ? ' A dashed line joins relatives where the people between them are not filled in.' : ''}`))),
+    people.length > 0 && h('p.small.muted', {}, `Click someone to see their photos${mayFamily() ? ', or ✎ to change their family' : ''}.${trees.some((t) => t.dashed.length) ? ' A dashed line joins relatives where the people between them are not filled in.' : ''}`)), mayFamily() && button('Import a family tree', importTree)),
+  imports.length + refused.length > 0 && h('.tree-notes', {}, imports.map((one) => h('.row.pending', {}, h('span.wrap', {}, `${one.mine ? 'You' : one.by} imported ${one.file}: ${importSays(one)}. ${isOwner() ? 'Waiting for you.' : 'Waiting for the owner.'}`),
+    isOwner() ? button('Review', () => go('review'), 'link') : one.mine && button('Undo', () => act(() => api('DELETE', `/people/changes/${one.id}?whole=true`), 'Undone.'), 'link'))),
+  refused.map((file) => h('p.small.muted.wrap', {}, `You imported ${file}. The owner did not keep it.`))),
   waiting.length + answers.length > 0 && h('.tree-notes', {}, waitingAbout({ waiting, answers })),
-  !people.length ? h('.empty', {}, h('strong', {}, 'No relationships yet'), h('p.muted', {}, mayFamily() ? 'Open someone on the People page, choose Family, and say who their parents, children or partner are. They then show up here.' : 'They show up here when someone fills them in.'), mayFamily() && button('Go to People', () => go('people'), 'button.primary'))
+  !people.length ? h('.empty', {}, h('strong', {}, 'No relationships yet'), h('p.muted', {}, mayFamily() ? 'Import a family tree from a file, or open someone on the People page, choose Family, and say who their parents, children or partner are.' : 'They show up here when someone fills them in.'), mayFamily() && button('Go to People', () => go('people'), 'button.primary'))
     : trees.map(drawing),
   friends.length > 0 && h('section.tree-more', {}, h('h3', {}, 'Friends'), h('.tree-friends', {}, friends.map((id) => person(who.get(id), { style: `width: ${card.width}px` }, friendOf(id))))),
   others.length > 0 && h('section.tree-more', {}, h('h3', {}, 'Also related'), h('ul', {}, others.map((c) => h('li', {}, isTo(name(c.one), c.kind, name(c.other)))))));
+}
+
+// ---- importing a family tree ----------------------------------------------
+
+function importTree() {
+  const error = h('p.error', { role: 'alert' });
+  const file = h('input', { type: 'file', accept: '.ged,.gedcom', hidden: true, onchange: () => file.files[0] && open(file.files[0]) }); // some phones ignore the kind, and the server checks it
+  const choose = button('Choose a file', () => file.click(), 'button.primary', { style: 'align-self: flex-start' });
+  const open = async (chosen) => {
+    error.textContent = '';
+    choose.disabled = true;
+    choose.textContent = 'Reading the file...';
+    try { importPlan(await api('POST', '/family-tree/file?' + new URLSearchParams({ name: chosen.name }), new Blob([chosen], { type: 'application/octet-stream' }))); }
+    catch (x) { error.replaceChildren(...errorText(x)); }
+    choose.disabled = false;
+    choose.textContent = 'Choose a file';
+    file.value = '';
+  };
+  const box = dialog('Import a family tree', h('p', {}, 'Choose a GEDCOM file, which ends in .ged. Ancestry, MyHeritage and most family tree programs can export one.'),
+    h('p.muted', {}, 'You first see who was found and what would be added. Nothing is saved before you say so.'), choose, file, error,
+    state.tree.undoable.length > 0 && h('section.stack', {}, h('h3', {}, 'Imported before'), h('ul', {}, state.tree.undoable.map((one) => h('li', {}, h('span.grow.wrap', {}, `${one.file}, ${timeOf(one.at)}`, h('br'), h('span.small.muted', {}, `${importSays(one)}, by ${one.by}`)),
+      button('Undo', () => { box.close(); act(() => api('POST', `/family-tree/imports/${one.id}/undo`), 'Undone. What was changed since then was kept.'); }, 'link', { 'aria-label': `Undo the import of ${one.file}` }))))));
+}
+
+// What importing the file would do, where each match can be changed before it is saved.
+function importPlan(plan) {
+  const same = {}, body = h('.stack'), error = h('p.error', { role: 'alert' });
+  let reach = null, turn = 0, busy = false;
+  const send = (what) => api('POST', `/family-tree/${what}`, { token: plan.token, same, reach });
+  const unfold = new Set();
+  const update = async (change) => {
+    const mine = ++turn, before = { same: { ...same }, reach };
+    change();
+    error.textContent = '';
+    try { const next = await send('plan'); if (mine === turn) { Object.assign(plan, next); draw(); } } catch (x) {
+      if (mine !== turn) return;
+      for (const ref of Object.keys(same)) delete same[ref];
+      Object.assign(same, before.same);
+      reach = before.reach;
+      error.replaceChildren(...errorText(x));
+      draw();
+    }
+  };
+  const set = (ref, id) => update(() => { same[ref] = id; });
+  // Who is meant by what was typed: a whole line of the list, or the beginning of only one.
+  const inFile = (typed) => {
+    const text = typed.trim().toLowerCase(), some = text ? plan.everyone.filter(([, label]) => label.toLowerCase().startsWith(text)) : [];
+    return (some.find(([, label]) => label.toLowerCase() === text) ?? (some.length === 1 ? some[0] : []))[0];
+  };
+  const about = (p) => [p.life, p.family].filter(Boolean).join(', ');
+  const here = (p) => [p.life, p.count > 0 && plural(p.count, 'photo')].filter(Boolean).join(', ');
+  const part = (key, heading, note, rows, start = false) => {
+    if (!rows.length) return '';
+    if (start && !unfold.has('-' + key)) unfold.add(key);
+    const node = h('details.import-part', { open: unfold.has(key), ontoggle: () => { unfold.delete(node.open ? '-' + key : key); unfold.add(node.open ? key : '-' + key); } }, h('summary', {}, heading), note && h('p.small.muted', {}, note), h('ul', {}, rows));
+    return node;
+  };
+  const line = (name, detail, ...buttons) => h('li', {}, h('span.grow.wrap', {}, h('strong', {}, name), detail && [h('br'), h('span.small.muted', {}, detail)]), buttons);
+  const adds = (p) => [p.adds.born && `born ${p.adds.born}`, p.adds.died && `died ${p.adds.died}`, p.links && plural(p.links, 'relationship')].filter(Boolean).join(', ');
+  const keeps = (p) => p.keeps.map((k) => ` The file says ${k.kind} ${k.file}. ${k.here ? `${k.here} is kept.` : 'That does not fit with the other date, so it is not used.'}`).join('');
+  const draw = () => {
+    const { left_out: out } = plan, tooMany = plan.new.length > plan.most, nothing = !plan.links && !plan.dates, at = body.closest('dialog')?.scrollTop;
+    const focus = document.activeElement?.id;
+    const left = [out.dates && `${plural(out.dates, 'date')} that cannot be read or only say before or after a year`, out.nameless && `${plural(out.nameless, 'person', 'people')} without a name, such as those the file only calls Living`, out.alone && `${plural(out.alone, 'person', 'people')} without any relationship`, out.far && `${plural(out.far, 'person', 'people')} further away in the family`].filter(Boolean);
+    const unmatched = plan.unmatched.map((p) => line(p.name, here(p), h('input.field', { list: 'in-file', placeholder: 'Type a name from the file', 'aria-label': `Who is ${p.name} in the file?`, onchange: (event) => { const ref = inFile(event.target.value); if (ref) set(ref, p.id); else if (event.target.value.trim()) error.textContent = `${event.target.value.trim()} is not one person in the file. Choose a name from the list below the box.`; } })));
+    body.replaceChildren(...[
+      h('p', {}, `${plan.file} has ${plural(plan.total, 'person', 'people')}. ${plan.same.length ? `${plan.same.length.toLocaleString()} of them ${plan.same.length === 1 ? 'is' : 'are'} in PhotoCollab already.` : 'None of them was found in PhotoCollab for certain.'}`),
+      plan.same.length > 0 && plan.total > 50 && labelled('Bring in', h('select.field', { id: 'reach', onchange: (event) => update(() => { reach = +event.target.value; }) }, [[0, 'Everyone in the file'], [2, 'Family up to grandparents, grandchildren, aunts and uncles of those already here'], [1, 'Only parents, partners, children, brothers and sisters of those already here']].map(([value, text]) => h('option', { value, selected: value === plan.reach }, text)))),
+      part('maybe', `Is this the same person? (${plan.maybe.length})`, 'If you do not answer, they are added as someone new.', plan.maybe.map((p) => line(`${p.name} = ${p.here.name}?`, `In the file: ${about(p) || 'only a name'}. In PhotoCollab: ${here(p.here) || 'only a name'}.`, button('Same person', () => set(p.ref, p.here.id)), button('Someone else', () => set(p.ref, 0)))), true),
+      part('unmatched', `In PhotoCollab, but not found in the file (${plan.unmatched.length})`, 'If someone here has another name in the file, such as Grandma, choose who it is.', unmatched, plan.unmatched.length < 6),
+      part('same', `Already in PhotoCollab (${plan.same.length})`, 'Only what is still empty is filled in, or made more exact.', plan.same.map((p) => line(p.name === p.here.name ? p.name : `${p.name} = ${p.here.name}`, `${about(p) ? about(p) + '. ' : ''}${adds(p) ? `Adds ${adds(p)}.` : 'Adds nothing.'}${keeps(p)}`, button('Not the same', () => set(p.ref, 0), 'link', { 'aria-label': `${p.name} is not ${p.here.name}` })))),
+      part('new', `New people (${plan.new.length.toLocaleString()})`, 'People with the same name get a year behind it, because everyone in PhotoCollab has a name of their own.', plan.new.slice(0, 500).map((p) => line(p.name, about(p), button('Leave out', () => set(p.ref, -1), 'link', { 'aria-label': `Leave out ${p.name}` }))).concat(plan.new.length > 500 ? [h('li.muted', {}, `And ${(plan.new.length - 500).toLocaleString()} more`)] : [])),
+      part('out', `Left out by you (${Object.values(same).filter((id) => id === -1).length})`, '', Object.entries(same).filter(([, id]) => id === -1).map(([ref]) => line(plan.everyone.find(([one]) => one === ref)[1], '', button('Bring in', () => update(() => { delete same[ref]; }), 'link')))),
+      part('other', `Relationships that are kept as they are (${plan.other_links.length})`, '', plan.other_links.map((l) => line(isTo(l.other, l.here, l.person), `The file says: ${isTo(l.other, l.file, l.person)}`))),
+      h('p', {}, h('strong', {}, `This adds ${importSays({ people: plan.new.length, links: plan.links, dates: plan.dates })}.`)),
+      left.length > 0 && h('p.small.muted', {}, `Not brought in: ${left.join('; ')}.`),
+      h('p.small.muted', {}, `Notes, places, marriage dates and pictures in the file are not used. Nothing is written into photos. ${isOwner() ? 'You can undo the import later.' : 'You see it at once, and others when the owner has approved it.'}`),
+      tooMany && h('p.error', {}, `That is too many people to add from one file. ${plan.same.length ? 'Bring in only the closest family.' : `The most is ${plan.most.toLocaleString()}. Say above who someone in PhotoCollab is in the file, and only the family around them is brought in.`}`),
+      error, h('.row', {}, button('Import', save, 'button.primary', { disabled: tooMany || nothing || busy }), button('Choose another file', importTree)),
+      h('datalist', { id: 'in-file' }, plan.everyone.slice(0, 20000).map(([, label]) => h('option', { value: label })))].filter(Boolean));
+    if (at) body.closest('dialog').scrollTop = at;
+    if (focus) document.getElementById(focus)?.focus();
+  };
+  const save = async () => {
+    busy = true;
+    draw();
+    try {
+      const { id } = await send('import');
+      box.close();
+      await refresh();
+      if (isOwner()) toast('The family tree was imported.', () => api('POST', `/family-tree/imports/${id}/undo`)); else toast(SAVED);
+    } catch (x) { busy = false; error.replaceChildren(...errorText(x)); draw(); }
+  };
+  const box = dialog('Import a family tree', body);
+  box.classList.add('import-tree');
+  box.addEventListener('close', () => box.classList.remove('import-tree'), { once: true });
+  draw();
 }
 
 // Whether nothing was filled in about a person but the name. Family can also have been given at the other person.

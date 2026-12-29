@@ -8,6 +8,7 @@ from photocollab import claude, history, review
 from tests.test_app import comment, detail, suggest, tag
 from tests.test_faces import JUN, MARY, faces, like, site  # noqa: F401
 
+TREE = "0 HEAD\n0 @A@ INDI\n1 NAME Tia\n1 BIRT\n2 DATE 1900\n0 @B@ INDI\n1 NAME Mary\n0 @F@ FAM\n1 WIFE @A@\n1 CHIL @B@"
 BOX = {"x": .7, "y": .6, "w": .2, "h": .3}
 
 
@@ -138,6 +139,14 @@ def steps(site):
     for kind in ("born", "links", "family"):
         yield "decide_person", owner, lambda: do(site, owner, "post", f"people/changes/{change(kind)}/decide", {"approve": True})
     yield "decide_person", owner, lambda: do(site, owner, "post", f"people/changes/{change('description')}/decide", {"approve": False})
+    opened = lambda who, name: do(site, who, "post", "family-tree/file", content=TREE.replace("Tia", name))["token"]
+    imported = lambda who, name: do(site, who, "post", "family-tree/import", {"token": opened(who, name)})
+    yield "import_tree", owner, lambda: imported(owner, "Tia")
+    yield "undo_import", owner, lambda: do(site, owner, "post", f"family-tree/imports/{last(site, 'tree_imports')}/undo")
+    yield "import_tree", carol, lambda: imported(carol, "Uma")
+    yield "withdraw_person", carol, lambda: do(site, carol, "delete", f"people/changes/{last(site, 'tree_imports')}?whole=true")
+    yield "import_tree", carol, lambda: imported(carol, "Via")
+    yield "decide_import", owner, lambda: do(site, owner, "post", f"family-tree/imports/{last(site, 'tree_imports')}/decide", {"approve": True})
     yield "rename_person", owner, lambda: do(site, owner, "patch", f"people/{person('Mary')}", {"name": "Maria"})
     yield "rename_person", owner, lambda: do(site, owner, "patch", f"people/{person('Maria')}", {"name": "Jun"})
     yield "add_album", carol, lambda: do(site, carol, "post", "albums", {"name": "Mine", "add": [one]})
@@ -225,7 +234,7 @@ def test_nothing_a_user_does_is_final_before_the_owner_approves(site, monkeypatc
     asked = for_all - history.QUESTIONS - {"setup"}  # the first person who sets up the app is the owner
     assert asked == review.WAITS | set(review.FREE), "a request that users can do either waits for the owner or is in review.FREE"
     site.finder.look()
-    own = {"users", "comments", "chats", "chat_users", "chat_messages", "suggestions", "album_changes", "person_changes"}  # a user's account, comments and messages, and what waits
+    own = {"users", "comments", "chats", "chat_users", "chat_messages", "suggestions", "album_changes", "person_changes", "tree_imports"}  # a user's account, comments and messages, and what waits
     tried = set()
     for kind, client, step in steps(site):
         if client not in (site.carol, None):  # None is someone who is not signed in

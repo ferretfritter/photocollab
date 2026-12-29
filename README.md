@@ -245,6 +245,18 @@ Users see the tree, birth and death dates and notes too, and can change them if 
 waits for the owner, under **Changes to review**. They see everyone in the tree, but only faces from photos they can see.
 To keep all of this from a user, open **Settings > Users** and untick **See the family tree, birth and death dates, and notes**.
 
+#### Import a family tree
+
+**Import a family tree** on the Family tree page reads a GEDCOM file (.ged), which Ancestry, MyHeritage and most family tree
+programs can export. Versions 5.5, 5.5.1 and 7 work, but unzip a .gdz file first. It brings in names, birth and death dates,
+parents, partners and children. Notes, places, marriage dates and pictures are not used, and nothing is written into photos.
+
+You first see who was found in PhotoCollab, who is new and what would be added, and can correct that. Only what is still empty is
+filled in, or made more exact. From a file with more than 500 people, only the family around the people you already have comes in,
+unless you choose everyone. One import can add up to 2,000 people. The same page can undo it later.
+
+What a user imports waits for the owner as one change, under **Changes to review**.
+
 ### People's details
 
 Click a person in a photo, or **Details** on their page, to add a description and links that say exactly who
