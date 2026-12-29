@@ -2,6 +2,13 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.51 (2026-12-29)
+
+### Fixed
+- Dragging the side bar with the details, or the line that resizes it, no longer highlights nearly the whole page. Text
+  such as comments, descriptions and file names can still be selected and copied, and the selection now stays in the part
+  of the page where you started.
+
 ## 0.9.48 (2026-12-29)
 
 ### New

@@ -479,6 +479,19 @@ function sizeSlider() {
   return h('.sizer', {}, h('span.small-photo', { 'aria-hidden': 'true' }), slider, h('span.large-photo', { 'aria-hidden': 'true' }));
 }
 
+// ---- selecting text --------------------------------------------------------
+
+// Dragging the mouse selects text only in the part of the page where the drag started, and only if it started on text or
+// in a field. Otherwise a drag from an empty spot in the details would highlight nearly the whole page. This stays until
+// the next press, because a selection that reaches into another part would be highlighted there as soon as it may be.
+document.addEventListener('pointerdown', (event) => {
+  if (event.pointerType !== 'mouse' || event.button !== 0) return; // a right click may be meant for copying the selection
+  const { target } = event, onText = [...target.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.data.trim());
+  const starts = onText || target.closest('input, textarea, select, img');
+  for (const part of document.querySelectorAll('header, .left, main, .right, dialog')) part.classList.toggle('unselectable', !starts || !part.contains(target));
+  if (!starts && !event.shiftKey) getSelection().removeAllRanges(); // which the browser does not do where nothing can be selected
+}, true);
+
 // ---- the size of the details ----------------------------------------------
 
 // The line between the photos and the details. Dragging it makes the details wider, or higher if they are below the
@@ -520,6 +533,7 @@ function divider() {
   const at = (event) => (isBelow() ? event.clientY : event.clientX);
   const line = h('.divider', { role: 'separator', tabIndex: 0, title: 'Drag to resize, double-click to fit', 'aria-label': 'Size of the photo details',
     onpointerdown: (event) => { if (event.button === 0) { from = { at: at(event), size: now(), moved: false }; line.setPointerCapture(event.pointerId); } },
+    onmousedown: (event) => { if (event.button === 0) { event.preventDefault(); line.focus({ preventScroll: true }); } }, // or Safari selects text while dragging
     onpointermove: (event) => {
       if (!from || (!from.moved && Math.abs(at(event) - from.at) < 3)) return;
       from.moved = true;
