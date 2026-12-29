@@ -30,6 +30,18 @@ def set_family(con, person_id: int, family: dict[str, str]) -> None:
         con.execute("INSERT OR IGNORE INTO family VALUES (?, ?, ?), (?, ?, ?)", (person_id, other, kind, other, person_id, BACK[kind]))
 
 
+def set_one(con, name: str, other: str, kind: str | None) -> None:
+    """Say what `other` is to someone, or with None that they are not related. The rest of their family stays."""
+    con.executemany("INSERT OR IGNORE INTO people (name) VALUES (?)", [(name,), (other,)] if kind else [])
+    ids = [con.execute("SELECT id FROM people WHERE name = ?", (one,)).fetchone() for one in (name, other)]
+    if all(ids):
+        (one,), (two,) = ids
+        con.execute("DELETE FROM family WHERE (person_id = ? AND other_id = ? OR other_id = ? AND person_id = ?) AND kind IS NOT"
+                    " iif(person_id = ?, ?, ?)", (one, two, one, two, one, kind, BACK.get(kind)))
+        if kind:
+            con.execute("INSERT OR IGNORE INTO family VALUES (?, ?, ?), (?, ?, ?)", (one, two, kind, two, one, BACK[kind]))
+
+
 def join_family(con, old: int, new: int) -> None:
     """Give one person's relationships to another, whose own ones are kept."""
     con.execute("UPDATE OR IGNORE family SET person_id = ? WHERE person_id = ? AND other_id != ?", (new, old, new))

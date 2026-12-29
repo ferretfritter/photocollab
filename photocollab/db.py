@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS users (
   first_name TEXT NOT NULL DEFAULT '', middle_name TEXT NOT NULL DEFAULT '', last_name TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL DEFAULT '', picture TEXT,
   can_suggest INTEGER NOT NULL DEFAULT 1, can_comment INTEGER NOT NULL DEFAULT 1,
-  can_make_albums INTEGER NOT NULL DEFAULT 1, all_photos INTEGER NOT NULL DEFAULT 0,
+  can_make_albums INTEGER NOT NULL DEFAULT 1, all_photos INTEGER NOT NULL DEFAULT 0, can_family INTEGER NOT NULL DEFAULT 1,
   deleted REAL); -- when the owner deleted them; see profiles.delete
 CREATE TABLE IF NOT EXISTS user_pictures (
   user_id INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE, image BLOB NOT NULL);
@@ -78,6 +78,14 @@ CREATE TABLE IF NOT EXISTS album_changes (
   photo_id INTEGER REFERENCES photos ON DELETE CASCADE, value TEXT, status TEXT NOT NULL DEFAULT 'pending',
   created_at REAL NOT NULL, answered_at REAL);
 CREATE INDEX IF NOT EXISTS album_changes_album ON album_changes (album_id, status);
+-- What users changed about a person, which waits for the owner; see review.py. The kinds are born, died, description, links,
+-- and family: what `other` is to the person, or null if they are not related. People are kept by name, as the owner may not
+-- have approved yet that someone exists. `value` is what is saved in the end, and `asked` what the user entered.
+CREATE TABLE IF NOT EXISTS person_changes (
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users, person TEXT NOT NULL COLLATE NOCASE, kind TEXT NOT NULL,
+  other TEXT COLLATE NOCASE, value TEXT NOT NULL, asked TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+  created_at REAL NOT NULL, answered_at REAL);
+CREATE INDEX IF NOT EXISTS person_changes_status ON person_changes (status, user_id);
 -- What people say to each other about a photo or an album; see comments.py. No number is used twice, so that `last` in
 -- `comment_reads`, the newest comment that a user has seen there, stays right after one is deleted.
 CREATE TABLE IF NOT EXISTS comments (
@@ -152,7 +160,7 @@ CREATE INDEX IF NOT EXISTS chat_messages_chat ON chat_messages (chat_id, id);
 # Columns added to tables that older versions already made.
 ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "email"), "TEXT NOT NULL DEFAULT ''"),
                    "picture": "TEXT",  # changes with each new picture, so that browsers fetch it
-                   **dict.fromkeys(("can_suggest", "can_comment", "can_make_albums"), "INTEGER NOT NULL DEFAULT 1"),
+                   **dict.fromkeys(("can_suggest", "can_comment", "can_make_albums", "can_family"), "INTEGER NOT NULL DEFAULT 1"),
                    "all_photos": "INTEGER NOT NULL DEFAULT 0",  # sees every photo, not only those in shared albums
                    "deleted": "REAL",
                    "layout": "TEXT NOT NULL DEFAULT 'right'"},  # where a photo's details are: right or below

@@ -129,6 +129,15 @@ def steps(site):
     family = [{"name": "Jun", "kind": "cousin"}, {"name": "Ada", "kind": "child"}]
     yield "set_family", owner, lambda: do(site, owner, "put", f"people/{person('Mary')}/family", {"family": family})
     yield "set_family", owner, lambda: do(site, owner, "put", f"people/{person('Mary')}/family", {"family": [{"name": "Jun", "kind": "sibling"}]})
+    change = lambda kind: rows(site, "SELECT id FROM person_changes WHERE kind = ? ORDER BY id DESC", kind)[0]["id"]
+    yield "set_birth_date", carol, lambda: do(site, carol, "put", f"people/{person('Mary')}/born", {"born": {"k": "year", "y": 1951}})
+    yield "set_death_date", carol, lambda: do(site, carol, "put", f"people/{person('Mary')}/died", {"died": None})
+    yield "set_details", carol, lambda: do(site, carol, "put", f"people/{person('Mary')}/details", {"description": "Aunt Mary", "links": []})
+    yield "set_family", carol, lambda: do(site, carol, "put", f"people/{person('Mary')}/family", {"family": [{"name": "Ida", "kind": "parent"}]})
+    yield "withdraw_person", carol, lambda: do(site, carol, "delete", f"people/changes/{change('died')}")
+    for kind in ("born", "links", "family"):
+        yield "decide_person", owner, lambda: do(site, owner, "post", f"people/changes/{change(kind)}/decide", {"approve": True})
+    yield "decide_person", owner, lambda: do(site, owner, "post", f"people/changes/{change('description')}/decide", {"approve": False})
     yield "rename_person", owner, lambda: do(site, owner, "patch", f"people/{person('Mary')}", {"name": "Maria"})
     yield "rename_person", owner, lambda: do(site, owner, "patch", f"people/{person('Maria')}", {"name": "Jun"})
     yield "add_album", carol, lambda: do(site, carol, "post", "albums", {"name": "Mine", "add": [one]})
@@ -216,7 +225,7 @@ def test_nothing_a_user_does_is_final_before_the_owner_approves(site, monkeypatc
     asked = for_all - history.QUESTIONS - {"setup"}  # the first person who sets up the app is the owner
     assert asked == review.WAITS | set(review.FREE), "a request that users can do either waits for the owner or is in review.FREE"
     site.finder.look()
-    own = {"users", "comments", "chats", "chat_users", "chat_messages", "suggestions", "album_changes"}  # a user's account, comments and messages, and what waits
+    own = {"users", "comments", "chats", "chat_users", "chat_messages", "suggestions", "album_changes", "person_changes"}  # a user's account, comments and messages, and what waits
     tried = set()
     for kind, client, step in steps(site):
         if client not in (site.carol, None):  # None is someone who is not signed in

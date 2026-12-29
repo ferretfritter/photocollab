@@ -134,6 +134,12 @@ def check_life(born: dict | None, died: dict | None) -> None:
         raise BadDate(f"The death date, {label(died)}, is before the birth date, {label(born)}.")
 
 
+def life_label(born: dict | None, died: dict | None) -> str:
+    """The years someone lived, such as 1931 to 2004."""
+    first, last = (("about " if day["k"] in ("about", "range") else "") + str(day["y"]) if day else "" for day in (born, died))
+    return f"{first} to {last}" if first and last else f"born {first}" if first else f"died {last}" if last else ""
+
+
 def span(value: dict) -> tuple[date, date]:
     """The first and last day a date can mean. People do not agree when seasons start, so they get four months."""
     if "first" in value:

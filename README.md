@@ -231,15 +231,26 @@ and the person do not fit.
 In a photo without a date, click a person and enter how old they are. That sets the date, and shows the ages
 of the others. Someone born on March 14, 1950 is 2 from March 1952 to March 1953, so the date is **1952 to 1953**.
 
-Only the owner sees birth dates and ages, and they are never written into photos. Other users can say how old
-someone is in an undated photo, which the owner approves like any other suggestion.
+Birth dates and ages are never written into photos. Users see them unless you turn off family details for them. They can
+say how old someone is in an undated photo, which the owner approves like any other suggestion.
+
+### The family tree
+
+**Family** on someone's page, or ✎ in the tree, says who their parents, children, partner and other relatives are. **Family
+tree** in the left pane then shows everyone, with parents above their children and partners side by side. The face is from the
+newest photo in which it is clear. Relatives who cannot be connected otherwise, such as a cousin without parents, get a dashed
+line and are listed below the tree.
+
+Users see the tree, birth and death dates and notes too, and can change them if they may make changes. Everything they change
+waits for the owner, under **Changes to review**. They see everyone in the tree, but only faces from photos they can see.
+To keep all of this from a user, open **Settings > Users** and untick **See the family tree, birth and death dates, and notes**.
 
 ### People's details
 
 Click a person in a photo, or **Details** on their page, to add a description and links that say exactly who
 they are, such as their page in a family tree. They are written into every photo of that person, in the
-background, and again when you change them. Only the owner sees them in PhotoCollab, but anyone who gets a
-photo file can read them in it.
+background, and again when you change them. Users see them unless you turn off family details for them, and anyone
+who gets a photo file can read them in it.
 
 ### Searching
 

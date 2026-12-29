@@ -12,6 +12,30 @@ The newest release is first. The version that is running is shown at the bottom 
   approximate, and **Change it first** lets you correct it. Nothing is saved before that.
 - Both use the same Anthropic key as **Find location**, and each question is paid from that account.
 
+## 0.9.57 (2026-12-29)
+
+### Changed
+- On a phone, the **Browse** button at the top is now a small side panel icon instead of the word. It still opens the list of
+  albums, years and people.
+
+## 0.9.56 (2026-12-29)
+
+### New
+- **Family tree** in the left pane shows everyone whose relationships were filled in, with parents above their children and
+  partners side by side. Each person has the newest photo in which their face is clear. Click someone to see their photos, or
+  ✎ to change their family. The slider at the bottom makes the tree smaller or larger.
+- Relatives without a line of their own, such as a cousin whose parents are not filled in, get a dashed line and are listed
+  below the tree, and so are friends.
+- **Users now see family details too**: the family tree, birth and death dates, ages in photos, and notes. They can also change
+  them, if they may make changes. They see their changes at once, and nothing is final until you approve, modify or ignore it
+  under **Changes to review**.
+- You can turn this off for each user in **Settings > Users**, with **See the family tree, birth and death dates, and notes**.
+  It is on for everyone at first, also for the users you have now.
+
+### Changed
+- The family tree shows a user everyone in it, also people who are only in photos that this user cannot see. Faces only come
+  from photos they can see.
+
 ## 0.9.55 (2026-12-29)
 
 ### Changed
