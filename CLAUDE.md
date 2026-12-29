@@ -27,4 +27,5 @@
   without asking. `test_nothing_a_user_does_is_final_before_the_owner_approves` checks all of this.
 - The originals are never changed. Everything is done to the copies. The import folder is the only exception: photos in it are
   moved into the library, so that is the only copy. `photocollab/inbox.py` removes a file there only after the library has it on
-  disk and in the database, and never deletes any other file. Photos with `moved` have no original.
+  disk and in the database, and never deletes any other file, except what computers leave in every folder, such as `.DS_Store`,
+  when that is all that is left in a folder that was emptied. Photos with `moved` have no original.

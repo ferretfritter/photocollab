@@ -107,8 +107,9 @@ What happens to each file:
 | A photo that cannot be read, or that PhotoCollab is not allowed to move | Stays where it is, and is listed under the problems with files, with the reason |
 | Any other file, such as a video | Stays where it is |
 
-Folders inside the import folder work too, and dates in their names are used as described under [Dates](#dates). Once empty,
-they are removed after an hour. **Nothing in `Not imported` is ever deleted by PhotoCollab**, so empty it when you like.
+Folders inside the import folder work too, and dates in their names are used as described under [Dates](#dates). A folder that was
+emptied is removed about a minute after the last file or folder arrived in the import folder, so that nothing is removed while you
+are still copying. Hidden files that computers make, such as `.DS_Store` and `Thumbs.db`, go with it. **Nothing in `Not imported` is ever deleted by PhotoCollab**, so empty it when you like.
 
 After a move there is **no untouched original**, as there is for photos in the photo folder. PhotoCollab's file in `library/` is
 the only one, and approved changes such as dates and names are written into it. The picture itself is not changed. Deleting

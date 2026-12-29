@@ -1662,6 +1662,17 @@ def test_accounts_from_before_profiles_keep_working(site):
     assert suggest(carol, site.first, "date", SUMMER).status_code == 200
 
 
+def test_the_time_left_counts_photos_that_are_still_being_copied(site):
+    state = site.app.state
+    for one in (state.library, state.pictures, state.enlarged):
+        one.pace.took.clear()
+        one.pace.took.extend([2] * 5)
+    now = lambda: site.owner.get("/api/library").json()
+    assert now()["scan"]["seconds"] is None and now()["pictures"]["seconds"] == 2 * len(site.ids)
+    state.library.status.update(running=True, done=1, total=4)
+    assert now()["scan"]["seconds"] == 6 and now()["pictures"]["seconds"] == 2 * (len(site.ids) + 3)
+
+
 def test_larger_thumbnails_are_made_ahead(site):
     pictures, cache = site.app.state.pictures, site.data / "cache"
     enlarged = site.app.state.enlarged
@@ -1674,6 +1685,7 @@ def test_larger_thumbnails_are_made_ahead(site):
     pictures.look()
     assert made() == set(site.ids.values()) - {broken}
     assert site.owner.get("/api/library").json()["pictures"]["left"] == 0
+    assert site.owner.get("/api/library").json()["pictures"]["seconds"] == 0
     assert site.owner.get("/api/library").json()["enlarged"]["left"] == len(site.ids)
     enlarged.look()
     assert len(list(cache.glob("*/*-large.webp"))) == len(site.ids) - 1
@@ -1909,3 +1921,18 @@ def test_the_size_of_the_file_is_shown(site):
     assert detail(site.owner, site.first)["bytes"] == detail(site.carol, site.first)["bytes"] == path.stat().st_size
     path.unlink()
     assert detail(site.owner, site.first)["bytes"] is None  # the rest can still be seen
+
+
+@pytest.mark.parametrize("size", [(3000, 2000), (2000, 3000), (700, 500), (4000, 9)])
+def test_a_photo_opened_smaller_looks_the_same(site, tmp_path, size):
+    across = np.linspace(0, 6, size[0]) + np.linspace(0, 4, size[1])[:, None]
+    shades = np.stack([np.sin(across * step) * 100 + 128 for step in (1, 2, 3)], 2).astype(np.uint8)
+    exif = Image.Exif()
+    exif[0x0112] = 6  # it was scanned sideways
+    Image.fromarray(shades).save(site.library / "turned.jpg", quality=95, exif=exif)
+    whole = Image.fromarray(shades).rotate(-90, expand=True)
+    whole.thumbnail((1000, 1000))
+    with Image.open(site.app.state.library.picture(999, "turned.jpg", "medium")) as made:
+        assert made.size == whole.size
+        if min(made.size) > 2:  # WebP itself blurs the colours of a picture this narrow
+            assert np.abs(np.asarray(made.convert("RGB"), int) - np.asarray(whole, int)).mean() < 4

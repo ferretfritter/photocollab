@@ -21,7 +21,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, backup, chats, combine, comments, dates, gedcom, history, imports, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, timeline, tree
+from . import __version__, addresses, auth, background, backup, chats, combine, comments, dates, gedcom, history, imports, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, storage, timeline, tree
 from .claude import Claude
 from .config import Config
 from .contents import ContentFinder
@@ -352,6 +352,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     writer = DetailsWriter(db, library)
     inbox = Inbox(config, db, library)
     copies = backup.Backup(config, db)
+    sizes = storage.Storage(config)
     tiles = "" if config.map_tiles.lower() in ("off", "false", "no", "0") else config.map_tiles
     tile_site = re.match(r"https?://[\w.:-]+", tiles)  # the only other site that the pages may show pictures from
     if tiles and not tile_site:
@@ -385,12 +386,14 @@ def create_app(config: Config | None = None) -> FastAPI:
         threading.Thread(target=background.run, args=([writer], stopping), daemon=True).start()
         threading.Thread(target=background.run, args=([tasks], stopping), daemon=True).start()
         threading.Thread(target=background.run, args=([copies], stopping), daemon=True).start()
+        threading.Thread(target=background.run, args=([sizes], stopping), daemon=True).start()
         threading.Thread(target=background.run, args=([inbox], stopping), daemon=True).start()
         yield
         stopping.set()
 
     app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, dependencies=[Depends(recorded)])
     app.state.claude, app.state.locator, app.state.pictures, app.state.enlarged, app.state.mail = claude, locator, pictures, enlarged, mail
+    app.state.storage = sizes
     app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.events, app.state.writer, app.state.inbox = db, library, finder, contents, events, writer, inbox
 
     @app.exception_handler(Refused)
@@ -739,8 +742,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     # ---- browsing --------------------------------------------------------
 
     @app.get("/api/library")
-    def overview(user=Depends(signed_in)):
-        """Everything the left pane shows."""
+    def overview(details: bool = False, user=Depends(signed_in)):
+        """Everything the left pane shows. With `details` the owner is looking at what PhotoCollab is doing."""
         where, args = visible(user)
         is_owner = user["role"] == "owner"
         with seen_by(user) as con:
@@ -797,19 +800,29 @@ def create_app(config: Config | None = None) -> FastAPI:
             if is_owner:
                 result["deleted"] = con.execute("SELECT count(*) FROM deleted").fetchone()[0]
                 result["quiet"] = con.execute(f"SELECT count(*) FROM faces WHERE quiet AND {UNNAMED}").fetchone()[0]
-                result["scan"], result["inbox"] = library.status, inbox.status
+                coming, until = 0, 0  # photos that are still being copied, and the seconds until they are here
+                for name, one in (("scan", library), ("inbox", inbox)):
+                    status = result[name] = dict(one.status)
+                    left = max(0, status["total"] - status["done"]) if status["running"] else 0
+                    status["seconds"] = one.pace.left(left) if left else None
+                    if left:
+                        coming, until = coming + left, None if None in (until, status["seconds"]) else max(until, status["seconds"])
                 result["only_copies"] = [row[0] for row in con.execute("SELECT id FROM photos JOIN deleted ON photo_id = id WHERE moved")]
                 result["resets"] = con.execute("SELECT count(*) FROM reset_asked").fetchone()[0]
                 result["mail_missing"] = mail.missing()
                 result["backup"] = {**copies.status, "last": copies.last()}
+                result["storage"] = sizes.shown(details)
                 result["claude"] = bool(claude.key)
                 result["failed"], result["version"] = library.failed(con), __version__
                 result["gpu_image"] = processor.made_for_gpu()
                 result["tasks"], result["tasks_error"] = tasks.shown(con), tasks.status if tasks.status["error"] else None
-                result["writer"] = {**writer.status, "left": writer.left(con)}
+                result["writer"] = {**writer.status, "left": (left := writer.left(con)), "seconds": writer.pace.left(left)}
                 result["events"] = len(events.waiting(con)) if events in jobs else None
-                for name, job in (("pictures", pictures), ("enlarged", enlarged), ("finder", finder), ("contents", contents)):
-                    result[name] = {**job.status, "left": job.left(con)} if job in jobs else None
+                shown = {"pictures": pictures, "enlarged": enlarged, "finder": finder, "contents": contents}
+                left = {job: job.left(con) for job in shown.values() if job in jobs}
+                seconds = background.times_left(jobs, left, coming, until)
+                for name, job in shown.items():
+                    result[name] = {**job.status, "left": left[job], "seconds": seconds.get(job)} if job in left else None
         return result
 
     UNNAMED = "person_id IS NULL AND NOT hidden"
