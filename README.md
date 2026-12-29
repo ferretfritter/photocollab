@@ -279,6 +279,16 @@ Users see the tree, birth and death dates and notes too, and can change them if 
 waits for the owner, under **Changes to review**. They see everyone in the tree, but only faces from photos they can see.
 To keep all of this from a user, open **Settings > Users** and untick **See the family tree, birth and death dates, and notes**.
 
+#### Combine duplicates
+
+If someone is in PhotoCollab twice, such as after an import, choose **Combine duplicates** on the Family tree page. It lists people
+whose names and dates are alike, and you can search for anyone else. You see both beside each other and choose which one to keep.
+The other one's photos and named faces move to that one, together with the relationships, dates and notes that only the other one
+has. If both have a different date, you choose the right one. If they are related to the same person in different ways, the
+relationship of the one you keep stays. The name is changed in the photo files too. There is no button to undo this.
+
+A user can do this too, and it then waits for the owner under **Changes to review**.
+
 #### Import a family tree
 
 **Import a family tree** on the Family tree page reads a GEDCOM file (.ged), which Ancestry, MyHeritage and most family tree

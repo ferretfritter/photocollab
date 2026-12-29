@@ -42,8 +42,8 @@ def set_one(con, name: str, other: str, kind: str | None) -> None:
             con.execute("INSERT OR IGNORE INTO family VALUES (?, ?, ?), (?, ?, ?)", (one, two, kind, two, one, BACK[kind]))
 
 
-def join_family(con, old: int, new: int) -> None:
+def join_family(con, old: int, new: int, table: str = "family") -> None:
     """Give one person's relationships to another, whose own ones are kept."""
-    con.execute("UPDATE OR IGNORE family SET person_id = ? WHERE person_id = ? AND other_id != ?", (new, old, new))
-    con.execute("UPDATE OR IGNORE family SET other_id = ? WHERE other_id = ? AND person_id != ?", (new, old, new))
-    con.execute("DELETE FROM family WHERE person_id = ? OR other_id = ?", (old, old))
+    con.execute(f"UPDATE OR IGNORE {table} SET person_id = ? WHERE person_id = ? AND other_id != ?", (new, old, new))
+    con.execute(f"UPDATE OR IGNORE {table} SET other_id = ? WHERE other_id = ? AND person_id != ?", (new, old, new))
+    con.execute(f"DELETE FROM {table} WHERE person_id = ? OR other_id = ?", (old, old))

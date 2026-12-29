@@ -320,6 +320,15 @@ button.who-is:hover { background: var(--tint); }
 .tree-more { margin-top: 22px; }
 .tree-more ul { margin: 8px 0 0; padding-left: 20px; }
 dialog.import-tree { width: min(760px, calc(100vw - 32px)); }
+.same-person { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: none; color: inherit; text-align: left; }
+.same-person:hover { background: var(--soft); }
+.same-half { display: flex; flex: 1 1 0; align-items: center; gap: 10px; min-width: 0; }
+.same-both { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.same-both legend { margin-bottom: 8px; }
+.same-card { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.same-card:has(:checked) { border-color: var(--ink); background: var(--soft); }
+.same-card .avatar { width: 84px; height: 84px; font-size: 32px; }
+.avatar.initial { display: inline-grid; place-items: center; background: var(--soft); color: var(--muted); }
 .import-part { border: 1px solid var(--line); border-radius: 8px; }
 .import-part summary { padding: 11px 14px; font-weight: 600; cursor: pointer; }
 .import-part > p { margin: 0 14px 6px; }
