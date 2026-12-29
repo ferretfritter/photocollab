@@ -258,7 +258,7 @@ Set `FIND_FACES` to `false` to turn this off. Then nobody can be named in photos
 
 ### Birth dates and ages
 
-Click a person in a photo, or **Birth date** on their page, to say when they were born. It can be
+Click a person in a photo, or **Edit** beside the name on their page, to say when they were born. It can be
 approximate. PhotoCollab then shows their age in every dated photo, and "not born yet" where the date
 and the person do not fit.
 
@@ -270,7 +270,7 @@ say how old someone is in an undated photo, which the owner approves like any ot
 
 ### The family tree
 
-**Family** on someone's page, or ✎ in the tree, says who their parents, children, partner and other relatives are. **Family
+**Edit** beside the name on someone's page, or ✎ in the tree, says who their parents, children, partner and other relatives are. **Family
 tree** in the left pane then shows everyone, with parents above their children and partners side by side. The face is from the
 newest photo in which it is clear. Relatives who cannot be connected otherwise, such as a cousin without parents, get a dashed
 line and are listed below the tree.

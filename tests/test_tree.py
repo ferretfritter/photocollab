@@ -198,6 +198,27 @@ def test_a_user_changes_a_person_and_the_owner_decides(site):
     assert not person(site.ray, "Mary")["answers"]
 
 
+def test_everything_about_a_person_is_saved_together(site):
+    tag(site.app.state, site.first, "Mary", "Bob")
+    mary = person(site.owner, "Mary")["id"]
+    put = lambda client, **new: client.put(f"/api/people/{mary}", json=new)
+    known = lambda client: {key: person(client, "Mary")[key] for key in ("born", "died", "description", "links")}
+    year = lambda y: {"k": "year", "y": y}
+    assert put(site.owner, born=year(1900), died=year(1950), description="Baker", links=[TREE], family=[{"name": "Bob", "kind": "child"}]).status_code == 200
+    assert put(site.owner, born=year(1960), died=year(1990)).status_code == 200  # each alone would not fit with what was there
+    first = {"born": year(1960), "died": year(1990), "description": "Baker", "links": [TREE]}
+    assert known(site.owner) == first and family(site, "Mary") == {"Bob": "child"}  # what was left out stays
+    for bad in ({"died": year(1950)}, {"links": ["nothing"]}, {"family": [{"name": "Mary", "kind": "child"}]}):
+        assert put(site.owner, **{"description": "x", "born": year(1961)} | bad).status_code == 400  # and then nothing is saved
+    assert known(site.owner) == first
+    assert put(site.owner, died=None).status_code == 200 and known(site.owner) == first | {"died": None}
+
+    assert put(site.carol, born=year(1959), description="Baker", family=[]).status_code == 200
+    assert set(reviews(site)) == {("born", None), ("family", "Bob")}  # only what is different
+    assert known(site.carol)["born"] == year(1959) and known(site.owner)["born"] == year(1960)
+    assert site.owner.put("/api/people/9999", json={"born": None}).status_code == 404
+
+
 def test_changing_a_person_back_leaves_nothing_to_review(site):
     tag(site.app.state, site.first, "Mary", "Bob")
     mary, bob = (person(site.owner, name)["id"] for name in ("Mary", "Bob"))

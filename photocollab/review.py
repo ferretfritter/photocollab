@@ -12,7 +12,8 @@ from .library import Library, Refused
 from .profiles import SHOWN_NAME
 
 # What users can do that waits for the owner, by the name of the function in main.py.
-WAITS = {"suggest", "change_album", "delete_album", "set_birth_date", "set_death_date", "set_details", "set_family", "combine_people", "import_tree",
+WAITS = {"suggest", "change_album", "delete_album", "edit_person", "set_birth_date", "set_death_date", "set_details", "set_family", "combine_people",
+         "import_tree",
          "add_event", "change_event", "delete_event"}
 # What they can do without that, and why. The owner decides on what is added here.
 FREE = {"login": "their own account", "logout": "their own account", "change_password": "their own account",
