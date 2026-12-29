@@ -103,6 +103,15 @@ def test_import_files_by_date_and_leaves_originals_alone(site):
     assert before == {p: (p.read_bytes(), p.stat().st_mtime) for p in site.source.rglob("*") if p.is_file()}
 
 
+def test_a_decade_shows_the_photos_of_all_its_years(site):
+    names = lambda who, value: [p["name"] for p in who.get("/api/photos", params={"view": "decade", "value": value}).json()["photos"]]
+    for photo, year in ((site.first, 1980), (site.second, 1989), (site.ids["again.jpg"], 1990)):
+        site.owner.post("/api/photos/change", json={"ids": [photo], "date": {"k": "year", "y": year}})
+    assert [name[:4] for name in names(site.owner, 1980)] == ["1980", "1981", "1989"]
+    assert [name[:4] for name in names(site.owner, 1990)] == ["1990"] and names(site.owner, 1970) == names(site.owner, "") == []
+    assert [name[:4] for name in names(site.carol, 1980)] == ["1980", "1989"]  # only what is shared with her
+
+
 def test_suggest_approve_and_undo(site):
     assert suggest(site.carol, site.first, "date", SUMMER).status_code == 200
     suggest(site.ray, site.first, "date", {"k": "month", "y": 1979, "m": 7})
