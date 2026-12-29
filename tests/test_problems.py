@@ -10,7 +10,7 @@ from photocollab import metadata, problems
 from photocollab.config import Config
 from photocollab.main import create_app
 
-from .test_app import detail, make_photo, site  # noqa: F401
+from .test_app import detail, make_photo, site, tag  # noqa: F401
 
 
 def failed(site):
@@ -84,7 +84,7 @@ def test_a_photo_of_a_task_says_exactly_why(site, monkeypatch):
     def slow(*_, **__):
         raise subprocess.TimeoutExpired("exiftool", 120)
     monkeypatch.setattr(metadata, "write", slow)
-    task = site.owner.post("/api/tasks/change", json={"ids": [site.first, site.second], "add_person": "Mary"}).json()["task"]
+    task = site.owner.post("/api/tasks/change", json={"ids": [site.first, site.second], "description": "x"}).json()["task"]
     site.app.state.tasks.look()
     (now,) = site.owner.get("/api/library").json()["tasks"]
     assert now["failed"] == 2 and site.owner.get(f"/api/problems?task={task}").json()["files"] == now["problems"]
@@ -97,7 +97,7 @@ def test_a_photo_of_a_task_says_exactly_why(site, monkeypatch):
 
 
 def test_people_that_were_not_written_say_exactly_why(site, monkeypatch):
-    site.owner.post("/api/photos/change", json={"ids": [site.first], "add_person": "Mary"})
+    tag(site.app.state, site.first, "Mary")
     mary = site.owner.get("/api/library").json()["people"][0]["id"]
     site.owner.put(f"/api/people/{mary}/details", json={"description": "Baker", "links": []})
 

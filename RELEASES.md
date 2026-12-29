@@ -2,6 +2,15 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.55 (2026-12-29)
+
+### Changed
+- People are now named only by their faces. **Tag person** for selected photos and **Add a person** in the details are gone.
+  Click a face to say who it is. For a face that was not found, the owner can choose **Draw a frame around a missing face** in
+  the details.
+- Names that are already on photos stay, also those without a face, and the owner can still take them off with **✕**. Names
+  without a face that users suggested before this version can still be approved or ignored.
+
 ## 0.9.54 (2026-12-29)
 
 ### New

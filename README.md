@@ -65,7 +65,7 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
   its maker changes it, the others do not see it until the owner saves its **Album settings** again.
 - To choose several photos, hold Command on a Mac, or Ctrl on Windows and Linux, and click them. With Shift, a click
   chooses everything in between. **Select** does the same without a key.
-- While photos are selected, the details show what can be changed in all of them together: date, place, people, album
+- While photos are selected, the details show what can be changed in all of them together: date, place, album
   and deleting. **Cancel selection** above the photos brings back the details of one photo.
 - The slider at the bottom right of the photos makes the thumbnails smaller or larger. Each browser remembers its size.
 - The details of a photo always keep their place beside the photos, so that the thumbnails do not move when you choose a
@@ -83,7 +83,7 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
 
 ### Changes to many photos
 
-Setting the place, date or person of many photos, editing a place, renaming a person, naming a face everywhere and
+Setting the place or date of many photos, editing a place, renaming a person, naming a face everywhere and
 deleting for good are done by the server. You can go on or close the page, and it also goes on after a restart. The lower
 left shows how far it is, with **Stop**, and then what was done, with **Undo** where that is possible. If something goes
 wrong with a photo, the others are still done, and **Why?** says which photo it was and lets you try again.
@@ -187,6 +187,7 @@ delete anyone's. Click the heading **Comments** to close the section and save sp
 PhotoCollab looks for faces in every photo by itself, on your own server, a fraction of a
 second per photo. Nothing is sent anywhere, and no graphics card is needed, but [one can help](#using-an-nvidia-graphics-card).
 
+- People are named only by their faces: click a face in a photo and say who it is.
 - **Faces to name** lists people without a name, those in the most photos first. Naming a face names
   that person in every photo where they are recognized, and in new photos later. Undo takes it all back.
 - If it is less sure, it asks, for example **Mary?**, and nothing is written until you agree. The green
@@ -213,13 +214,13 @@ second per photo. Nothing is sent anywhere, and no graphics card is needed, but 
   those with a suggested name first. **Next** skips a photo until another time, and for a stranger, click
   **Who is this?** in the details and then **Don't ask again**.
 - Naming or changing a face inside a photo changes only that photo, and the app never uses that face to
-  tag others. **Name in all photos instead** names it everywhere. Removing a person with **✕** is also for
+  name others. **Name in all photos instead** names it everywhere. Removing a person with **✕** is also for
   that photo only, and that face is not given the name again.
 - The same person as a child and as an adult is often listed twice. Give both the same name.
 - A user can name a face in the photos they see. Approving a name suggested on the
   **People** page names every photo, and one suggested inside a photo names only that photo.
 
-Set `FIND_FACES` to `false` to turn this off.
+Set `FIND_FACES` to `false` to turn this off. Then nobody can be named in photos that have no faces yet.
 
 ### Birth dates and ages
 
@@ -403,7 +404,7 @@ JPEG, PNG, TIFF, WebP, HEIC, GIF and BMP are supported. GIF gets only the XMP ta
 BMP cannot hold any, so its details go in an `.xmp` file beside it.
 
 What a file already said in `PersonInImageWDetails` is kept, beside or together with yours, unless you take that
-person off the photo. Names in it are tagged when a photo is copied in.
+person off the photo. Names in it are put on the photo when it is copied in, also without a face.
 
 The same goes for boxes in `RegionInfo`. A box around the same face, or with the same name, is replaced by yours. Boxes are
 measured in the photo as it is stored in the file, before its orientation tag turns it, which is how other programs read

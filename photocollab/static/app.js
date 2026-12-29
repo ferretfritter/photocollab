@@ -1552,7 +1552,6 @@ function selectedDetails() {
   if (!isOwner()) return [top, h('.fields', {}, albumPart)];
   return [top, h('.fields', {},
     section('Date taken', button('Set date', () => bulkDate(ids, given, start))),
-    section('People', button('Tag person', () => bulkPerson(ids, given))),
     section('Place', button('Set place', () => bulkPlace(ids, given)), button('Remove place', (e) => removePlaces(ids, given, e.target))),
     albumPart,
     section('Delete', button(`Delete ${many}`, () => deleteDialog(count, async () => done(...await deletePhotos(ids))), 'button.danger')))];
@@ -2246,7 +2245,7 @@ const wouldFile = (photo) => async (value) => 'Files as ' + (await api('POST', `
 function reviewSection(photo, pending) {
   const others = (s) => (photo.faces.find((f) => f.id === s.face && !f.name)?.photos ?? 1) - 1;
   const decide = (s, approve, value) => act(() => api('POST', `/suggestions/${s.id}/decide`, { approve, value }), (r) => (approve
-    ? s.kind === 'date' || s.kind === 'age' ? `Approved. Saved as ${r.path}.` : s.kind === 'location' ? (value ?? s.value ? 'Approved. The place is saved to the photo.' : 'Approved. The place was removed.') : s.kind === 'person' ? 'Approved. The person is tagged in the photo.' : 'Approved. The description is saved to the photo.'
+    ? s.kind === 'date' || s.kind === 'age' ? `Approved. Saved as ${r.path}.` : s.kind === 'location' ? (value ?? s.value ? 'Approved. The place is saved to the photo.' : 'Approved. The place was removed.') : s.kind === 'person' ? 'Approved. The name is saved to the photo.' : 'Approved. The description is saved to the photo.'
     : 'Ignored. The photo was not changed.'));
   const card = (s) => {
     const head = h('p.small.muted.row', {}, s.face && faceImage(s.face), `${s.by} ${{ date: 'set the date', age: 'said how old someone is', location: s.value ? 'set the place' : 'removed the place', person: 'tagged a person', description: 'wrote a description' }[s.kind]}`);
@@ -2416,19 +2415,20 @@ function personCard(photo, name) {
     button(`See all photos of ${name} (${person.count.toLocaleString()})`, () => go('person', person.id), 'link', { style: 'align-self: flex-start' }));
 }
 
+// People are only named by their faces, so for a face that was not found this opens the photo to draw a frame there.
+const drawInBig = async () => { await showBig(state.photo.id); $('.big .missing button')?.click(); };
+
 function peopleSection(photo, pending) {
-  const input = state.edit?.person && nameInput({ id: 'person', required: true });
-  const save = (event) => { event.preventDefault(); return isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], add_person: input.value }), 'Saved to the photo.') : act(() => api('POST', `/photos/${photo.id}/suggestions/person`, { value: input.value }), SAVED); };
   const faceOf = (name) => photo.faces.find((f) => f.name === name), facesOf = (name) => photo.faces.filter((f) => f.name === name).map((f) => f.id).join(' '), unnamed = photo.faces.filter((f) => !f.name && maySuggest()), chosen = unnamed.find((f) => f.id === state.edit?.face);
-  if (input || chosen) setTimeout(() => (input || $('#face-name'))?.focus());
+  if (chosen) setTimeout(() => $('#face-name')?.focus());
   return h('section', {}, h('h3', {}, 'People'),
     h('.row', {}, photo.people.map((name) => h('span.person', { 'data-face': facesOf(name) || null }, faceOf(name) && faceImage(faceOf(name).id), button([name, photo.ages?.[name] && h('span.small.muted', {}, `, ${photo.ages[name]}`), h('span.open', { 'aria-hidden': 'true' })], () => edit(state.edit?.who === name ? null : { who: name }), '', { 'aria-expanded': String(state.edit?.who === name) }),
       isOwner() && button('✕', () => act(() => api('POST', '/photos/change', { ids: [photo.id], remove_person: name }), `${name} was removed from this photo.`), '', { 'aria-label': `Remove ${name}` }))),
       unnamed.filter((f) => f !== chosen).map((f) => h('span.person.unnamed', { 'data-face': f.id }, faceImage(f.id), button(f.guess ? `${f.guess}?` : 'Who is this?', () => edit({ face: f.id }), ''), f.guess && yesOrNo(f, false)))),
-    photo.people.includes(state.edit?.who) && personCard(photo, state.edit.who), isOwner() && !state.edit?.who && !chosen && !input && moreAboutThem(photo), chosen && faceForm(chosen, { cancel: () => edit(null) }),
+    photo.people.includes(state.edit?.who) && personCard(photo, state.edit.who), isOwner() && !state.edit?.who && !chosen && moreAboutThem(photo), chosen && faceForm(chosen, { cancel: () => edit(null) }),
     waitingFor(photo, pending, 'person', (s) => s.label, true), waitingFor(photo, pending, 'age', (s) => s.label, true),
-    input ? h('form.stack', { onsubmit: save }, labelled('Who is in this photo?', input), h('.row', {}, h('button.button.primary', { type: 'submit' }, 'Save name'), button('Cancel', () => edit(null))))
-      : maySuggest() && button(photo.people.length ? 'Add someone else' : 'Add a person', () => edit({ person: true }), 'link', { style: 'align-self: flex-start' }));
+    !photo.people.length && !photo.faces.length && h('p.muted', {}, 'No faces found in this photo.'),
+    isOwner() && state.library.finder && !photo.deleted && button('Draw a frame around a missing face', drawInBig, 'link', { style: 'align-self: flex-start' }));
 }
 
 function descriptionSection(photo, pending) {
@@ -2690,8 +2690,6 @@ function removePlaces(ids, given, pressed) {
   pressed.disabled = true;
   return attempt(async () => { await startTask('change', { ids, clear_location: true }); given(); }).finally(() => { pressed.disabled = false; });
 }
-
-const bulkPerson = (ids, given) => ask(`Tag someone in ${plural(ids.length, 'photo')}`, 'Name', '', 'Save to photos', async (name) => { await startTask('change', { ids, add_person: name }); given(); }, nameInput);
 
 async function loadNames() {
   const users = await api('GET', '/users');
