@@ -2,6 +2,13 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.72 (2026-12-29)
+
+### Changed
+- **History says for every action who did it**, also for your own.
+- The window "What PhotoCollab is doing" only shows work that is going on or that something went wrong with. What was done is only
+  in **History**.
+
 ## 0.9.71 (2026-12-29)
 
 ### Changed
