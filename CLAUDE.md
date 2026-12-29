@@ -25,4 +25,6 @@
   The owner of this repository decided what does not have to wait: comments, messages between users, and making a new album.
   Changing an album does wait. Those, a user's own account and taking back one's own change are in `FREE`. Add nothing to it
   without asking. `test_nothing_a_user_does_is_final_before_the_owner_approves` checks all of this.
-- The originals are never changed. Everything is done to the copies.
+- The originals are never changed. Everything is done to the copies. The import folder is the only exception: photos in it are
+  moved into the library, so that is the only copy. `photocollab/inbox.py` removes a file there only after the library has it on
+  disk and in the database, and never deletes any other file. Photos with `moved` have no original.

@@ -51,7 +51,7 @@ ACTIONS = {
 # These requests only work something out or remember what was read, and change nothing for others.
 QUESTIONS = {"would_be", "find_address", "comments_seen", "read_messages", "look_at_reset", "test_mail"}
 # What the app does by itself.
-BY_ITSELF = {"import": "Copied in photos and read their files", "faces": "Found and recognized faces", "app": "Something else"}
+BY_ITSELF = {"import": "Copied or moved in photos and read their files", "faces": "Found and recognized faces", "app": "Something else"}
 
 # The tables whose changes are kept, with the columns that are not: those that follow from others, and technical ones.
 KEPT = {"users": {"created_at"}, "people": set(), "photo_people": set(), "family": set(), "albums": {"created_at"},
@@ -59,7 +59,7 @@ KEPT = {"users": {"created_at"}, "people": set(), "photo_people": set(), "family
         "face_rejects": set(), "event_answers": set(),
         "chats": {"created_at"}, "chat_users": {"read_id"}, "chat_messages": {"at"},
         "photos": {"sha256", "name", "width", "height", "date_label", "taken", "year", "added_at", "modified_at", "location_label",
-                   "location_checked", "unwritten", "replacing"},
+                   "location_checked", "unwritten", "replacing", "moved"},
         "faces": {"score", "look", "turn", "unseen"}}
 # The others: who is signed in, pictures of users, what the jobs have done, and what is only there for a while.
 NOT_KEPT = {"sessions", "reset_links", "reset_asked", "user_pictures", "seen_files", "erased", "changes", "tasks", "task_items", "face_scans", "contents", "errors",

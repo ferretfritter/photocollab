@@ -1525,7 +1525,7 @@ async function choose(id, event) {
 
 function deleteDialog(count, remove) {
   const what = count === 1 ? 'this photo' : plural(count, 'photo');
-  const box = dialog(`Delete ${what}?`, h('p', {}, `${count === 1 ? 'It moves' : 'They move'} to Recently deleted, where you can restore ${count === 1 ? 'it' : 'them'}. The original${count === 1 ? ' stays' : 's stay'} in your photo folder.`),
+  const box = dialog(`Delete ${what}?`, h('p', {}, `${count === 1 ? 'It moves' : 'They move'} to Recently deleted, where you can restore ${count === 1 ? 'it' : 'them'}. No file is removed until you delete it for good there.`),
     h('.row', {}, button('Delete', () => { box.close(); return attempt(remove); }, 'button.danger'), button('Cancel', () => box.close())));
 }
 
@@ -1546,7 +1546,7 @@ async function restorePhotos(ids) {
 }
 
 function eraseDialog(ids, given) {
-  const many = ids.length > 1, error = h('p.error', { role: 'alert' });
+  const many = ids.length > 1, error = h('p.error', { role: 'alert' }), only = ids.filter((id) => state.library.only_copies.includes(id)).length;
   const sure = button(`Delete ${many ? plural(ids.length, 'photo') : 'it'} for good`, async () => {
     sure.disabled = true;
     try {
@@ -1556,7 +1556,8 @@ function eraseDialog(ids, given) {
     } catch (x) { error.replaceChildren(...errorText(x)); sure.disabled = false; }
   }, 'button.danger');
   const box = dialog('Delete for good?', h('p', {}, `${many ? `These ${plural(ids.length, 'photo')}` : 'This photo'} and all names, dates and comments on ${many ? 'them' : 'it'} will be removed from PhotoCollab. This cannot be undone.`),
-    h('p.muted', {}, `The original${many ? 's stay' : ' stays'} in your photo folder, and will not be copied in again.`), error, h('.row', {}, sure, button('Cancel', () => box.close())));
+    only > 0 && h('p.error', {}, only === ids.length ? `${many ? 'These photos' : 'This photo'} came from the import folder, so there is no original in your photo folder. The photo file${many ? 's' : ''} will be gone.` : `${only.toLocaleString()} of them came from the import folder, so there is no original in your photo folder. Those photo files will be gone.`),
+    only < ids.length && h('p.muted', {}, `${only ? 'The originals of the others stay' : `The original${many ? 's stay' : ' stays'}`} in your photo folder, and will not be copied in again.`), error, h('.row', {}, sure, button('Cancel', () => box.close())));
 }
 
 function stopSelecting() {
@@ -2804,7 +2805,7 @@ function fileSection(photo) {
   const at = (seconds) => new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   const megabytes = photo.bytes / 1e6, digits = megabytes < 1 ? 2 : 1;
   const facts = [['Image size', `${photo.width} × ${photo.height} pixels`], photo.bytes !== null && ['File size', `${megabytes.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })} MB`],
-    ['Added', at(photo.added_at)], ['Modified', at(photo.modified_at)], isOwner() && ['Original', photo.original, 'This file is never changed'], ['Modified', `${photo.folder}/${photo.name}`, 'The copy that PhotoCollab changes']].filter(Boolean);
+    ['Added', at(photo.added_at)], ['Modified', at(photo.modified_at)], isOwner() && [photo.moved ? 'Imported as' : 'Original', photo.original, photo.moved ? 'It was moved in from the import folder' : 'This file is never changed'], ['Modified', `${photo.folder}/${photo.name}`, photo.moved ? 'The file that PhotoCollab changes' : 'The copy that PhotoCollab changes']].filter(Boolean);
   return h('section.file', {}, h('h3', {}, 'File'), h('dl.facts', {}, facts.map(([name, value, about]) => [h('dt', {}, name), h('dd', { title: about }, value)])));
 }
 
@@ -3084,7 +3085,16 @@ function systemDetails() {
 
 function systemSettings() {
   wake?.();
-  return [h('section.card', { id: 'system' }, systemDetails()), backupSection(), mailSection(), guessesSection()];
+  return [h('section.card', { id: 'system' }, systemDetails()), importSection(), backupSection(), mailSection(), guessesSection()];
+}
+
+// Where photos can be put to have them moved in.
+function importSection() {
+  const { folder, usual } = state.library.inbox, readme = h('a', { href: 'https://github.com/ferretfritter/photocollab/blob/main/README.md#the-import-folder', target: '_blank', rel: 'noopener' }, 'How to choose another folder');
+  return h('section.card', {}, h('h3', {}, 'Import folder'),
+    h('p', {}, usual ? 'Put photos in “import” inside the data folder of the app, and PhotoCollab moves them in by itself.' : `Put photos in the folder that is connected to ${folder} in the settings of the app on your server, and PhotoCollab moves them in by itself.`,
+      ' They are gone from that folder afterwards, so PhotoCollab then has the only copy.'),
+    h('p.small.muted', {}, readme));
 }
 
 // Where everything is kept, and whether the daily copy of the database was made.
@@ -3193,12 +3203,16 @@ const runsOn = (processor) => processor && (processor.gpu ? `Runs on the GPU, ${
 
 // The work PhotoCollab does by itself. `part` is how much is done, from 0 to 1.
 function tasks() {
-  const { scan, pictures, enlarged, contents, finder, writer, all } = state.library;
+  const { scan, inbox, pictures, enlarged, contents, finder, writer, all } = state.library;
   const list = state.again.map((one) => ({ name: 'Looking again for faces', now: 'Looking again for faces', job: { running: !one.result, file: one.name }, part: one.result ? 1 : null, result: one.result, photo: one.name, detail: [one.result && `${one.name}: ${one.result}`] }));
   list.push({ name: 'Copying photos', now: scan.step, job: scan, part: !scan.running ? 1 : scan.total ? scan.done / scan.total : null,
     detail: [scan.running && scan.total > 0 && `${scan.done.toLocaleString()} of ${plural(scan.total, 'new photo')} looked at`, (scan.running || scan.added > 0) && `${scan.added.toLocaleString()} copied`,
       scan.done > scan.added + scan.problems && `${(scan.done - scan.added - scan.problems).toLocaleString()} skipped as exact copies of others`,
       scan.problems > 0 && `${plural(scan.problems, 'file')} could not be read`, scan.note, !scan.running && scan.finished_at && `Last checked ${new Date(scan.finished_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`] });
+  list.push({ name: 'Import folder', now: 'Moving photos in', job: inbox, part: inbox.running ? inbox.done / inbox.total : 1,
+    detail: [inbox.running && `${inbox.done.toLocaleString()} of ${plural(inbox.total, 'new photo')} looked at`, inbox.moved > 0 && `${plural(inbox.moved, 'photo')} moved in since PhotoCollab started`,
+      inbox.aside > 0 && `${plural(inbox.aside, 'file')} in “Not imported” inside the import folder, because PhotoCollab has or had the same photo`,
+      inbox.others > 0 && `${plural(inbox.others, 'file')} left in the import folder, because PhotoCollab cannot open that kind`, !inbox.running && !inbox.moved && 'Photos that you put there are moved in by themselves'] });
   for (const [job, name] of [[pictures, 'Preparing larger thumbnails'], [contents, 'Learning what photos show'], [finder, 'Finding faces'], [enlarged, 'Preparing enlarged photos']]) {
     if (job) list.push({ name, now: name, job, part: all ? Math.max(0, 1 - job.left / all) : 1, detail: [`${(all - job.left).toLocaleString()} of ${plural(all, 'photo')} done`, runsOn(job.processor)] });
   }
@@ -3297,7 +3311,7 @@ async function watchScan() {
   if (watching || !isOwner()) return;
   watching = true;
   loadNames().then(() => { if (!onSettings() && !onMessages()) renderMain(); }).catch(() => {});
-  const lists = () => JSON.stringify({ ...state.library, scan: 0, finder: 0, contents: 0, pictures: 0, enlarged: 0, writer: 0, tasks: 0 });
+  const lists = () => JSON.stringify({ ...state.library, scan: 0, finder: 0, contents: 0, inbox: 0, pictures: 0, enlarged: 0, writer: 0, tasks: 0 });
   while (state.user) {
     const busy = tasks().some((task) => task.state === 'Working' || task.state === 'Waiting');
     await new Promise((resolve) => { wake = resolve; setTimeout(resolve, $('#task-details') && $('#dialog').open || state.library.tasks.some((task) => !task.said) ? 1000 : state.library.scan.running ? 2000 : busy ? 5000 : 30000); });

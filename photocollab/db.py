@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS photos (
   source TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
   added_at REAL NOT NULL, modified_at REAL NOT NULL,
   location TEXT, location_label TEXT NOT NULL DEFAULT '', location_checked INTEGER NOT NULL DEFAULT 0,
-  people_found TEXT, regions_found TEXT, unwritten INTEGER NOT NULL DEFAULT 0, replacing INTEGER NOT NULL DEFAULT 0);
+  people_found TEXT, regions_found TEXT, unwritten INTEGER NOT NULL DEFAULT 0, replacing INTEGER NOT NULL DEFAULT 0,
+  moved INTEGER NOT NULL DEFAULT 0); -- from the import folder, so there is no original anywhere else; see inbox.py
 CREATE INDEX IF NOT EXISTS photos_taken ON photos (taken);
 CREATE INDEX IF NOT EXISTS photos_year ON photos (year);
 -- Photos the owner deleted, which can still be restored.
@@ -176,7 +177,7 @@ ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "e
          "photos": {"location": "TEXT", "location_label": "TEXT NOT NULL DEFAULT ''",
                     "location_checked": "INTEGER NOT NULL DEFAULT 0", "people_found": "TEXT", "regions_found": "TEXT",
                     "unwritten": "INTEGER NOT NULL DEFAULT 0",
-                    "replacing": "INTEGER NOT NULL DEFAULT 0"}}
+                    "replacing": "INTEGER NOT NULL DEFAULT 0", "moved": "INTEGER NOT NULL DEFAULT 0"}}
 
 
 class Database:

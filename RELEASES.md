@@ -2,6 +2,21 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.60 (2026-12-29)
+
+### New
+- **Import folder**: photos that you put in it are moved into PhotoCollab by themselves, usually within half a minute. It is for
+  photos that are not in your main photo folder. Without any settings it is `import` inside the data folder. To use another
+  folder, connect it to `/import` in the compose file. **Settings > System** says which one is used.
+- A file leaves the import folder only after PhotoCollab's copy is complete. A photo that PhotoCollab already has, or that you
+  deleted for good before, is put in **Not imported** inside the import folder. Files that cannot be read stay where they are and
+  are listed under the problems with files.
+- Photos from the import folder have no original elsewhere, so PhotoCollab has the only copy. It warns you before you delete one
+  for good.
+
+### Fixed
+- A photo is never filed over a file in the library that PhotoCollab does not know, such as after an older database was put back.
+
 ## 0.9.58 (2026-12-29)
 
 ### New

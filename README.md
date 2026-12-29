@@ -5,7 +5,7 @@ Label and date old family photos together. The people you invite sign in, add da
 modifies or ignores each one, and only then is it final and written into the photo files.
 
 The originals are never changed. PhotoCollab reads them from a read-only folder and
-works on its own copies.
+works on its own copies. Only photos that you put in the [import folder](#the-import-folder) are moved instead of copied.
 
 ## Install on TrueNAS
 
@@ -57,6 +57,7 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
 
 - New photos are copied in at startup, every hour, and with **Check for new photos**.
   Exact duplicates are skipped.
+- Photos that you put in the [import folder](#the-import-folder) are moved in by themselves, usually within half a minute.
 - Users other than the owner see only what is shared with them. Use **Select** to put photos into an album,
   then **Album settings** to choose who sees it. To share every photo with someone, also the ones added later, tick
   **All photos** for them under **Users** in the settings.
@@ -81,6 +82,39 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
   change. What you decide about a photo can be undone from the message that follows it. See
   [What users change](#what-users-change).
 
+### The import folder
+
+For photos that are not in your photo folder, there is a folder to drop them in. PhotoCollab **moves** them into its library,
+so they are gone from the import folder afterwards. It can be used in two ways:
+
+- Without any settings it is `import/` inside the data folder.
+- To use another folder, connect it to `/import` in the compose file, below the other `volumes`, and restart the app. Give the
+  `apps` user (568) permission to change it, not only to read it:
+
+  ```yaml
+        - /mnt/POOL/import:/import
+  ```
+
+  `IMPORT_DIR` chooses another path than `/import` inside the app, if you need that.
+
+What happens to each file:
+
+| | |
+| --- | --- |
+| A new photo | Moved in once it has stayed the same for some seconds, so that a file that is still being copied is not taken. It leaves the import folder only after PhotoCollab's copy is complete, on disk and in the database. |
+| The same photo as one that PhotoCollab has, also in **Recently deleted** | Put in `Not imported/Already in PhotoCollab` inside the import folder |
+| A photo that you deleted for good before | Put in `Not imported/Deleted for good before` inside the import folder |
+| A photo that cannot be read, or that PhotoCollab is not allowed to move | Stays where it is, and is listed under the problems with files, with the reason |
+| Any other file, such as a video | Stays where it is |
+
+Folders inside the import folder work too, and dates in their names are used as described under [Dates](#dates). Once empty,
+they are removed after an hour. **Nothing in `Not imported` is ever deleted by PhotoCollab**, so empty it when you like.
+
+After a move there is **no untouched original**, as there is for photos in the photo folder. PhotoCollab's file in `library/` is
+the only one, and approved changes such as dates and names are written into it. The picture itself is not changed. Deleting
+such a photo for good really removes it, and the app says so first. Keep your own copy if you want one, and
+[back up](#backups) the data folder. Do not use the photo folder itself as the import folder.
+
 ### Changes to many photos
 
 Setting the place or date of many photos, editing a place, renaming a person, naming a face everywhere and
@@ -97,7 +131,7 @@ The owner can delete a photo with **Delete photo** below its details, or many wi
 itself after some time. Restoring brings back everything that was known about a photo, also its albums.
 
 **Delete for good** removes PhotoCollab's copy and everything known about it. The original stays in the photo folder, as
-always. PhotoCollab remembers it, so it is not copied in again, also not under another name.
+always, but a photo from the import folder has no other copy. PhotoCollab remembers it, so it is not copied in again, also not under another name.
 
 ### The record of changes
 
@@ -445,8 +479,11 @@ Everything that PhotoCollab knows and makes is in the data folder, the one behin
 | `photocollab.db` | Everything else: users, comments, replies, messages, albums, suggestions, faces, people, places, settings and the record of changes | Keep |
 | `backups/` | A copy of `photocollab.db` for each of the last seven days that the app ran | Keep |
 | `cache/` | Thumbnails and other small copies of the photos | Made again when needed |
+| `import/` | Photos that wait to be moved in, if you use this as the [import folder](#the-import-folder) | Usually empty |
 
-Two things are not in it: your original photos, which PhotoCollab never changes, and the compose file, which has your
+Photos that came from the import folder are only in `library/`, so they are lost if you lose this folder.
+
+Two things are not in it: the originals in your photo folder, which PhotoCollab never changes, and the compose file, which has your
 folders and any keys and email password you entered. Keep a copy of both.
 
 **To back up**, stop the app, copy the whole data folder, and start the app again. While the app runs, a copy can miss changes
@@ -466,7 +503,8 @@ works, and only new photos cannot be added.
 **If only the database is damaged**, stop the app and move `photocollab.db`, and `photocollab.db-wal` and `photocollab.db-shm`
 if they are there, out of the data folder. Copy the newest file from `backups/` into the data folder, name it
 `photocollab.db`, delete the `cache/` folder, and start the app. What was done after that copy is lost, and a photo whose date
-or source changed since then may be listed as missing, because its file has another name now. A backup of the whole folder
+or source changed since then may be listed as missing, because its file has another name now. Photos that were moved in from the
+import folder after that copy are still in `library/`, but PhotoCollab does not know them: copy those files to the import folder. A backup of the whole folder
 does not have that problem, so use one if you can.
 
 ## Credits

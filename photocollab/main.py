@@ -28,6 +28,7 @@ from .contents import ContentFinder
 from .db import Database
 from .events import LARGEST, EventFinder, box
 from .faces import FaceFinder, guesses
+from .inbox import Inbox
 from .library import SIZES, DetailsWriter, Library, PictureMaker, Refused, clean_name, clean_source, clean_text
 from .tasks import Item, Tasks
 
@@ -302,6 +303,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         jobs.append(events)  # after the others, because it compares what they found
     jobs.append(enlarged)  # last, since all photos together can take a while
     writer = DetailsWriter(db, library)
+    inbox = Inbox(config, db, library)
     copies = backup.Backup(config, db)
     tiles = "" if config.map_tiles.lower() in ("off", "false", "no", "0") else config.map_tiles
     tile_site = re.match(r"https?://[\w.:-]+", tiles)  # the only other site that the pages may show pictures from
@@ -336,12 +338,13 @@ def create_app(config: Config | None = None) -> FastAPI:
         threading.Thread(target=background.run, args=([writer], stopping), daemon=True).start()
         threading.Thread(target=background.run, args=([tasks], stopping), daemon=True).start()
         threading.Thread(target=background.run, args=([copies], stopping), daemon=True).start()
+        threading.Thread(target=background.run, args=([inbox], stopping), daemon=True).start()
         yield
         stopping.set()
 
     app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, dependencies=[Depends(recorded)])
     app.state.claude, app.state.locator, app.state.pictures, app.state.enlarged, app.state.mail = claude, locator, pictures, enlarged, mail
-    app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.events, app.state.writer = db, library, finder, contents, events, writer
+    app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.events, app.state.writer, app.state.inbox = db, library, finder, contents, events, writer, inbox
 
     @app.exception_handler(Refused)
     @app.exception_handler(dates.BadDate)
@@ -744,7 +747,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             if is_owner:
                 result["deleted"] = con.execute("SELECT count(*) FROM deleted").fetchone()[0]
                 result["quiet"] = con.execute(f"SELECT count(*) FROM faces WHERE quiet AND {UNNAMED}").fetchone()[0]
-                result["scan"] = library.status
+                result["scan"], result["inbox"] = library.status, inbox.status
+                result["only_copies"] = [row[0] for row in con.execute("SELECT id FROM photos JOIN deleted ON photo_id = id WHERE moved")]
                 result["resets"] = con.execute("SELECT count(*) FROM reset_asked").fetchone()[0]
                 result["mail_missing"] = mail.missing()
                 result["backup"] = {**copies.status, "last": copies.last()}
@@ -1069,7 +1073,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 result["answers"] = answers(con, user, row, result["people"])
             if is_owner:
                 result["problems"] = problems.listed(con, photo_id)
-                result["original"] = row["original"]
+                result["original"], result["moved"] = row["original"], bool(row["moved"])
                 result["albums"] = [r[0] for r in con.execute(
                     "SELECT album_id FROM album_photos WHERE photo_id = ?", (photo_id,))]
         return result
@@ -1719,7 +1723,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.post("/api/tasks/erase")
     def erase_photos(body: ManyIds, _=Depends(owner)):
-        """Delete photos for good, only those that were deleted before. The originals stay, but are not copied in again."""
+        """Delete photos for good, only those that were deleted before. The originals stay in the photo folder, but are not copied in again."""
         with db.write() as con:
             items = [Item(i) for i in dict.fromkeys(body.ids) if con.execute("SELECT 1 FROM deleted WHERE photo_id = ?", (i,)).fetchone()]
             if not items:
@@ -2063,6 +2067,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         """Try the files again that something went wrong with. The other jobs look for work by themselves."""
         library.retry_failed()
         pictures.upto = enlarged.upto = 0
+        inbox.again()
         for job in jobs:
             job.hurry.set()
         threading.Thread(target=library.scan, daemon=True).start()
