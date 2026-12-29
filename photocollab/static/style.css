@@ -53,7 +53,7 @@ a.link { text-decoration: none; }
 .secret .field { padding-right: 50px; }
 .eye { position: absolute; top: 1px; right: 1px; bottom: 1px; display: grid; place-items: center; width: 44px; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--muted); }
 .eye:hover { color: var(--ink); background: var(--soft); }
-.eye svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.eye svg, .browse svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .login { overflow-wrap: anywhere; }
 textarea.field { resize: vertical; }
 label { font-size: 14px; }
@@ -382,6 +382,7 @@ dialog ul:not(.stays) { margin: 0; padding: 0; list-style: none; }
   .drop { width: 26px; height: 26px; }
   .tag form .field { font-size: 16px; }
   .phone { display: inline-block; }
+  .browse { display: grid; place-items: center; width: 44px; padding: 0; }
   .app, .app.wide { grid-template-columns: minmax(0, 1fr); }
   .left, .right, .divider { display: none; }
   .sizer { grid-column: 1 / 2; }

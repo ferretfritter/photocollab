@@ -2,6 +2,12 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.57 (2026-12-29)
+
+### Changed
+- On a phone, the **Browse** button at the top is now a small side panel icon instead of the word. It still opens the list of
+  albums, years and people.
+
 ## 0.9.55 (2026-12-29)
 
 ### Changed

@@ -28,12 +28,21 @@ const button = (text, onclick, kind = 'button', props) => h(`button.${kind}`, { 
 const labelled = (text, control) => h('label', {}, text, control);
 const plural = (n, one, many = one + 's') => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
+// A part of a small drawing.
+const svgPart = (tag, props) => { const node = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [key, value] of Object.entries(props)) node.setAttribute(key, value); return node; };
+
+// A page with a panel on its left, for the button that opens the left pane on a phone.
+function sidePanelIcon() {
+  const icon = svgPart('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' });
+  icon.append(svgPart('rect', { x: 3, y: 4, width: 18, height: 16, rx: 2.5 }), svgPart('path', { d: 'M9.5 4v16' }));
+  return icon;
+}
+
 // An eye, crossed out while the password can be read. Pressing it shows or hides what is typed in `input`.
 function eye(input) {
   const draw = () => {
-    const shown = input.type === 'text', s = (tag, props) => { const node = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [key, value] of Object.entries(props)) node.setAttribute(key, value); return node; };
-    const icon = s('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' });
-    icon.append(s('path', { d: 'M2 12c2.5-4.5 6-6.8 10-6.8s7.5 2.3 10 6.8c-2.5 4.5-6 6.8-10 6.8S4.5 16.5 2 12Z' }), s('circle', { cx: 12, cy: 12, r: 3.1 }), ...(shown ? [s('path', { d: 'M4 20 20 4' })] : []));
+    const shown = input.type === 'text', icon = svgPart('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' });
+    icon.append(svgPart('path', { d: 'M2 12c2.5-4.5 6-6.8 10-6.8s7.5 2.3 10 6.8c-2.5 4.5-6 6.8-10 6.8S4.5 16.5 2 12Z' }), svgPart('circle', { cx: 12, cy: 12, r: 3.1 }), ...(shown ? [svgPart('path', { d: 'M4 20 20 4' })] : []));
     node.replaceChildren(icon);
     node.title = shown ? 'Hide password' : 'Show password';
     node.setAttribute('aria-label', node.title);
@@ -418,7 +427,7 @@ function buildShell() {
     timer = setTimeout(() => { Object.assign(state, { q: search.value.trim(), big: false, photos: [], photo: null }); reload(); }, 250);
   } });
   $('#root').replaceChildren(h('.app', {},
-    h('header', {}, h('.brand', {}, button('Browse', () => $('.left').classList.add('open'), 'button.phone'), h('h1', {}, logo())), h('.search', {}, search),
+    h('header', {}, h('.brand', {}, button(sidePanelIcon(), () => $('.left').classList.add('open'), 'button.phone.browse', { title: 'Browse', 'aria-label': 'Browse' }), h('h1', {}, logo())), h('.search', {}, search),
       h('div', { id: 'account' })),
     h('.left', {}, h('nav.pane.lists', { 'aria-label': 'Library' }), isOwner() && h('section', { id: 'tasks', 'aria-label': 'What PhotoCollab is doing' })), h('main.pane', { onscroll: maybeMore, onclick: letGo }), h('aside.pane.right', { 'aria-label': 'Photo details' }), sizeSlider(), divider()));
   drawAccount();
