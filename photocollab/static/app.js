@@ -296,11 +296,11 @@ async function showInAll(id) {
 function here() {
   const { view, value, q, sort, down, searchSort, find, queue, fromPeople, selecting, anchor, big } = state, held = !big && inView();
   return { title: title(), page: { view, value, q, sort, down, searchSort, find, queue, fromPeople, selecting, anchor }, selected: [...state.selected], count: state.photos.length,
-    photo: state.wanted ?? state.photo?.id, big, top: $('main').scrollTop, held: held ? { id: held.dataset.id, top: held.getBoundingClientRect().top } : null };
+    photo: state.wanted ?? state.photo?.id, big, top: $('main').scrollTop, faces: $('#to-name')?.getBoundingClientRect().top, held: held ? { id: held.dataset.id, top: held.getBoundingClientRect().top } : null };
 }
 
 async function goBack() {
-  const { page, selected, count, photo, big, top, held } = state.trail.at(-1);
+  const { page, selected, count, photo, big, top, faces, held } = state.trail.at(-1);
   Object.assign(state, page, { trail: state.trail.slice(0, -1), selected: new Set(selected), big: false, photos: [], photo: null, face: null });
   if ($('#search')) $('#search').value = state.q;
   $('.right').classList.remove('open');
@@ -308,6 +308,8 @@ async function goBack() {
     $('main').scrollTop = top;
     const tile = held && document.querySelector(`.tile[data-id="${held.id}"]`); // more exact, if photos before it came or went
     if (tile) $('main').scrollTop += tile.getBoundingClientRect().top - held.top;
+    if ($('#nothing')) sift(); // what is filtered out takes no room
+    if (top && faces !== undefined && $('#to-name')) $('main').scrollTop += $('#to-name').getBoundingClientRect().top - faces; // someone new can add a row above the faces
   } });
 }
 
@@ -722,7 +724,7 @@ function peopleView() {
     people.length ? h('.faces', {}, people.map((p) => card(p.name, p.count, portrait(p.face, p.name), () => go('person', p.id))))
       : h('p.muted', {}, maySuggest() ? 'No one is named yet. Name a face, or open a photo and add a person.' : 'No one is named yet.'),
     faces > 0 || (finder?.running && maySuggest()) ? h('section', { id: 'to-name' }, h('h3', {}, 'Faces to name'), h('p.muted', {}, !state.faces.length ? 'Photos are still being looked at.' : isOwner() ? 'Name a face once and it is named in every photo where it is recognized.' : 'Do you know who this is? The owner approves each name.'),
-      h('.faces', {}, state.faces.map((f) => { const node = card(f.guess ? `${f.guess}?` : 'Who is this?', f.photos, portrait(f.id), () => go('face', f.id)); if (!f.guess) { node.dataset.name = ''; return node; } delete node.dataset.name; return h('.asked', { 'data-name': f.guess }, node, yesOrNo(f, true)); })),
+      h('.faces', {}, state.faces.map((f) => { const node = card(f.guess ? `${f.guess}?` : 'Who is this?', f.photos, portrait(f.id), () => go('face', f.id, [here()])); if (!f.guess) { node.dataset.name = ''; return node; } delete node.dataset.name; return h('.asked', { 'data-name': f.guess }, node, yesOrNo(f, true)); })),
       more && button('Show more', () => attempt(async () => { if (await loadFaces(true)) renderMain(); }), 'button', { style: 'margin-top: 18px' })) : '',
     waiting.total > 0 ? h('section', { id: 'to-confirm' }, h('.titlebar', {}, h('div', {}, h('h3', {}, 'Faces to confirm'), h('p.muted', {}, `${plural(waiting.total, 'photo has', 'photos have')} faces without a name. Go through them one photo at a time, those with a suggested name first.`)),
       waiting.total > waiting.photos.length && button(`See all ${waiting.total.toLocaleString()} photos`, () => go('unnamed')), button('Start', () => attempt(() => goThrough(waiting.photos[0].id)), 'button.primary')),
@@ -858,20 +860,26 @@ function placesView() {
       h('.places', {}, unplaced.map((g) => card(groupName(g.key), g.count, h('img.map', { src: pictureOf(g.photo), 'data-photo': g.photo, alt: '', loading: 'lazy' }), () => go('unplaced', g.key))))) : '');
 }
 
+// Goes from the page of a face to the other faces to name: where the People page was left, or else to where they start.
+async function toFaces() {
+  state.library = await api('GET', '/library');
+  if (state.trail.at(-1)?.page.view === 'people') return goBack();
+  await go('people');
+  $('#to-name')?.scrollIntoView();
+}
+
 // Names a face in its own photo, or its whole group with `all`. Another user suggests it.
 async function giveName(face, name, all) {
   if (!isOwner()) {
     await api('POST', `/photos/${face.photo}/suggestions/person`, { value: name, face: face.id, everywhere: all });
-    await refresh();
-    const person = all && state.view === 'face' && state.library.people.find((p) => p.name.toLowerCase() === name.toLowerCase());
-    if (person) await go('person', person.id);
+    await (all && state.view === 'face' ? toFaces() : refresh());
     return toast(SAVED);
   }
   const { changes, task } = await api('POST', `/faces/${face.id}/name`, { name, only: !all });
   if (state.view === 'face' && !all && +state.value === face.id) { // this page is about the others now
     const other = state.photos.find((p) => p.face && p.face.id !== face.id);
-    await (other ? go('face', other.face.id) : go('people'));
-  } else if (state.view === 'face' && all) { state.library = await api('GET', '/library'); const person = state.library.people.find((p) => p.name.toLowerCase() === name.toLowerCase()); if (person) await go('person', person.id); } else await refresh();
+    await (other ? go('face', other.face.id, state.trail) : toFaces());
+  } else await (state.view === 'face' && all ? toFaces() : refresh());
   if (state.big) $('.right').classList.remove('open'); // on a phone, back to the photo
   if (task) await follow(task);
   else toast(all ? `${name} is named in ${plural(changes.length, 'photo')}.` : `Saved as ${name}, in this photo only.`, changes.length ? changes : undefined);
@@ -939,14 +947,16 @@ function missingFaces(photo) {
   return row;
 }
 
-// People whose name, or a later word of it, starts with `typed`. Names that start with it come first, and then whoever is
-// in the most photos. `starts` says whether the first one can complete what was typed.
+// People whose name starts with `typed`, or has words that start with the typed words in the same order, so that a middle
+// name can be left out. Names that start with it come first, and then whoever is in the most photos. This includes the
+// relatives in the family tree who are in no photo yet. `starts` says whether the first one can complete what was typed.
 function namesLike(typed) {
   const plain = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(), wanted = plain(typed);
-  const rank = (name) => (plain(name) === wanted ? 0 : plain(name.slice(0, typed.length)) === wanted ? 1 : plain(name).split(/[\s-]+/).some((word, i, all) => all.slice(i).join(' ').startsWith(wanted)) ? 2 : 3);
-  const known = state.library.people, more = onTree() ? state.tree.people.filter((p) => !known.some((one) => one.id === p.id)) : []; // relatives in no photo
-  const found = [...known, ...more].map((p) => ({ name: p.name, count: p.count, rank: rank(p.name) })).filter((p) => p.rank < 3).sort((a, b) => a.rank - b.rank || b.count - a.count);
-  return { names: found.slice(0, 8).map((p) => p.name), starts: found[0]?.rank < 2 };
+  const words = (text) => text.split(/[\s-]+/).filter(Boolean);
+  const inOrder = (name) => { const parts = words(plain(name)); let at = 0; return words(wanted).every((word) => { while (at < parts.length && !parts[at].startsWith(word)) at += 1; return at++ < parts.length; }); };
+  const rank = (name) => (plain(name) === wanted ? 0 : plain(name.slice(0, typed.length)) === wanted ? 1 : inOrder(name) ? 2 : 3);
+  const found = [...state.library.people, ...state.library.relatives.map((name) => ({ name, count: 0 }))].map((p) => ({ name: p.name, count: p.count, rank: rank(p.name) })).filter((p) => p.rank < 3).sort((a, b) => a.rank - b.rank || b.count - a.count);
+  return { names: found.slice(0, 50).map((p) => p.name), starts: found[0]?.rank < 2 };
 }
 
 // A box to type someone's name in. It completes the name of a known person while typing, with the added part selected, so
@@ -964,7 +974,7 @@ function nameInput(props) {
   const mark = (to) => {
     at = to;
     [...list.children].forEach((option, i) => option.setAttribute('aria-selected', String(i === at)));
-    if (at < 0) input.removeAttribute('aria-activedescendant'); else input.setAttribute('aria-activedescendant', `names-${at}`);
+    if (at < 0) input.removeAttribute('aria-activedescendant'); else { input.setAttribute('aria-activedescendant', `names-${at}`); if (list.isConnected) list.children[at].scrollIntoView({ block: 'nearest' }); }
   };
   const open = (found, first) => {
     if (!found.length) return close();
@@ -1136,7 +1146,7 @@ function faceForm(face, { everyone = false, cancel } = {}) {
   };
   const hide = () => attempt(async () => {
     const group = everyone, { ids } = await api('POST', `/faces/${face.id}/hide`, { group });
-    if (group) await go('people'); else await refresh();
+    if (group) await toFaces(); else await refresh();
     state.library = await api('GET', '/library');
     renderNav();
     toast(group ? 'You will not be asked about this person.' : 'You will not be asked about this face.', () => api('POST', '/faces/show', { ids }));

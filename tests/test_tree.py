@@ -147,6 +147,21 @@ def test_family_details_can_be_kept_from_a_user(site):
     assert site.ray.put(f"/api/people/{mary}/born", json={"born": None}).status_code == 403
 
 
+def test_relatives_in_no_photo_can_be_named(site):
+    tag(site.app.state, site.first, "Mary")
+    tag(site.app.state, site.ids["19811225_091500_sc.jpg"], "Zoe")  # in a photo that Carol does not see
+    set_family(site.owner, person(site.owner, "Mary")["id"], Bob="child")
+    offered = lambda who: who.get("/api/library").json()["relatives"]
+    assert offered(site.owner) == ["Bob"] and offered(site.carol) == ["Bob"]
+    hide_family(site)
+    assert offered(site.carol) == []
+    bob = next(p["id"] for p in page(site.owner)["people"] if p["name"] == "Bob")
+    face = add_face(site, site.first, None, 100)
+    assert site.owner.post(f"/api/faces/{face}/name", json={"name": "Bob", "only": True}).status_code == 200
+    assert person(site.owner, "Bob")["id"] == bob  # the one in the tree, and not a second one
+    assert person(site.owner, "Bob")["family"][0]["name"] == "Mary" and offered(site.owner) == []
+
+
 # ---- what users change ---------------------------------------------------
 
 def reviews(site):
