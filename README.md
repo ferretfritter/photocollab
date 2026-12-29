@@ -97,6 +97,13 @@ itself after some time. Restoring brings back everything that was known about a 
 **Delete for good** removes PhotoCollab's copy and everything known about it. The original stays in the photo folder, as
 always. PhotoCollab remembers it, so it is not copied in again, also not under another name.
 
+### The record of changes
+
+PhotoCollab keeps who did what and when, for the owner and all other users, with how it was before and after. There is no
+page for it yet: it is in `photocollab.db`, in the tables `actions` and `history`, for a history and more ways to undo later.
+Of a photo that was deleted for good, only its file name stays there, and who did what to it and when. Passwords and
+profile pictures are not kept.
+
 ### Accounts
 
 Your round picture at the top right opens a menu with dark or light mode, your settings and **Sign out**.

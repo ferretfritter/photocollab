@@ -1419,6 +1419,20 @@ def test_users_make_albums_of_photos_they_see(site):
     assert site.carol.delete(address).status_code == 200 and "Best" not in albums(site.owner)
 
 
+def test_sharing_all_photos_and_users_albums_are_in_the_record(site):
+    carol = site.users["Carol"]
+    site.owner.patch(f"/api/users/{carol}", json={"all_photos": True})
+    album = site.carol.post("/api/albums", json={"name": "Best", "add": [site.first]}).json()["id"]
+    with site.app.state.db.read() as con:
+        kept = [tuple(row) for row in con.execute(
+            "SELECT kind, user_id, item, row_id, json_extract(before, '$.all_photos'), json_extract(after, '$.all_photos'),"
+            " json_extract(after, '$.user_id'), history.photo_id FROM history JOIN actions ON actions.id = action_id ORDER BY history.id DESC LIMIT 3")]
+    owner = kept[2][1]
+    assert owner != carol and kept[::-1] == [("change_user", owner, "users", carol, 0, 1, None, None),
+                                             ("add_album", carol, "albums", album, None, None, carol, None),
+                                             ("add_album", carol, "album_photos", None, None, None, None, site.first)]
+
+
 def test_albums_from_before_users_made_them_keep_their_photos(site):
     before = site.owner.get("/api/library").json()["albums"]
     with sqlite3.connect(site.app.state.db.path) as con:

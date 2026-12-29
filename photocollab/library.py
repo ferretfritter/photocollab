@@ -16,7 +16,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 
-from . import dates, metadata, places
+from . import dates, history, metadata, places
 from .background import THREADS, Job, ahead, turn
 from .config import Config
 from .db import Database
@@ -155,6 +155,7 @@ class Library:
 
     # ---- importing -------------------------------------------------------
 
+    @history.by_app("import")
     def scan(self) -> None:
         """Copy any new photos from the source folder. Only one scan runs at a time."""
         if not self.scan_lock.acquire(blocking=False):
@@ -492,10 +493,12 @@ class Library:
 
     @staticmethod
     def _set_people(con, photo_id: int, names: list[str]) -> None:
-        con.execute("DELETE FROM photo_people WHERE photo_id = ?", (photo_id,))
-        for name in dict.fromkeys(clean_name(n) for n in names if str(n).strip()):
+        names = list(dict.fromkeys(clean_name(n) for n in names if str(n).strip()))
+        for name in names:
             con.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", (name,))
             con.execute("INSERT OR IGNORE INTO photo_people SELECT ?, id FROM people WHERE name = ?", (photo_id, name))
+        con.execute("DELETE FROM photo_people WHERE photo_id = ? AND person_id NOT IN (SELECT people.id FROM json_each(?) JOIN people"
+                    " ON name = value)", (photo_id, json.dumps(names, ensure_ascii=False)))
         # Taking a person off a photo also takes the name off their face. That face then stays apart, so that
         # it is not recognized as them again.
         for face in con.execute("SELECT faces.id, name FROM faces JOIN people ON people.id = person_id"
@@ -646,7 +649,8 @@ class Library:
                   "rejects": [list(row) for row in con.execute(
                       "SELECT face_id, name, everyone FROM face_rejects WHERE face_id IN"
                       " (SELECT id FROM faces WHERE photo_id = ?)", (photo_id,))]}
-        return con.execute("INSERT INTO changes (photo_id, before, created_at) VALUES (?, ?, ?)",
+        return con.execute("INSERT INTO changes (photo_id, before, created_at, action_id)"
+                           " VALUES (?, ?, ?, (SELECT action_id FROM acting))",
                            (photo_id, json.dumps(before), time.time())).lastrowid
 
     def update(self, con, photo_id: int, renamed: tuple[str, str] | None = None, later: bool = False, **new) -> str:
@@ -808,7 +812,9 @@ class Library:
         photo = con.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
         last = con.execute("SELECT coalesce(max(id), 0) FROM faces WHERE photo_id = ?", (photo_id,)).fetchone()[0]
         con.execute("INSERT OR REPLACE INTO erased VALUES (?, ?, ?)", (photo["sha256"], photo_id, last))
+        con.execute("DELETE FROM face_rejects WHERE face_id IN (SELECT id FROM faces WHERE photo_id = ?)", (photo_id,))
         con.execute("DELETE FROM photos WHERE id = ?", (photo_id,))
+        history.forget_photo(con, photo_id)
         self._drop_unused_people(con)
         for path in self._cache_path(photo_id, "thumb").parent.glob(f"{photo_id}-*"):
             path.unlink(missing_ok=True)
@@ -821,13 +827,17 @@ class Library:
         latest = con.execute("SELECT max(id) FROM changes WHERE photo_id = ?", (change["photo_id"],)).fetchone()[0]
         if latest != change_id:
             raise Refused("This photo was changed again since, so undo that change first.")
+        history.about(change["action_id"])
         before = json.loads(change["before"])
         for suggestion_id, (status, value) in before["suggestions"].items():
             con.execute("UPDATE suggestions SET status = ?, value = ? WHERE id = ?", (status, value, suggestion_id))
         keys = ("date", "source", "description", "people", "location", "found", "regions", "faces")  # older changes do not have the last ones
         self.update(con, change["photo_id"], **{key: before[key] for key in keys if key in before})
-        con.execute("DELETE FROM face_rejects WHERE face_id IN (SELECT id FROM faces WHERE photo_id = ?)", (change["photo_id"],))
-        con.executemany("INSERT INTO face_rejects VALUES (?, ?, ?)", before.get("rejects", []))
+        was, now = [tuple(reject) for reject in before.get("rejects", [])], [tuple(row) for row in con.execute(
+            "SELECT face_id, name, everyone FROM face_rejects WHERE face_id IN (SELECT id FROM faces WHERE photo_id = ?)",
+            (change["photo_id"],))]
+        con.executemany("DELETE FROM face_rejects WHERE face_id = ? AND name = ? AND everyone = ?", [r for r in now if r not in was])
+        con.executemany("INSERT INTO face_rejects VALUES (?, ?, ?)", [r for r in was if r not in now])
         con.execute("DELETE FROM changes WHERE id = ?", (change_id,))
         return change["photo_id"]
 

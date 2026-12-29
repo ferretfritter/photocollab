@@ -18,7 +18,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, dates, locate, maps, places, processor, profiles, relatives
+from . import __version__, addresses, auth, background, dates, history, locate, maps, places, processor, profiles, relatives
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
@@ -231,6 +231,13 @@ def age_text(value: dict) -> str:
     return f"{value['person']} is {value['age'] or 'under 1'} here"
 
 
+async def recorded(request: Request) -> None:
+    """Every request that can change something is an action of whoever is signed in; see history.py."""
+    kind = request.scope["endpoint"].__name__
+    asked = request.method not in ("GET", "HEAD") and kind not in history.QUESTIONS
+    history.start(history.Action(kind, request.path_params) if asked else None)
+
+
 def create_app(config: Config | None = None) -> FastAPI:
     config = config or Config()
     config.data.mkdir(parents=True, exist_ok=True)
@@ -277,7 +284,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         yield
         stopping.set()
 
-    app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, dependencies=[Depends(recorded)])
     app.state.locator, app.state.pictures = locator, pictures
     app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.events, app.state.writer = db, library, finder, contents, events, writer
 
@@ -330,6 +337,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         user = auth.session_user(con, request.cookies.get(COOKIE))
         if not user:
             raise HTTPException(401, "Please sign in.")
+        history.by(user["id"])
         return dict(user)
 
     def signed_in(request: Request) -> dict:
@@ -400,6 +408,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 raise HTTPException(403, "PhotoCollab is already set up.")
             user_id = con.execute("INSERT INTO users (username, role, password, created_at) VALUES (?, 'owner', ?, ?)",
                                   (name, password, time.time())).lastrowid
+            history.by(user_id)
             sign_in(request, response, con, user_id)
 
     @app.post("/api/login")
@@ -415,12 +424,15 @@ def create_app(config: Config | None = None) -> FastAPI:
             by_name.failed(name)
             raise HTTPException(401, "That username and password do not match.")
         by_address.clear(address)
+        history.by(user["id"])
         with db.write() as con:
             sign_in(request, response, con, user["id"])
 
     @app.post("/api/logout")
     def logout(request: Request, response: Response):
         with db.write() as con:
+            if user := auth.session_user(con, request.cookies.get(COOKIE)):
+                history.by(user["id"])
             con.execute("DELETE FROM sessions WHERE token = ?", (auth.token_hash(request.cookies.get(COOKIE, "")),))
         response.delete_cookie(COOKIE)
 
@@ -505,8 +517,9 @@ def create_app(config: Config | None = None) -> FastAPI:
                 con.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
             profiles.save(con, user_id, new)
             if body.albums is not None:
-                con.execute("DELETE FROM album_users WHERE user_id = ?", (user_id,))
-                con.executemany("INSERT INTO album_users SELECT id, ? FROM albums WHERE id = ? AND user_id IS NOT ?",
+                con.execute("DELETE FROM album_users WHERE user_id = ? AND album_id NOT IN (SELECT value FROM json_each(?))",
+                            (user_id, json.dumps(body.albums)))
+                con.executemany("INSERT OR IGNORE INTO album_users SELECT id, ? FROM albums WHERE id = ? AND user_id IS NOT ?",
                                 [(user_id, album_id, user_id) for album_id in set(body.albums)])
 
     # ---- browsing --------------------------------------------------------
@@ -771,7 +784,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise Refused("Claude is not connected yet. Set ANTHROPIC_API_KEY for the app on your server.")
         with db.read() as con:
             photo = find(con, user, photo_id)
-        locator.start(photo, clean_text(body.hint, 1000, "hint"))
+        hint = clean_text(body.hint, 1000, "hint")
+        with db.write():  # only for the history
+            pass
+        locator.start(photo, hint)
         return locator.state(photo_id)
 
     @app.get("/api/places/photos")
@@ -1398,6 +1414,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         if not act:
             raise HTTPException(404)
         with db.write() as con:
+            about = con.execute("SELECT action_id FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            history.about(about and about["action_id"])
             task = act(con, task_id) or task_id
         tasks.hurry.set()
         return {"task": task}
@@ -1554,8 +1572,9 @@ def create_app(config: Config | None = None) -> FastAPI:
                 con.execute("UPDATE albums SET name = ? WHERE id = ?",
                             (album_name(con, body.name, album["user_id"], album_id), album_id))
             if body.users is not None:
-                con.execute("DELETE FROM album_users WHERE album_id = ?", (album_id,))
-                con.executemany("INSERT INTO album_users SELECT ?, id FROM users WHERE id = ? AND role = 'relative' AND id IS NOT ?",
+                con.execute("DELETE FROM album_users WHERE album_id = ? AND user_id NOT IN (SELECT value FROM json_each(?))",
+                            (album_id, json.dumps(body.users)))
+                con.executemany("INSERT OR IGNORE INTO album_users SELECT ?, id FROM users WHERE id = ? AND role = 'relative' AND id IS NOT ?",
                                 [(album_id, user_id, album["user_id"]) for user_id in set(body.users)])
             fill_album(con, user, album_id, body.add)
             con.executemany("DELETE FROM album_photos WHERE album_id = ? AND photo_id = ?",
@@ -1569,6 +1588,8 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.post("/api/scan")
     def scan(_=Depends(owner)):
+        with db.write():  # only for the history
+            pass
         threading.Thread(target=library.scan, daemon=True).start()
 
     @app.post("/api/retry")

@@ -18,7 +18,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-from . import models
+from . import history, models
 from .background import Job, ahead, turn, workers
 from .config import Config
 from .db import Database
@@ -325,6 +325,7 @@ class FaceFinder(Job):
     def left(self, con) -> int:
         return con.execute(f"SELECT count(*) {self.WAITING}").fetchone()[0]
 
+    @history.by_app("faces")
     def look(self, stopping: threading.Event | None = None) -> None:
         """Look at every photo that was not looked at yet."""
         self.status.update(done=0)
@@ -572,6 +573,7 @@ class FaceFinder(Job):
             self._tag(face_id, name)
         return bool(used)
 
+    @history.by_app("faces")
     def _tag(self, face_id: int, name: str) -> None:
         """Name a recognized face and tag the person in its photo."""
         try:

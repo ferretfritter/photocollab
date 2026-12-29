@@ -16,6 +16,18 @@ The newest release is first. The version that is running is shown at the bottom 
 ### Changed
 - Two people can each have an album with the same name.
 
+## 0.9.40 (2026-12-29)
+
+### New
+- PhotoCollab now keeps a record of everything that you and the other users do: who did it, at what moment, and how things
+  were before and after. That covers suggestions, comments, approvals, dates, places, names, faces, people's details,
+  albums, users, deleting, undoing, and signing in and out. What PhotoCollab does by itself, such as recognizing a face,
+  is kept apart from what people do.
+- There is no page to see it yet. It is there so that a history and more ways to undo can be added later. The record
+  starts with this version, so what was done before is not in it.
+- After **Delete for good**, the record only says who did what to that photo and when, with its file name. What was known
+  about the photo is taken out. Passwords and profile pictures are never in the record.
+
 ## 0.9.39 (2026-12-29)
 
 ### New
