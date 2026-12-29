@@ -25,10 +25,15 @@ def columns(con, table):
     return [row["name"] for row in con.execute(f"PRAGMA table_info({table})") if row["name"] not in skipped]
 
 
+def rounded(line):
+    """SQLite keeps 15 digits of a number in JSON, so a time can differ by less than a millionth of a second."""
+    return tuple(round(value, 5) if isinstance(value, float) else value for value in line)
+
+
 def everything(site):
     """All that is in the database now, as far as the history keeps it."""
     with site.app.state.db.read() as con:
-        return {table: sorted((tuple(row) for row in con.execute(f"SELECT {', '.join(columns(con, table))} FROM {table}")), key=repr)
+        return {table: sorted((rounded(row) for row in con.execute(f"SELECT {', '.join(columns(con, table))} FROM {table}")), key=repr)
                 for table in history.KEPT}
 
 
@@ -40,16 +45,16 @@ def taken_back(site, since):
     for row in rows(site, "SELECT * FROM history WHERE id > ? ORDER BY id DESC", since):
         table, here = now[row["item"]], names[row["item"]]
         before, after = (json.loads(row[key]) if row[key] else None for key in ("before", "after"))
-        old = tuple(before.get(name) for name in here) if before else None
+        old = rounded(before.get(name) for name in here) if before else None
         if "id" in here and row["change"] != "removed":
             (at,) = [i for i, line in enumerate(table) if line[here.index("id")] == row["row_id"]]
             line = table.pop(at)
             if before is not None:
-                assert all(line[here.index(name)] == value for name, value in after.items() if name in here and (row["item"], name) not in history.SECRET)
-                table.append(tuple(before.get(name, value) for name, value in zip(here, line)))
+                assert all(line[here.index(name)] == rounded([value])[0] for name, value in after.items() if name in here and (row["item"], name) not in history.SECRET)
+                table.append(rounded(before.get(name, value) for name, value in zip(here, line)))
         else:
             if after:
-                table.remove(tuple(after.get(name) for name in here))
+                table.remove(rounded(after.get(name) for name in here))
             if old:
                 table.append(old)
     return {table: sorted(lines, key=repr) for table, lines in now.items()}
