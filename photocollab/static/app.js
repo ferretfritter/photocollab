@@ -170,6 +170,7 @@ async function refresh() {
   render();
 }
 
+const logo = () => $('#logo').content.cloneNode(true);
 const clearSearch = () => { if ($('#search')) $('#search').value = ''; };
 
 async function go(view, value = '') {
@@ -236,7 +237,7 @@ function signIn(setup) {
     error.textContent = '';
     try { await api('POST', setup ? '/setup' : '/login', { username: username.value, password: password.value }); await boot(); } catch (e) { error.textContent = e.message; }
   };
-  $('#root').replaceChildren(h('.signin', {}, h('form.stack', { onsubmit: submit }, h('h1', {}, 'PhotoCollab'),
+  $('#root').replaceChildren(h('.signin', {}, h('form.stack', { onsubmit: submit }, h('h1', {}, logo()),
     h('p.muted', {}, setup ? 'Create the owner account. The owner approves every change and decides who sees what.' : 'Sign in to see the family photos.'),
     labelled('Username', username), labelled(setup ? 'Password, at least 8 characters' : 'Password', password), error,
     h('button.button.primary', { type: 'submit' }, setup ? 'Create owner account' : 'Sign in'))));
@@ -287,7 +288,7 @@ function buildShell() {
     timer = setTimeout(() => { Object.assign(state, { q: search.value.trim(), big: false, photos: [], photo: null }); reload(); }, 250);
   } });
   $('#root').replaceChildren(h('.app', {},
-    h('header', {}, h('.brand', {}, button('Browse', () => $('.left').classList.add('open'), 'button.phone'), h('h1', {}, 'PhotoCollab')), h('.search', {}, search),
+    h('header', {}, h('.brand', {}, button('Browse', () => $('.left').classList.add('open'), 'button.phone'), h('h1', {}, logo())), h('.search', {}, search),
       h('div', { id: 'account' })),
     h('.left', {}, h('nav.pane.lists', { 'aria-label': 'Library' }), isOwner() && h('section', { id: 'tasks', 'aria-label': 'What PhotoCollab is doing' })), h('main.pane', { onscroll: maybeMore, onclick: letGo }), h('aside.pane.right', { 'aria-label': 'Photo details' }), sizeSlider(), divider()));
   drawAccount();

@@ -56,6 +56,7 @@ label { font-size: 14px; }
 header { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; padding: 10px 20px; border-bottom: 1px solid var(--line); }
 /* What is left and right of the search field takes the same room, so that the field is in the middle of the screen. */
 header .search { flex: 0 1 clamp(200px, 100vw - 480px, 520px); }
+.logo { display: block; height: 24px; }
 .brand, #account { flex: 1 0 0; min-width: max-content; display: flex; align-items: center; gap: 10px; }
 #account { justify-content: flex-end; }
 .account { display: block; padding: 0; border: 0; border-radius: 50%; background: none; }
@@ -285,7 +286,7 @@ img.map { object-fit: cover; }
 
 .signin { min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; background: var(--well); }
 .signin form { width: min(380px, 100%); padding: 28px; border-radius: 12px; background: var(--paper); }
-.signin h1 { font-size: 28px; }
+.signin .logo { height: 32px; margin-bottom: 4px; }
 dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 22px; border: 0; border-radius: 12px; background: var(--paper); color: inherit; }
 .pin-map { width: min(900px, calc(100vw - 32px)); }
 .pin-map .canvas { height: min(48dvh, 520px); border: 1px solid var(--line); border-radius: 8px; background: var(--sea); font: inherit; z-index: 0; }
@@ -335,6 +336,7 @@ dialog ul { margin: 0; padding: 0; list-style: none; }
   .right .photo > .phone { margin-bottom: 10px; }
 }
 @media (max-width: 520px) { .grid { --row: calc(214px * var(--size)); } }
+@media (max-width: 360px) { header .logo { height: 19px; } }
 /* Below the name on a phone, but not on its side, where there is little height. */
 @media (max-width: 820px) and (min-height: 461px) { header { column-gap: 10px; } header .search { order: 1; flex-basis: 100%; max-width: 520px; margin: 0 auto; } }
 .menu { position: fixed; inset: auto; margin: 0; padding: 4px; border: 1px solid var(--edge); border-radius: 8px; background: var(--paper); box-shadow: 0 6px 20px #0003; }
