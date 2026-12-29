@@ -2,6 +2,12 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.52 (2026-12-29)
+
+### Changed
+- The information under a photo now shows the image size, the file size, the date and time it was added and modified, and
+  where the original and the modified copy are.
+
 ## 0.9.51 (2026-12-29)
 
 ### Fixed

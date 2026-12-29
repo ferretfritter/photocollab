@@ -988,6 +988,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             result["location"] = describe(json.loads(row["location"])) if row["location"] else None
             result["people"] = library.people_of(con, photo_id)
             result["folder"] = row["path"].rsplit("/", 1)[0]
+            try:
+                result["bytes"] = (config.library / row["path"]).stat().st_size
+            except OSError:  # it is missing, which is listed as a problem
+                result["bytes"] = None
             result["deleted"] = bool(con.execute("SELECT 1 FROM deleted WHERE photo_id = ?", (photo_id,)).fetchone())
             result["faces"] = [] if result["deleted"] else faces_in(con, user, photo_id, result["people"])
             result["comments"] = comments.listed(con, "photo", photo_id, user["id"])

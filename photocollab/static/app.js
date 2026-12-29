@@ -2591,9 +2591,11 @@ function albumDetails(album) {
 }
 
 function fileSection(photo) {
-  const day = (seconds) => new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
-  const facts = [['Folder', photo.folder], ['Size', `${photo.width} × ${photo.height}`], ['Added', day(photo.added_at)], ['Changed', day(photo.modified_at)], isOwner() && ['Original', `${photo.original}, never changed`]].filter(Boolean);
-  return h('section.file', {}, h('h3', {}, 'File'), h('dl.facts', {}, facts.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])));
+  const at = (seconds) => new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const megabytes = photo.bytes / 1e6, digits = megabytes < 1 ? 2 : 1;
+  const facts = [['Image size', `${photo.width} × ${photo.height} pixels`], photo.bytes !== null && ['File size', `${megabytes.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })} MB`],
+    ['Added', at(photo.added_at)], ['Modified', at(photo.modified_at)], isOwner() && ['Original', photo.original, 'This file is never changed'], ['Modified', `${photo.folder}/${photo.name}`, 'The copy that PhotoCollab changes']].filter(Boolean);
+  return h('section.file', {}, h('h3', {}, 'File'), h('dl.facts', {}, facts.map(([name, value, about]) => [h('dt', {}, name), h('dd', { title: about }, value)])));
 }
 
 function sourceSection(photo) {
