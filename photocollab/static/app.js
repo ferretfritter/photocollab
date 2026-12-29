@@ -2560,13 +2560,13 @@ const runsOn = (processor) => processor && (processor.gpu ? `Runs on the GPU, ${
 
 // The work PhotoCollab does by itself. `part` is how much is done, from 0 to 1.
 function tasks() {
-  const { scan, pictures, contents, finder, writer, all } = state.library;
+  const { scan, pictures, enlarged, contents, finder, writer, all } = state.library;
   const list = state.again.map((one) => ({ name: 'Looking again for faces', now: 'Looking again for faces', job: { running: !one.result, file: one.name }, part: one.result ? 1 : null, result: one.result, photo: one.name, detail: [one.result && `${one.name}: ${one.result}`] }));
   list.push({ name: 'Copying photos', now: scan.step, job: scan, part: !scan.running ? 1 : scan.total ? scan.done / scan.total : null,
     detail: [scan.running && scan.total > 0 && `${scan.done.toLocaleString()} of ${plural(scan.total, 'new photo')} looked at`, (scan.running || scan.added > 0) && `${scan.added.toLocaleString()} copied`,
       scan.done > scan.added + scan.problems && `${(scan.done - scan.added - scan.problems).toLocaleString()} skipped as exact copies of others`,
       scan.problems > 0 && `${plural(scan.problems, 'file')} could not be read`, scan.note, !scan.running && scan.finished_at && `Last checked ${new Date(scan.finished_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`] });
-  for (const [job, name] of [[pictures, 'Preparing larger thumbnails'], [contents, 'Learning what photos show'], [finder, 'Finding faces']]) {
+  for (const [job, name] of [[pictures, 'Preparing larger thumbnails'], [contents, 'Learning what photos show'], [finder, 'Finding faces'], [enlarged, 'Preparing enlarged photos']]) {
     if (job) list.push({ name, now: name, job, part: all ? Math.max(0, 1 - job.left / all) : 1, detail: [`${(all - job.left).toLocaleString()} of ${plural(all, 'photo')} done`, runsOn(job.processor)] });
   }
   if (writer.left || writer.running || writer.total || writer.error) {
@@ -2624,7 +2624,7 @@ async function watchScan() {
   if (watching || !isOwner()) return;
   watching = true;
   loadNames().then(() => { if (!onSettings()) renderMain(); }).catch(() => {});
-  const lists = () => JSON.stringify({ ...state.library, scan: 0, finder: 0, contents: 0, pictures: 0, writer: 0, tasks: 0 });
+  const lists = () => JSON.stringify({ ...state.library, scan: 0, finder: 0, contents: 0, pictures: 0, enlarged: 0, writer: 0, tasks: 0 });
   while (state.user) {
     const busy = tasks().some((task) => task.state === 'Working' || task.state === 'Waiting');
     await new Promise((resolve) => { wake = resolve; setTimeout(resolve, $('#task-details') && $('#dialog').open || state.library.tasks.some((task) => !task.said) ? 1000 : state.library.scan.running ? 2000 : busy ? 5000 : 30000); });
