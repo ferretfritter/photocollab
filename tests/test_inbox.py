@@ -206,6 +206,42 @@ def test_a_photo_is_never_filed_over_an_unknown_file(site, drop):
     assert stray.read_bytes() == b"the only copy" and (site.library / "Undated/a_2.jpg").exists()
 
 
+def test_several_photos_at_once(site, drop, monkeypatch):
+    """They are copied together, twins among them are still noticed, and a bad one does not hold up the others."""
+    monkeypatch.setattr(module, "WORKERS", 4)
+    together, copy = threading.Barrier(4, timeout=20), site.app.state.inbox._copy
+
+    def meet(number, *args):
+        if number < 4:
+            together.wait()  # which fails unless four are being copied at the same time
+        return copy(number, *args)
+    monkeypatch.setattr(site.app.state.inbox, "_copy", meet)
+    for number in range(8):
+        make_photo(drop / f"{number}.jpg", 100 + 10 * number)
+    shutil.copy(drop / "2.jpg", drop / "3.jpg")
+    (drop / "5.jpg").write_bytes(b"not a photo")
+    now = look(site)
+    assert now["all"] == 11 and now["inbox"]["moved"] == 6 and now["inbox"]["done"] == 8
+    assert left(drop) == ["5.jpg", "Not imported/Already in PhotoCollab/3.jpg"]
+    assert not list(site.library.glob(".*"))
+
+
+def test_stopping_with_copies_made_ahead(site, drop, monkeypatch):
+    monkeypatch.setattr(module, "WORKERS", 4)
+    stopping, move = threading.Event(), site.app.state.inbox._move
+
+    def last(*args):
+        move(*args)
+        stopping.set()
+    monkeypatch.setattr(site.app.state.inbox, "_move", last)
+    for number in range(8):
+        make_photo(drop / f"{number}.jpg", 100 + 10 * number)
+    site.app.state.inbox.look(stopping)
+    assert left(drop) == [f"{number}.jpg" for number in range(1, 8)] and not list(site.library.glob(".*"))
+    monkeypatch.setattr(site.app.state.inbox, "_move", move)
+    assert look(site)["all"] == 13 and left(drop) == []
+
+
 def test_stopped_while_moving_photos_in(folder, tmp_path):  # noqa: F811
     """Whenever PhotoCollab is stopped, each photo is in the import folder, in the library, or in both, and in the end only moved."""
     make_photo(folder / "data/import/a.jpg", 100)

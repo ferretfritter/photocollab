@@ -59,20 +59,27 @@ class Engine:
 
     def __init__(self, folder: Path):
         cv2.setNumThreads(1)
-        self.finder = Model(Path(__file__).parent / "yunet.onnx", (1, 3, SMALL, SMALL))  # models.FINDER for pictures of any size, see tools/build_yunet.py
+        finder = Path(__file__).parent / "yunet.onnx"  # models.FINDER for pictures of any size, see tools/build_yunet.py
+        self.finder = Model(finder, (1, 3, SMALL, SMALL))
+        # A graphics card needs far longer to get ready for another size of picture than to look at one. So there it has
+        # one model for small and one for large pictures, and each only ever gets squares of the same size.
+        self.large_finder = Model(finder, (1, 3, LARGE, LARGE)) if self.finder.gpu else self.finder
         self.comparer = Model(folder / models.COMPARER, (1, 3, 112, 112))
         self.straightener = cv2.FaceRecognizerSF.create(str(folder / models.COMPARER), "")
 
     @property
     def processor(self) -> dict:
-        return self.comparer.processor if self.finder.gpu else self.finder.processor
+        return next((model.processor for model in (self.finder, self.large_finder) if not model.gpu), self.comparer.processor)
 
     def _find(self, image: np.ndarray, certain: float = SURE) -> np.ndarray:
         """Rows of left, top, width, height, five points on the face, and certainty."""
         height, width = image.shape[:2]
-        pixels = np.zeros((1, 3, -(-height // 32) * 32, -(-width // 32) * 32), np.float32)
+        side = SMALL if max(height, width) <= SMALL else LARGE
+        finder = self.finder if side == SMALL else self.large_finder
+        space = (side, side) if finder.gpu and max(height, width) <= side else (-(-height // 32) * 32, -(-width // 32) * 32)
+        pixels = np.zeros((1, 3, *space), np.float32)
         pixels[0, :, :height, :width] = image.transpose(2, 0, 1)
-        out = self.finder.run(OUTPUTS, {"input": pixels})
+        out = finder.run(OUTPUTS, {"input": pixels})
         rows = []
         for step, cls, obj, box, points in zip(STEPS, *(out[i:i + 3] for i in range(0, 12, 3))):
             sure = np.sqrt(np.clip(cls[0, :, 0], 0, 1) * np.clip(obj[0, :, 0], 0, 1))

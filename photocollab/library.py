@@ -1,5 +1,6 @@
 """The photo library: importing originals, and changing the copies."""
 import hashlib
+import io
 import json
 import logging
 import os
@@ -369,14 +370,22 @@ class Library:
             exact = {"k": "month", "y": when.year, "m": when.month}
         return (exact if dates.within(exact, date) else date), source
 
-    def add(self, name: str, incoming: Path, digest: str, tags: dict, moved: int = 0) -> int | None:
-        """Put a photo in the library and return its number, or nothing if the same one came in meanwhile. `moved` says
-        that it is from the import folder; see inbox.py."""
-        with Image.open(incoming) as image:
+    @staticmethod
+    def preview(path: Path) -> tuple[int, int, bytes]:
+        """The width and height of a photo as it is shown, and its small thumbnail. This is the slowest part of `add`."""
+        with Image.open(path) as image:
             preview = ImageOps.exif_transpose(image.convert("RGB") if image.mode not in ("RGB", "RGBA") else image)
             width, height = preview.size
             preview.thumbnail((SIZES["thumb"],) * 2)
-            preview = preview.convert("RGB")
+            preview.convert("RGB").save(made := io.BytesIO(), "WEBP", quality=82)
+        return width, height, made.getvalue()
+
+    def add(self, name: str, incoming: Path, digest: str, tags: dict, moved: int = 0,
+            preview: tuple[int, int, bytes] | None = None) -> int | None:
+        """Put a photo in the library and return its number, or nothing if the same one came in meanwhile. `moved` says
+        that it is from the import folder; see inbox.py. `preview` is what the function with that name made, if it was
+        done already."""
+        width, height, thumbnail = preview or self.preview(incoming)
         date, source = self._guess_date(name, tags)
         source = source or clean_source(self.config.default_source)
         description = str(tags.get("Description") or tags.get("ImageDescription") or "").strip()[:5000]
@@ -404,7 +413,7 @@ class Library:
             placed = self.config.library / path
             self._moving(placed)
             os.replace(incoming, placed)
-            preview.save(self._cache_path(photo_id, "thumb"), quality=82)
+            self._cache_path(photo_id, "thumb").write_bytes(thumbnail)
         return photo_id
 
     @staticmethod

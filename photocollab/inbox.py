@@ -11,10 +11,11 @@ import shutil
 import sqlite3
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import history, metadata, problems
-from .background import Job
+from .background import THREADS, Job, ahead
 from .config import Config
 from .db import Database
 from .library import FORMATS, Library, Refused, digest_of, to_disk
@@ -26,7 +27,17 @@ SETTLED = 8  # seconds that a file has to stay the same before it is taken, beca
 EMPTY = 3600  # seconds after which a folder is removed that was emptied here
 ASIDE = "Not imported"
 ALREADY, DELETED = "Already in PhotoCollab", "Deleted for good before"
+WORKERS = min(16, THREADS)  # how many photos to copy and look at together; most of the time goes to the processor
 ITSELF = "The import folder"  # what it is called in the list of problems
+
+
+@dataclass
+class Copy:
+    """A photo of which the library has a copy on disk, but not in the database yet."""
+    path: Path
+    digest: str
+    tags: dict
+    preview: tuple[int, int, bytes]
 
 
 class Inbox(Job):
@@ -61,19 +72,32 @@ class Inbox(Job):
         ready = [name for name, (_, since) in self.waiting.items() if now - since >= SETTLED and name not in self.failed]
         if ready:
             self.status.update(running=True, done=0, total=len(ready))
-        for name in ready:
+        try:
+            self._move_all(ready, files, stopping)
+        finally:  # copies that were made ahead, but not used because of a stop
+            for copy in self.config.library.glob(".incoming.import*"):
+                copy.unlink(missing_ok=True)
+        self._remove_empty()
+
+    def _move_all(self, ready: list[str], files: dict[str, tuple], stopping: threading.Event) -> None:
+        """Copy and look at several photos at the same time, but add them to the library and remove their files one by one."""
+        def copy(item):
+            number, name = item
+            return None if stopping.is_set() else self._copy(number, name, files[name])
+
+        for (_, name), copying in ahead(copy, enumerate(ready), WORKERS):
             if stopping.is_set():
                 return
             self.status["file"] = name
             try:
-                self._move(name, files[name])
+                if made := copying.result():
+                    self._move(name, files[name], made)
             except (FileNotFoundError, sqlite3.IntegrityError) as error:
                 if (self.folder / name).exists():
                     self._keep(name, files[name], error)  # and otherwise someone took it away meanwhile
             except Exception as error:
                 self._keep(name, files[name], error)
             self.status["done"] += 1
-        self._remove_empty()
 
     def _keep(self, name: str, sign, error: Exception) -> None:
         log.warning("Import folder, %r: %s", name, error)
@@ -147,21 +171,34 @@ class Inbox(Job):
 
     # ---- moving ----------------------------------------------------------
 
-    def _move(self, name: str, sign: tuple) -> None:
-        """Take in one photo, or put it aside. If the file changes meanwhile it stays, and is looked at again later."""
+    def _copy(self, number: int, name: str, sign: tuple) -> Copy | None:
+        """Copy one photo to the library's disk and read what is needed from it, or nothing if the file changes meanwhile.
+        Several of these run at once, so nothing is decided or changed here."""
         file = self.folder / name
         if not os.access(file.parent, os.W_OK | os.X_OK):  # then it could only be copied, and not moved
             raise PermissionError(errno.EACCES, "Not allowed to take files out of this folder", str(file.parent))
-        incoming = self.config.library / f".incoming.import{file.suffix.lower()}"
+        incoming = self.config.library / f".incoming.import{number}{file.suffix.lower()}"
         try:
             shutil.copyfile(file, incoming)
             to_disk(incoming)
             digest = digest_of(incoming)
+            if self._sign(file) == sign:
+                return Copy(incoming, digest, metadata.read([incoming]).get(str(incoming), {}), self.library.preview(incoming))
+        except BaseException:
+            incoming.unlink(missing_ok=True)
+            raise
+        incoming.unlink(missing_ok=True)
+        return None
+
+    def _move(self, name: str, sign: tuple, copy: Copy) -> None:
+        """Take in one photo, or put it aside. If the file changes meanwhile it stays, and is looked at again later."""
+        file = self.folder / name
+        try:
             if self._sign(file) != sign:
                 return
             with self.db.read() as con:
-                photo = con.execute("SELECT id, original, moved FROM photos WHERE sha256 = ?", (digest,)).fetchone()
-                erased = con.execute("SELECT 1 FROM erased WHERE sha256 = ?", (digest,)).fetchone()
+                photo = con.execute("SELECT id, original, moved FROM photos WHERE sha256 = ?", (copy.digest,)).fetchone()
+                erased = con.execute("SELECT 1 FROM erased WHERE sha256 = ?", (copy.digest,)).fetchone()
             if erased:
                 return self._put_aside(file, DELETED)
             if photo and (photo["moved"], photo["original"]) != (LEAVING, name):
@@ -169,13 +206,12 @@ class Inbox(Job):
             if photo:  # PhotoCollab was stopped before the file was gone, or was not allowed to remove it
                 photo_id = photo["id"]
             else:
-                tags = metadata.read([file]).get(str(file), {})
-                photo_id = self.library.add(name, incoming, digest, tags, moved=LEAVING)
+                photo_id = self.library.add(name, copy.path, copy.digest, copy.tags, moved=LEAVING, preview=copy.preview)
                 if not photo_id:  # it came in from the photo folder at the same moment
                     return
-            self._take_out(file, sign, digest, photo_id)
+            self._take_out(file, sign, copy.digest, photo_id)
         finally:
-            incoming.unlink(missing_ok=True)
+            copy.path.unlink(missing_ok=True)
 
     def _take_out(self, file: Path, sign: tuple, digest: str, photo_id: int) -> None:
         with self.db.read() as con:

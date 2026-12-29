@@ -799,6 +799,38 @@ def test_faces_are_found_where_opencv_finds_them():
             assert engine._compare(face) @ look / np.linalg.norm(look) > .9999
 
 
+@pytest.mark.skipif(not MODELS.exists(), reason="run python photocollab/models.py models")
+def test_a_graphics_card_gets_two_sizes_of_pictures(tmp_path):
+    """And finds the same faces with them."""
+    engine, seen = Engine(MODELS), {}
+
+    class Card:
+        gpu = "a card"
+
+        def __init__(self, name, model):
+            self.name, self.model = name, model
+
+        def run(self, outputs, inputs):
+            seen.setdefault(self.name, set()).add(inputs["input"].shape)
+            return self.model.run(outputs, inputs)
+
+    photos = [tmp_path / f"{number}.jpg" for number in range(3)]
+    for path, size in zip(photos, ((2400, 1600), (1601, 2399), (900, 700))):
+        photo = Image.new("RGB", size, (90, 120, 90))
+        for name, left in (("collins.jpg", 20), ("obama.jpg", size[0] // 2 + 20)):
+            with Image.open(SAMPLES / name) as face:
+                photo.paste(face.resize((size[0] // 2 - 40,) * 2), (left, 30))
+        photo.save(path)
+    before = [engine.find(path) for path in photos]
+    engine.finder, engine.large_finder = Card("small", engine.finder), Card("large", engine.finder)
+    after = [engine.find(path) for path in photos]
+    assert seen == {"small": {(1, 3, 640, 640)}, "large": {(1, 3, 1600, 1600)}}
+    for ours, theirs in zip(after, before):
+        assert len(ours) == len(theirs) == 2
+        for one, other in zip(ours, theirs):
+            assert one.look @ other.look > .999 and (one.x, one.y, one.turn) == pytest.approx((other.x, other.y, other.turn), abs=.002)
+
+
 def test_the_owner_sees_what_is_being_worked_on(site):
     site.finder.look()
     seen = []
