@@ -1751,6 +1751,21 @@ function placeSection(photo, pending) {
 // ---- asking Claude for the place --------------------------------------------
 
 const kmBetween = (a, b) => 111.2 * Math.hypot(a.lat - b.lat, (((a.lon - b.lon + 540) % 360) - 180) * Math.cos(a.lat * Math.PI / 180));
+const bearing = (a, b) => (Math.atan2((((b.lon - a.lon + 540) % 360) - 180) * Math.cos(a.lat * Math.PI / 180), b.lat - a.lat) * 180 / Math.PI + 360) % 360;
+
+// How to look around in Street View so that it shows what the photo does. `from` is where Google's camera was, which is
+// seldom just where the photographer stood, so it is turned and zoomed towards the same thing. `camera` is what Claude
+// said about the photo, or null, and then it looks at the pin.
+function sameView(camera, from, pin) {
+  const round = (number) => Math.round(number * 10) / 10, rad = Math.PI / 180;
+  if (!camera) return { heading: round(kmBetween(from, pin) > .01 ? bearing(from, pin) : 0), pitch: 0, fov: 90 };
+  const now = camera.at ? kmBetween(from, camera.at) : 0, then = camera.at ? kmBetween(camera, camera.at) : 0;
+  // From close by, a small mistake in where something is would turn the view far away from it.
+  if (now < .03 || then < .03) return { heading: camera.heading, pitch: camera.pitch, fov: camera.width };
+  const width = 2 * Math.atan(Math.tan(camera.width * rad / 2) * then / now) / rad;
+  return { heading: round(bearing(from, camera.at)), pitch: camera.pitch, fov: round(Math.max(20, Math.min(100, width))) };
+}
+
 const SURE = { sure: 'Claude is quite sure', likely: 'Claude thinks this is likely', guess: 'This is only a guess' };
 
 // What the owner has to do once, before Claude can be asked.
@@ -1769,6 +1784,50 @@ function findLocation(photo) {
   const hint = h('input.field', { id: 'location-hint', maxLength: 1000, autocomplete: 'off', placeholder: 'Our trip to the coast, or Uncle Ray lived nearby' });
   const name = h('input.field', { id: 'location-name', maxLength: 200, autocomplete: 'off' });
   let map = null, claude = null, spot = null, open = true; // what Claude found, and where the pin is now
+  let answer = null, kind = 'map', turn = 0; // all that Claude said, and what is shown of the spot
+  const street = h('.stack', { hidden: true, 'aria-live': 'polite' }), kinds = h('.choices', { role: 'group', 'aria-label': 'What to show of this place' });
+  const pick = (chosen) => {
+    kind = chosen;
+    kinds.replaceChildren(...[['map', 'Map'], ['satellite', 'Satellite'], ['street', 'Street View']].map(([value, text]) => button(text, () => { pick(value); kinds.querySelector('[aria-pressed=true]').focus(); }, '', { 'aria-pressed': String(value === kind) })));
+    if (!map) return;
+    const google = Boolean(map.street), other = kind === 'street' || (kind === 'satellite' && !google);
+    view.hidden = other || map.none;
+    street.hidden = !other;
+    box.classList.toggle('comparing', kind === 'street' && google);
+    if (google && !other) map.kind(kind === 'satellite');
+    draw();
+    if (other) beside(); else street.replaceChildren();
+  };
+  // What Claude said about the photographer, as long as the pin was not put somewhere else altogether.
+  const stood = () => (answer?.camera && spot && (same() || kmBetween(spot, answer.camera) <= 2) ? { ...answer.camera, ...(same() ? {} : spot) } : null);
+  const outside = (link, text) => h('a.link', { href: link, target: '_blank', rel: 'noreferrer' }, text);
+  const streetLink = (at, look, pano) => `https://www.google.com/maps/@?${new URLSearchParams({ api: 1, map_action: 'pano', viewpoint: `${at.lat},${at.lon}`, ...(pano ? { pano } : {}), ...look })}`;
+  // Shows Street View beside the photo, as wide as the photo and facing the same way.
+  const beside = async () => {
+    const mine = ++turn, camera = stood(), at = camera || spot, say = (...text) => street.replaceChildren(h('p.small.muted.wrap', {}, ...text));
+    if (!spot) return say('Put a pin on the map first, or type coordinates above.');
+    const look = sameView(camera, at, spot);
+    if (!map.street) {
+      return say(`To see ${kind === 'street' ? 'Street View' : 'satellite pictures'} here, the app needs a key for Google Maps, as GOOGLE_MAPS_KEY in its settings. The README says how to get one. `,
+        kind === 'street' ? outside(streetLink(at, look), 'Open Street View in Google Maps') : outside(`https://www.google.com/maps/@?${new URLSearchParams({ api: 1, map_action: 'map', center: `${spot.lat},${spot.lon}`, zoom: 18, basemap: 'satellite' })}`, 'Open it in Google Maps'));
+    }
+    say('Looking for Street View…');
+    let from;
+    try { from = await map.street({ lat: at.lat, lon: at.lon }); } catch (problem) { if (mine === turn && kind === 'street') say(problem.message); return; }
+    if (mine !== turn || kind !== 'street' || !open) return;
+    if (!from) return say('Google has no Street View within a kilometre of here. The satellite pictures may help instead.');
+    const seen = sameView(camera, from, spot), away = Math.round(kmBetween(from, at) * 1000), when = /^\d{4}-\d\d/.test(from.date) ? new Date(`${from.date.slice(0, 7)}-15`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) : from.date;
+    const shape = `${photo.width || 4} / ${photo.height || 3}`;
+    street.replaceChildren(
+      h('.beside', { style: `--shape: ${shape}; --wide: ${(photo.width || 4) / (photo.height || 3)}` },
+        h('figure', {}, h('img', { src: `/api/photos/${photo.id}/image`, alt: photo.description || photo.name }), h('figcaption.small.muted', {}, 'The photo')),
+        h('figure', {}, h('iframe', { title: 'Street View', allowfullscreen: '', referrerpolicy: 'strict-origin-when-cross-origin', // Google checks which site uses the key
+          src: `https://www.google.com/maps/embed/v1/streetview?${new URLSearchParams({ key: state.library.map.google, pano: from.pano, location: `${from.lat},${from.lon}`, ...seen })}` }),
+        h('figcaption.small.muted', {}, when ? `Street View, ${when}` : 'Street View'))),
+      h('p.small.muted.wrap', {}, [!camera ? (answer && !('camera' in answer) ? 'Claude was asked before it also looked for the direction. Press Ask again for that. Until then this looks towards the pin.' : 'Which way the photo faces is not known here, so this looks towards the pin. Look around in it yourself.')
+        : `${{ sure: 'This looks the way that Claude is quite sure the photo faces', likely: 'This looks the way that the photo probably faces', guess: 'The direction is only a guess' }[camera.certainty]}${camera.facing ? `, towards ${camera.facing}` : ''}. Drag it to look around.`,
+      away >= 15 && `The closest Street View is ${away} m (${Math.round(away * 3.281).toLocaleString()} ft) from ${!camera || !same() ? 'the pin' : 'where Claude thinks the photographer stood'}, so things can look shifted.`].filter(Boolean).join(' '), ' ', outside(streetLink(from, seen, from.pano), 'Open Street View in Google Maps')));
+  };
   const same = () => Boolean(claude && spot && claude.lat === spot.lat && claude.lon === spot.lon);
   const moved = () => {
     const { lat, lon } = map.pin();
@@ -1776,13 +1835,14 @@ function findLocation(photo) {
     // Claude's name for the place does not go along to somewhere else.
     if (claude?.name && kmBetween(claude, spot) > 1) { if (name.value === claude.name) name.value = ''; } else if (claude && !name.value) name.value = claude.name;
     draw();
+    if (!street.hidden) beside();
   };
   const failed = (text) => { error.textContent = text; };
   const draw = () => {
     use.textContent = same() ? 'Accept this place' : 'Use my pin';
     use.disabled = !spot;
     back.hidden = !claude || same();
-    where.replaceChildren(...(spot ? [`${same() ? "Claude's pin" : 'Your pin'}: ${spot.lat}, ${spot.lon}. `, ...(same() ? [] : [h('a.link', { href: googleMaps(spot), target: '_blank', rel: 'noreferrer' }, 'Open in Google Maps'), '. ']), 'To move the pin, drag it or click the map.']
+    where.replaceChildren(...(spot ? [`${same() ? "Claude's pin" : 'Your pin'}: ${spot.lat}, ${spot.lon}. `, ...(same() ? [] : [h('a.link', { href: googleMaps(spot), target: '_blank', rel: 'noreferrer' }, 'Open in Google Maps'), '. ']), kind === 'map' || view.hidden === false ? 'To move the pin, drag it or click the map.' : '']
       : ['Move the map to where the photo was taken and click the spot, or type coordinates above it.']));
   };
   const use = button('Use my pin', () => {
@@ -1797,10 +1857,11 @@ function findLocation(photo) {
     let pin = null;
     const put = (at) => { pin = at; moved(); };
     view.hidden = true;
-    return { show: put, put, pin: () => pin, close: () => {} };
+    return { none: true, show: put, put, pin: () => pin, close: () => {} };
   };
 
-  const show = async (answer) => {
+  const show = async (said) => {
+    answer = said;
     const near = answer.within_km;
     claude = answer.place;
     spot = null;
@@ -1814,12 +1875,14 @@ function findLocation(photo) {
     draw();
     const zoom = near <= .3 ? 16 : near <= 3 ? 14 : near <= 30 ? 10 : 7;
     if (map) { if (claude) map.show(claude, zoom); } else {
-      const opened = state.library.map && await openMap(view, { ...mapStart(claude, zoom), moved, failed }).catch((problem) => failed(problem.message));
+      const opened = state.library.map && await openMap(view, { ...mapStart(claude, zoom), kinds: false, moved, failed }).catch((problem) => failed(problem.message));
       if (!open) return opened?.close();
       map = opened || onlyCoordinates();
+      kinds.hidden = !opened;
     }
     if (claude) map.put(claude);
     else if (map.pin()) moved(); // the pin that was put there before asking again
+    pick(kind);
   };
   // Waits for Claude's answer, which the server also keeps if this window is closed.
   const wait = async (now) => {
@@ -1841,12 +1904,13 @@ function findLocation(photo) {
     draw();
   };
   const ask = async () => { again.disabled = true; try { await wait(await api('POST', path, { hint: hint.value })); } catch (problem) { error.textContent = problem.message; again.disabled = false; } };
-  const rest = h('.stack', { hidden: true }, search.node, view, where, labelled('Name, if you want one', name), h('.row', {}, use, back),
+  const rest = h('.stack', { hidden: true }, search.node, kinds, view, street, where, labelled('Name, if you want one', name), h('.row', {}, use, back),
     h('form.stack', { onsubmit: (event) => { event.preventDefault(); return ask(); } }, labelled('Something you know that can help Claude', hint), h('.row', {}, again)));
   box.append(h('.stack', {}, h('.spread', {}, h('h2', {}, 'Find location'), button('Close', () => box.close(), 'link')),
     h('.asked', {}, h('img', { src: `/api/photos/${photo.id}/image`, alt: photo.description || photo.name }), h('.stack', {}, told, error)), rest,
     h('p.small.muted', {}, 'This sends the photo, its date and what you type here to Anthropic, the maker of Claude, and is paid from your account there. Nothing is saved to the photo until you accept a place.')));
   box.addEventListener('close', () => { open = false; search.stop(); map?.close(); box.remove(); });
+  pick(kind);
   document.body.append(box);
   box.showModal();
   return attempt(async () => {
