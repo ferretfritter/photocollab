@@ -14,7 +14,7 @@ MONTHS = ["January", "February", "March", "April", "May", "June", "July",
           "August", "September", "October", "November", "December"]
 SEASONS = {1: "Winter", 4: "Spring", 7: "Summer", 10: "Fall"}
 FIRST_YEAR = 1826  # the oldest surviving photograph
-FIRST_BIRTH = 1700
+FIRST_BIRTH = 1000  # family trees go back a long way
 
 
 class BadDate(ValueError):

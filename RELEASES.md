@@ -17,6 +17,24 @@ The newest release is first. The version that is running is shown at the bottom 
 ### Fixed
 - A photo is never filed over a file in the library that PhotoCollab does not know, such as after an older database was put back.
 
+## 0.9.59 (2026-12-29)
+
+### New
+- **Import a family tree** on the Family tree page reads a GEDCOM file (.ged), which Ancestry, MyHeritage and most family tree
+  programs can export. It brings in names, birth and death dates, parents, partners and children, so that nobody has to type them.
+- Before anything is saved you see who in the file was found in PhotoCollab, who is new, and what would be added. You can say
+  that two people are the same or not, for example that Grandma in your photos is June in the file, and leave people out.
+- Only what is still empty is filled in, or made more exact. Dates and relationships that you entered before are kept.
+- People with exactly the same name get a year behind it, because everyone in PhotoCollab has a name of their own.
+- When a user imports a file, it waits for you as one change under **Changes to review**. You can approve or ignore all of it, or
+  answer each change by itself.
+- You can undo an import, right after it or later under **Import a family tree**. What was changed since then is kept.
+- Notes, places, marriage dates and pictures in the file are not used, and nothing from it is written into photos.
+
+### Changed
+- Birth and death dates can now go back to the year 1000 instead of 1700.
+- A wide family tree now opens where the oldest generation is.
+
 ## 0.9.58 (2026-12-29)
 
 ### New

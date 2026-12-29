@@ -41,6 +41,7 @@ ACTIONS = {
     "recognize_face": "Had a drawn face looked at", "find_more_faces": "Looked for more faces in a photo",
     "rename_person": "Renamed a person", "set_birth_date": "Set a birth date", "set_death_date": "Set a death date",
     "set_family": "Set someone's family", "set_details": "Set someone's details",
+    "import_tree": "Imported a family tree", "decide_import": "Approved or ignored a family tree", "undo_import": "Took back an imported family tree",
     "add_album": "Made an album", "change_album": "Changed an album", "delete_album": "Deleted an album",
     "withdraw_album": "Took back changes to an album", "decide_album": "Approved or ignored changes to an album",
     "withdraw_person": "Took back a change to a person", "decide_person": "Approved or ignored a change to a person",
@@ -49,13 +50,13 @@ ACTIONS = {
     "event_done": "Answered an event", "event_again": "Took back the answer to an event",
     "find_location": "Asked Claude where a photo was taken", "ask_claude": "Asked Claude about a photo", "scan": "Looked for new photos", "retry": "Tried failed files again"}
 # These requests only work something out or remember what was read, and change nothing for others.
-QUESTIONS = {"would_be", "find_address", "comments_seen", "read_messages", "look_at_reset", "test_mail"}
+QUESTIONS = {"would_be", "find_address", "comments_seen", "read_messages", "look_at_reset", "test_mail", "open_tree", "plan_import"}
 # What the app does by itself.
 BY_ITSELF = {"import": "Copied or moved in photos and read their files", "faces": "Found and recognized faces", "app": "Something else"}
 
 # The tables whose changes are kept, with the columns that are not: those that follow from others, and technical ones.
 KEPT = {"users": {"created_at"}, "people": set(), "photo_people": set(), "family": set(), "albums": {"created_at"},
-        "album_photos": set(), "album_users": set(), "suggestions": set(), "album_changes": set(), "person_changes": set(), "comments": {"edited_at"}, "deleted": set(),
+        "album_photos": set(), "album_users": set(), "suggestions": set(), "album_changes": set(), "person_changes": set(), "tree_imports": {"action_id"}, "comments": {"edited_at"}, "deleted": set(),
         "face_rejects": set(), "event_answers": set(),
         "chats": {"created_at"}, "chat_users": {"read_id"}, "chat_messages": {"at"},
         "photos": {"sha256", "name", "width", "height", "date_label", "taken", "year", "added_at", "modified_at", "location_label",

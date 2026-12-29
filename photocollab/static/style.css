@@ -319,6 +319,15 @@ button.who-is:hover { background: var(--tint); }
 .tree-notes { display: grid; gap: 6px; margin-bottom: 16px; padding: 12px 14px; border-radius: 8px; background: var(--paper); }
 .tree-more { margin-top: 22px; }
 .tree-more ul { margin: 8px 0 0; padding-left: 20px; }
+dialog.import-tree { width: min(760px, calc(100vw - 32px)); }
+.import-part { border: 1px solid var(--line); border-radius: 8px; }
+.import-part summary { padding: 11px 14px; font-weight: 600; cursor: pointer; }
+.import-part > p { margin: 0 14px 6px; }
+dialog .import-part ul:not(.stays) { max-height: 46dvh; padding: 0 14px 8px; overflow-y: auto; }
+.import-part li { padding: 7px 0; border-top: 1px solid var(--line); }
+.import-part li .field { flex: 0 1 260px; }
+.import-part li .grow { min-width: 160px; }
+.import-changes { margin-top: 12px; }
 .tree-friends { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; }
 .person-change { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
 .events { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px * var(--size)), 1fr)); gap: 14px; }

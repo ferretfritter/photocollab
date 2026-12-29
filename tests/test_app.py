@@ -1018,7 +1018,7 @@ def test_the_owner_dates_a_photo_by_an_age(site):
     assert "birth date" in site.owner.get(where, params={"person": "Mary", "age": 2}).json()["detail"]
     assert set_born(site, "Mary", BORN).status_code == 200
     set_born(site, "Bob", {"k": "year", "y": 1940})
-    assert set_born(site, "Bob", {"k": "year", "y": 1690}).status_code == 400
+    assert set_born(site, "Bob", {"k": "year", "y": 990}).status_code == 400
     assert person(site.owner, "Mary")["born_label"] == "March 14, 1950"
     for age in ("two", "-1", "121", "90"):  # the last would be in the future
         assert site.owner.get(where, params={"person": "Mary", "age": age}).status_code == 400

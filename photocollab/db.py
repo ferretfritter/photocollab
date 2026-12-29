@@ -87,6 +87,12 @@ CREATE TABLE IF NOT EXISTS person_changes (
   other TEXT COLLATE NOCASE, value TEXT NOT NULL, asked TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
   created_at REAL NOT NULL, answered_at REAL);
 CREATE INDEX IF NOT EXISTS person_changes_status ON person_changes (status, user_id);
+CREATE INDEX IF NOT EXISTS person_changes_person ON person_changes (person, kind);
+-- Family trees that were read from files, with how much each brought in; see imports.py. The status is pending, approved,
+-- declined or undone, and `action_id` the action that saved it.
+CREATE TABLE IF NOT EXISTS tree_imports (
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users, file TEXT NOT NULL, people INTEGER NOT NULL,
+  links INTEGER NOT NULL, dates INTEGER NOT NULL, status TEXT NOT NULL, created_at REAL NOT NULL, answered_at REAL, action_id INTEGER);
 -- What people say to each other about a photo or an album; see comments.py. No number is used twice, so that `last` in
 -- `comment_reads`, the newest comment that a user has seen there, stays right after one is deleted.
 CREATE TABLE IF NOT EXISTS comments (
@@ -172,6 +178,7 @@ ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "e
          "faces": dict.fromkeys(("unseen", "quiet"), "INTEGER NOT NULL DEFAULT 0"),
          **dict.fromkeys(("changes", "tasks"), {"action_id": "INTEGER"}),  # see history.py
          "comments": {"edited_at": "REAL"},
+         "person_changes": {"import_id": "INTEGER REFERENCES tree_imports"},  # the file it came from; see imports.py
          "task_items": {"details": "TEXT", "failed_at": "REAL"},  # the error itself, and when it happened
          "people": {"born": "TEXT", "died": "TEXT", "description": "TEXT NOT NULL DEFAULT ''", "links": "TEXT NOT NULL DEFAULT '[]'"},
          "photos": {"location": "TEXT", "location_label": "TEXT NOT NULL DEFAULT ''",
@@ -232,6 +239,7 @@ class Database:
                 con.execute("UPDATE photos SET unwritten = 1 WHERE id IN"
                             " (SELECT photo_id FROM faces WHERE person_id IS NOT NULL AND NOT hidden)")
             con.execute("CREATE INDEX IF NOT EXISTS photos_location ON photos (location_label)")
+            con.execute("CREATE INDEX IF NOT EXISTS person_changes_import ON person_changes (import_id) WHERE import_id IS NOT NULL")
             con.execute("CREATE INDEX IF NOT EXISTS photos_unwritten ON photos (unwritten) WHERE unwritten")
             con.execute("COMMIT")
         except BaseException:
