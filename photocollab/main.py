@@ -21,7 +21,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, backup, chats, combine, comments, dates, gedcom, history, imports, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, storage, timeline, tree
+from . import __version__, addresses, auth, background, backup, chats, combine, comments, dates, gedcom, history, imports, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, storage, timeline, tree, undoing
 from .claude import Claude
 from .config import Config
 from .contents import ContentFinder
@@ -1742,6 +1742,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             library.undo(con, item.ref)
         return bool(there), None
 
+    def back_step(con, what: dict, item: Item) -> tuple[bool, None]:
+        """Undo what an earlier action changed in the file of one photo, unless it was changed again since."""
+        return undoing.put_back_fields(con, library, what["action"], item.photo_id), None
+
     def rename_step(con, what: dict, item: Item) -> tuple[bool, None]:
         """Give a person their new name in one photo."""
         old, name, people = what["old"], what["name"], library.people_of(con, item.photo_id)
@@ -1771,7 +1775,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                     " AND json_extract(value, '$.person') = ? COLLATE NOCASE", (name, old))
         return []
 
-    tasks = Tasks(db, library, {"change": change_step, "name": name_step, "erase": erase_step, "undo": undo_step,
+    tasks = Tasks(db, library, {"change": change_step, "name": name_step, "erase": erase_step, "undo": undo_step, "back": back_step,
                                 "rename": rename_step}, {"rename": rename_last})
     app.state.tasks = tasks
 
@@ -1856,6 +1860,21 @@ def create_app(config: Config | None = None) -> FastAPI:
         for change_id in reversed(body.ids):
             with library.change() as con:
                 library.undo(con, change_id)
+
+    @app.get("/api/history")
+    def what_was_done(before: int | None = None, by: int | None = None, user=Depends(signed_in)):
+        with db.read() as con:
+            return undoing.listed(con, user, *(("1", []) if user["role"] == "owner" else visible(user, "photo_id")), before, by)
+
+    @app.post("/api/history/{action_id}/undo")
+    def undo_action(action_id: int, user=Depends(signed_in)):
+        """Undo anything in the history. Users can only take back what still waits for the owner."""
+        with library.change() as con:
+            done = undoing.undo(con, library, tasks, action_id, user)
+        tasks.hurry.set()
+        if user["role"] == "owner":
+            finder.caught_up = False  # someone in photos that are back may have been named meanwhile
+        return done
 
     @app.patch("/api/people/{person_id}")
     def rename_person(person_id: int, body: Name, _=Depends(owner)):

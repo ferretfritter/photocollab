@@ -16,8 +16,10 @@
 - Everything that a user or the owner does is kept with who did it, when, and how it was before and after, for a history and
   undo later. `photocollab/history.py` does this for every change made in `Database.write()`. A new request that changes
   something goes in `ACTIONS` there and gets a step in `tests/test_history.py`, and a new table or column that people change
-  goes in `KEPT`. Replace only the rows that differ, so that the record says what really changed. Work that the app does by
-  itself says so with `history.by_app`.
+  goes in `KEPT`. If the owner or a user should be able to undo it in the history, its name also goes in `OWNER` or `USER` in
+  `photocollab/undoing.py`, and `tests/test_undoing.py` then checks that undoing it brings back everything.
+  Replace only the rows that differ, so that the record says what really changed. Work that the app does by itself says so with
+  `history.by_app`.
 - Everything that anyone but the owner changes waits for the owner, who approves, modifies or ignores it. The user who made the
   change sees it as done at once, other users see that it waits, and nothing is final or written into a file before the owner
   approves. `photocollab/review.py` does this: what waits goes in `suggestions`, `album_changes`, `person_changes` or `event_changes`, `show_own` lays it over

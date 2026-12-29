@@ -24,6 +24,7 @@ FREE = {"login": "their own account", "logout": "their own account", "change_pas
         "add_comment": "a comment never changes a photo, and the owner gets an alert", "edit_comment": "their own comment",
         "delete_comment": "their own comment",
         **dict.fromkeys(("start_chat", "send_message", "delete_message", "change_chat", "leave_chat"), "messages never change a photo"),
+        "undo_action": "takes back what still waits; see undoing.py",
         "withdraw": "takes back what still waits", "withdraw_album": "takes back what still waits",
         "withdraw_person": "takes back what still waits", "withdraw_event": "takes back what still waits"}
 ANSWER_SHOWN = 30 * 24 * 3600  # how long a user is told that the owner decided something else

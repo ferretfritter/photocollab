@@ -2847,7 +2847,7 @@ async function compareDialog(one, other, keep) {
         [stays, 1 - stays].map((at) => h('option', { value: at, selected: at === (chosen[kind] ?? better ?? stays) }, `${people[at][kind]} (from ${people[at].name})`))))),
       differ.length > 0 && h('div', {}, h('p', {}, 'Their relationships differ. These are kept:'), h('ul', {}, differ.map(({ name, kinds }) => h('li', {}, `${isTo(name, kinds[stays], keeps.name)}, and not ${aKin(kinds[1 - stays])}`)))),
       h('p', {}, `${goes.count ? `${goes.count === 1 ? 'The photo' : `All ${goes.count.toLocaleString()} photos`} of ${goes.name}, with the named faces, ${goes.count === 1 ? 'moves' : 'move'} to ${keeps.name}. ` : ''}${keeps.name} also gets the relationships, dates and notes that only ${goes.name} has. The name ${goes.name} is then gone.`),
-      h('p.small.muted', {}, isOwner() ? 'The new name is written into the photos. This cannot be undone with a button, so look at both first.' : 'You see it as done at once. For everyone else it waits until the owner has approved it.'),
+      h('p.small.muted', {}, isOwner() ? 'The new name is written into the photos. If you change your mind, undo it in History, at the lower left.' : 'You see it as done at once. For everyone else it waits until the owner has approved it.'),
       error, h('.row', {}, save, button('Choose someone else', () => combineDialog()))].flat().filter(Boolean));
   };
   const save = button('Combine them', async () => {
@@ -3336,7 +3336,7 @@ function accountMenu() {
   const menu = h('.menu', { id: 'account-menu', popover: 'auto' },
     h('button.link.who', { type: 'button', onclick: () => { close(); openSettings(); } }, profilePicture(user), h('span', {}, h('strong', {}, user.username), h('span.small.muted', {}, 'Settings'))),
     h('button.link.to-messages', { type: 'button', onclick: () => { close(); openMessages(); } }, h('span.grow', {}, 'Messages'), h('span.count.hot', { hidden: true })), h('.alerts'),
-    button('', switchTheme, 'link.theme'), button('Sign out', () => attempt(async () => { close(); await api('POST', '/logout'); await boot(); }), 'link'));
+    button('History', () => { close(); openHistory(); }, 'link'), button('', switchTheme, 'link.theme'), button('Sign out', () => attempt(async () => { close(); await api('POST', '/logout'); await boot(); }), 'link'));
   const open = h('button.account', { type: 'button', popovertarget: 'account-menu', 'aria-label': `Account menu for ${user.username}`, title: user.username }, profilePicture(user));
   menu.addEventListener('beforetoggle', () => { const box = open.getBoundingClientRect(); menu.style.top = box.bottom + 6 + 'px'; menu.style.right = document.documentElement.clientWidth - box.right + 'px'; });
   return [open, menu];
@@ -3624,6 +3624,27 @@ async function endTasks() {
 
 const givenTasks = (full) => [state.library.tasks_error && stopped('Your changes', state.library.tasks_error), ...state.library.tasks.map((task) => givenTask(task, full))].filter(Boolean);
 
+// What was done goes from the lower left after a moment, like other messages. What went wrong stays until someone closes it.
+// The window with details and the history still have it. Remembered in this browser, or it would be back with the next visit.
+const SAID_FOR = 10000;
+const saidBefore = new Set(JSON.parse(localStorage.getItem('tasks said') ?? '[]')), leaving = new Set();
+function cornerTasks() {
+  for (const { id, said, failed } of state.library.tasks) {
+    if (!said) { saidBefore.delete(id); continue; } // it is being tried again
+    if (failed || saidBefore.has(id) || leaving.has(id)) continue;
+    leaving.add(id);
+    const leave = () => {
+      if (document.hidden || $('#tasks .given:is(:hover, :focus-within)')) return setTimeout(leave, 2000); // someone is about to use it, or has not seen it
+      leaving.delete(id);
+      saidBefore.add(id);
+      localStorage.setItem('tasks said', JSON.stringify([...saidBefore].slice(-50)));
+      renderTasks();
+    };
+    setTimeout(leave, SAID_FOR);
+  }
+  return [state.library.tasks_error && stopped('Your changes', state.library.tasks_error), ...state.library.tasks.filter((task) => !task.said || task.failed || !saidBefore.has(task.id)).map((task) => givenTask(task))].filter(Boolean);
+}
+
 // One task with its progress, or with what it did. With `full` also which photos something went wrong with.
 function givenTask(task, full) {
   const press = (key, text, action) => button(text, (event) => { event.target.disabled = true; return attempt(action).finally(() => { event.target.disabled = false; }); }, 'link', { id: `task-${key}-${task.id}${full ? '-full' : ''}` });
@@ -3637,6 +3658,70 @@ function givenTask(task, full) {
   full && moreProblems(task.failed - task.problems.length, task.id),
   h('.row', {}, task.can_stop && tend('stop', 'Stop'), task.can_undo && press('undo', 'Undo', undoTask(task.id)),
     task.said && task.failed > 0 && [tend('retry', 'Try again'), !full && button('Why?', tasksDialog, 'link', { id: 'task-why-' + task.id })], task.said && tend('close', 'Close')));
+}
+
+// ---- history ----------------------------------------------------------------
+
+// What people did, the newest first, with Undo for each. The owner sees everyone, and others only themselves.
+async function openHistory() {
+  const said = h('p', { role: 'status' }), list = h('.done-list'), foot = h('.row');
+  let shown = [], whose = '', changed = false;
+  const load = async (before) => {
+    const asked = whose, page = await api('GET', '/history?' + new URLSearchParams({ ...(before && { before }), ...(whose && { by: whose }) }));
+    if (asked !== whose) return page; // someone else was chosen meanwhile
+    shown = before ? [...shown, ...page.actions] : page.actions;
+    draw(page.more);
+    return page;
+  };
+  const older = (event) => { event.target.disabled = true; return tryIt(() => load(shown.at(-1).id)).finally(() => { event.target.disabled = false; }); };
+  const tryIt = async (action) => {
+    said.className = 'muted';
+    try { await action(); } catch (error) { said.className = 'error'; said.replaceChildren(...errorText(error)); }
+  };
+  const undo = (one, event) => {
+    event.target.disabled = true;
+    said.className = 'muted';
+    said.textContent = 'Undoing...';
+    return tryIt(async () => {
+      const { stays, task } = await api('POST', `/history/${one.id}/undo`);
+      changed = true;
+      state.library = await api('GET', '/library');
+      if (task) state.following.set(task, {});
+      renderNav();
+      wake?.();
+      await load();
+      list.scrollTop = 0;
+      said.textContent = `Undone: ${one.what}.${stays ? ' What was changed again since then was kept.' : ''}${task ? ' The photos follow one by one, also if you close the page.' : ''}`;
+    }).finally(() => { event.target.disabled = false; });
+  };
+  const entry = (one) => h('li.done' + (one.undone ? '.undone' : ''), {},
+    h('time.small.muted', { dateTime: new Date(one.at * 1000).toISOString() }, new Date(one.at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })),
+    h('.what', {}, h('strong', {}, one.what), isOwner() && !one.mine && h('span.muted', {}, ` by ${one.by}`),
+      one.count > 1 && h('span.muted', {}, `, ${plural(one.count, 'photo')}`),
+      one.lines.map((line) => h('div.small.wrap', {}, line)), one.more > 0 && h('div.small.muted', {}, 'and more'),
+      one.photos.length > 0 && h('.small-photos', {}, one.photos.map((id) => h('img', { src: `/api/photos/${id}/image`, alt: '', loading: 'lazy' })))),
+    one.undone ? h('span.muted', {}, 'Undone') : one.can_undo ? button('Undo', (event) => undo(one, event), 'button', { 'aria-label': `Undo: ${one.what}` })
+      : one.waits ? button('Review', () => { $('#dialog').close(); go('review'); }, 'button') : '');
+  const draw = (more) => {
+    const days = new Map();
+    for (const one of shown) { const day = new Date(one.at * 1000).toLocaleDateString([], { dateStyle: 'full' }); days.set(day, [...(days.get(day) ?? []), one]); }
+    list.replaceChildren(...(shown.length ? [...days].map(([day, those]) => h('section', {}, h('h3', {}, day), h('ul', {}, those.map(entry)))) : [h('p.muted', {}, 'Nothing was changed yet.')]));
+    foot.replaceChildren(...(more ? [button('Show older', older)] : []));
+  };
+  const choose = h('select.field', { id: 'history-by', 'aria-label': 'Whose changes', onchange: () => { whose = choose.value; said.textContent = ''; tryIt(() => load()); } });
+  await attempt(async () => {
+    const { users } = await load();
+    choose.append(h('option', { value: '' }, 'Everyone'), ...users.map((user) => h('option', { value: user.id }, user.name)));
+    const filter = users.length > 1 && choose;
+    dialog('History', h('.stack.history', {}, h('p.small.muted', {}, isOwner() ? 'Undo puts back what was changed. What was changed again since then stays as it is now.' : 'What you did. You can undo what still waits for the owner.'), filter, said, list, foot));
+    const box = $('#dialog');
+    box.addEventListener('close', () => {
+      if (!changed) return;
+      const { view, value } = state, lib = state.library; // what is open may be gone now
+      const gone = (view === 'album' && !lib.albums.some((one) => one.id === +value)) || (view === 'person' && !lib.people.some((one) => one.id === +value));
+      attempt(() => (gone ? go('all') : refresh()));
+    }, { once: true });
+  });
 }
 
 // ---- importing ------------------------------------------------------------
@@ -3697,11 +3782,11 @@ function renderTasks() {
   const box = $('#tasks');
   if (!box || !state.library.scan) return;
   const list = tasks(), open = list.filter((task) => task.state !== 'Done' || task.result), typing = box.contains(document.activeElement) ? document.activeElement.id : '';
-  box.replaceChildren(...givenTasks(), h('button.summary', { type: 'button', id: 'tasks-open', 'aria-haspopup': 'dialog', onclick: tasksDialog },
+  box.replaceChildren(...cornerTasks(), h('button.summary', { type: 'button', id: 'tasks-open', 'aria-haspopup': 'dialog', onclick: tasksDialog },
     open.length ? open.map((task) => h('span.task', {}, h('span.name', {}, task.job.running ? task.now : task.name), h('span' + (task.state === 'Stopped' ? '.error' : '.muted'), {}, task.state === 'Working' ? percent(task) : task.state), task.photo && h('span.small.muted.file', {}, task.photo), task.result && h('span.file', {}, task.result), task.state === 'Working' && bar(task)))
       : h('span.task', {}, h('span.name', {}, 'Up to date'), h('span.muted', {}, 'Details')),
     state.library.failed.count > 0 && h('span.task', {}, h('span.name.error', {}, `${plural(state.library.failed.count, 'problem')} with files`))),
-  state.library.scan.running ? '' : button('Check for new photos', checkForPhotos, 'link', { id: 'tasks-check' }));
+  h('.row', {}, !state.library.scan.running && button('Check for new photos', checkForPhotos, 'link', { id: 'tasks-check' }), button('History', openHistory, 'link', { id: 'tasks-history', 'aria-haspopup': 'dialog' })));
   if (typing) document.getElementById(typing)?.focus();
   $('#system')?.replaceChildren(...systemDetails().flat().filter(Boolean));
   const details = $('#task-details');

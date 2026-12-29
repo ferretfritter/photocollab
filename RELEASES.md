@@ -2,6 +2,20 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.70 (2026-12-29)
+
+### New
+- **History, with Undo for anything further back.** Click **History** at the lower left, or in the menu under your picture. It
+  lists what was done, the newest first, with what changed and the photos it was about. The owner sees what everyone did, and can
+  choose one person. Other users see only what they did themselves, and can undo what still waits for the owner.
+- Undo there takes back only that one action. Whatever was changed again since then is kept. An undo can be undone as well.
+- **Combining two people can now be undone**, and so can renaming a person and deleting an album or event.
+- The history starts with version 0.9.40, because PhotoCollab did not keep what was done before that.
+
+### Changed
+- What was done with many photos is shown at the lower left for ten seconds and then goes away by itself. It stays while the mouse
+  is on it. Work that is still going on stays, and so does a message about photos that could not be changed.
+
 ## 0.9.69 (2026-12-29)
 
 ### Changed
