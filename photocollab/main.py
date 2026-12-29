@@ -256,11 +256,12 @@ def create_app(config: Config | None = None) -> FastAPI:
     finder = FaceFinder(config, db, library)
     contents = ContentFinder(config, db, library)
     jobs = [job for job, wanted in ((contents, config.find_contents), (finder, config.find_faces)) if wanted]
-    pictures = PictureMaker(db, library)
+    pictures, enlarged = PictureMaker(db, library, "medium"), PictureMaker(db, library, "large")
     jobs.insert(0, pictures)  # it is quick, and what everyone sees
     events = EventFinder(db, contents)
     if config.find_contents:
         jobs.append(events)  # after the others, because it compares what they found
+    jobs.append(enlarged)  # last, since all photos together can take a while
     writer = DetailsWriter(db, library)
     tiles = "" if config.map_tiles.lower() in ("off", "false", "no", "0") else config.map_tiles
     tile_site = re.match(r"https?://[\w.:-]+", tiles)  # the only other site that the pages may show pictures from
@@ -295,7 +296,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         stopping.set()
 
     app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, dependencies=[Depends(recorded)])
-    app.state.locator, app.state.pictures = locator, pictures
+    app.state.locator, app.state.pictures, app.state.enlarged = locator, pictures, enlarged
     app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.events, app.state.writer = db, library, finder, contents, events, writer
 
     @app.exception_handler(Refused)
@@ -593,7 +594,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 result["tasks"], result["tasks_error"] = tasks.shown(con), tasks.status["error"]
                 result["writer"] = {**writer.status, "left": writer.left(con)}
                 result["events"] = len(events.waiting(con)) if events in jobs else None
-                for name, job in (("pictures", pictures), ("finder", finder), ("contents", contents)):
+                for name, job in (("pictures", pictures), ("enlarged", enlarged), ("finder", finder), ("contents", contents)):
                     result[name] = {**job.status, "left": job.left(con)} if job in jobs else None
         return result
 
