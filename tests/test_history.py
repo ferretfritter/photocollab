@@ -5,7 +5,7 @@ import time
 import numpy as np
 
 from photocollab import history, locate
-from tests.test_app import detail, suggest
+from tests.test_app import comment, detail, suggest
 from tests.test_faces import JUN, MARY, faces, like, site  # noqa: F401
 
 BOX = {"x": .7, "y": .6, "w": .2, "h": .3}
@@ -88,8 +88,11 @@ def steps(site):
     yield "decide", owner, lambda: do(site, owner, "post", f"suggestions/{last(site, 'suggestions')}/decide", {"approve": True})
     yield "undo", owner, lambda: do(site, owner, "post", "undo", {"ids": [last(site, "changes")]})
     yield "decide", owner, lambda: do(site, owner, "post", f"suggestions/{last(site, 'suggestions')}/decide", {"approve": False})
-    yield "suggest", carol, lambda: do(site, carol, "post", f"photos/{two}/suggestions/comment", {"value": "At the lake"})
+    yield "suggest", carol, lambda: do(site, carol, "post", f"photos/{two}/suggestions/description", {"value": "At the lake"})
     yield "withdraw", carol, lambda: do(site, carol, "delete", f"suggestions/{last(site, 'suggestions')}")
+    yield "add_comment", carol, lambda: do(site, carol, "post", f"photos/{two}/comments", {"text": "Who is this?"})
+    yield "add_comment", owner, lambda: do(site, owner, "post", f"photos/{two}/comments", {"text": "Jun", "reply_to": last(site, "comments")})
+    yield "delete_comment", carol, lambda: do(site, carol, "delete", f"comments/{last(site, 'comments') - 1}")
     yield "download", carol, lambda: carol.get(f"/api/photos/{one}/file").raise_for_status()
     face = lambda photo, at=0: faces(owner, photo)[at]["id"]
     yield "suggest", carol, lambda: do(site, carol, "post", f"photos/{two}/suggestions/person", {"value": "Jun", "face": face(two, 1)})
@@ -205,7 +208,7 @@ def test_what_did_not_happen_is_not_kept(site):
     before = last(site, "actions"), last(site, "history")
     photo = site.ids[1]
     assert site.owner.post("/api/photos/change", json={"ids": [photo], "date": {"k": "year", "y": 1}}).status_code == 400
-    assert site.owner.post(f"/api/photos/{photo}/suggestions/comment", json={"value": " "}).status_code == 400
+    assert site.owner.post(f"/api/photos/{photo}/comments", json={"text": " "}).status_code == 400
     assert site.carol.post("/api/photos/delete", json={"ids": [photo]}).status_code == 403
     assert site.carol.post("/api/login", json={"username": "Carol", "password": "wrong password"}).status_code == 401
     assert site.owner.post(f"/api/photos/{photo}/path", json={"value": {"k": "year", "y": 1970}}).status_code == 200  # only a question
@@ -224,13 +227,13 @@ def test_undoing_says_what_it_undid(site):
 def test_no_secrets_and_nothing_about_photos_deleted_for_good(site):
     photo = site.ids[1]
     site.owner.post("/api/photos/change", json={"ids": [photo], "description": "Very private", "add_person": "Zoe"})
-    suggest(site.carol, photo, "comment", "Also private")
+    comment(site.carol, photo, "Also private")
     site.owner.post("/api/photos/delete", json={"ids": [photo]})
     site.owner.post("/api/tasks/erase", json={"ids": [photo]})
     site.app.state.tasks.look()
     kept = rows(site, "SELECT * FROM history JOIN actions ON actions.id = action_id")
     about = [row for row in kept if row["photo_id"] == photo]
-    assert {row["kind"] for row in about} >= {"change_photos", "suggest", "delete_photos", "erase_photos"}
+    assert {row["kind"] for row in about} >= {"change_photos", "add_comment", "delete_photos", "erase_photos"}
     (gone,) = [json.loads(row["before"]) for row in about if row["before"]]
     assert gone["original"] == "1.jpg" and not any(row["after"] for row in about)
     text = json.dumps(kept)

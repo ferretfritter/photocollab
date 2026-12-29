@@ -27,7 +27,8 @@ ACTIONS = {
     "add_user": "Added a user", "change_user": "Changed a user", "delete_user": "Deleted a user",
     "forgot_password": "Asked for a new password without signing in", "make_reset_link": "Made a link to set a new password",
     "ignore_reset": "Ignored that someone asked for a new password", "reset_password": "Set a new password with a link",
-    "suggest": "Made a suggestion or comment", "withdraw": "Withdrew a suggestion or comment",
+    "suggest": "Made a suggestion", "withdraw": "Withdrew a suggestion",
+    "add_comment": "Wrote a comment", "delete_comment": "Deleted their comment",
     "decide": "Approved or declined a suggestion", "approve_all": "Approved the suggestions for a photo",
     "change_photos": "Changed photos", "change_many": "Changed many photos", "undo": "Undid a change",
     "tend_task": "Undid, stopped, tried again or closed a change of many photos",
@@ -43,20 +44,21 @@ ACTIONS = {
     "add_album": "Made an album", "change_album": "Changed an album", "delete_album": "Deleted an album",
     "event_done": "Answered an event", "event_again": "Took back the answer to an event",
     "find_location": "Asked Claude where a photo was taken", "scan": "Looked for new photos", "retry": "Tried failed files again"}
-# These requests only work something out, and change nothing.
-QUESTIONS = {"would_be", "find_address", "look_at_reset", "test_mail"}
+# These requests only work something out or remember what was read, and change nothing for others.
+QUESTIONS = {"would_be", "find_address", "comments_seen", "look_at_reset", "test_mail"}
 # What the app does by itself.
 BY_ITSELF = {"import": "Copied in photos and read their files", "faces": "Found and recognized faces", "app": "Something else"}
 
 # The tables whose changes are kept, with the columns that are not: those that follow from others, and technical ones.
 KEPT = {"users": {"created_at"}, "people": set(), "photo_people": set(), "family": set(), "albums": {"created_at"},
-        "album_photos": set(), "album_users": set(), "suggestions": set(), "deleted": set(), "face_rejects": set(), "event_answers": set(),
+        "album_photos": set(), "album_users": set(), "suggestions": set(), "comments": set(), "deleted": set(),
+        "face_rejects": set(), "event_answers": set(),
         "photos": {"sha256", "name", "width", "height", "date_label", "taken", "year", "added_at", "modified_at", "location_label",
                    "location_checked", "unwritten", "replacing"},
         "faces": {"score", "look", "turn", "unseen"}}
 # The others: who is signed in, pictures of users, what the jobs have done, and what is only there for a while.
 NOT_KEPT = {"sessions", "reset_links", "reset_asked", "user_pictures", "seen_files", "erased", "changes", "tasks", "task_items", "face_scans", "contents",
-            "locations_found", "actions", "history"}
+            "locations_found", "comment_reads", "actions", "history"}
 SECRET = {("users", "password")}  # only that it changed
 # Groups of faces are made and joined all the time, so that alone is only kept when a person does it.
 APP_SKIPS = {"faces": {"group_id", "fixed"}}

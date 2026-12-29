@@ -22,6 +22,21 @@ The newest release is first. The version that is running is shown at the bottom 
   you open them, together with **Set a new password**. A password that is in use cannot be shown, because PhotoCollab only
   keeps a scrambled form of it that cannot be turned back.
 
+## 0.9.42 (2026-12-29)
+
+### New
+- The **description** of a photo has its own box, above the comments. It is what is written into the photo.
+- Users can **suggest a description**. It replaces the one in the photo once the owner approves it.
+- **Comments** are now a conversation, like text messages. They show at once, need no approval and are never written into
+  a photo. Reply to a message, or delete your own. Messages from others appear by themselves while you look at a photo.
+- **Albums** can have **details** and comments too. Open an album and press **Details and comments**. Neither is written into photos.
+- A number on your account button says how many new comments there are, and its menu leads to them. The new **Comments** page has
+  every photo that people talked about, the newest conversation first.
+
+### Changed
+- Comments that waited for approval are now part of the conversation. Descriptions that came from approved comments stay in
+  the photos.
+
 ## 0.9.41 (2026-12-29)
 
 ### New
@@ -59,6 +74,8 @@ The newest release is first. The version that is running is shown at the bottom 
 - Larger thumbnails, which are used when the size slider is past the middle on a sharp screen, are now made for all photos
   ahead of time. The lower left corner shows this as **Preparing larger thumbnails**. After this update it runs once for
   the whole library, which can take a while and uses about 0.1 MB of disk space for each photo. New photos follow by themselves.
+- What an enlarged photo shows is made ahead of time too, so that enlarging one for the first time is quick. The lower left
+  corner shows this as **Preparing enlarged photos**. It comes after everything else, and uses about 0.3 MB for each photo.
 
 ### Changed
 - A photo you click is marked at once, and its details follow. Until they are there, the details of the previous photo

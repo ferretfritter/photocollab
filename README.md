@@ -1,7 +1,7 @@
 # PhotoCollab
 
-Label and date old family photos together. The people you invite sign in, add comments, dates
-("summer 1978" is fine), places and names. The owner approves, edits or disapproves each
+Label and date old family photos together. The people you invite sign in, add dates
+("summer 1978" is fine), places, names and descriptions, and talk about the photos. The owner approves, edits or disapproves each
 suggestion, and approved ones are written into the photo files.
 
 The originals are never changed. PhotoCollab reads them from a read-only folder and
@@ -115,7 +115,7 @@ square, and nothing else in the uploaded file is kept.
 photos, or below them with the fields side by side. Everyone chooses this for themselves.
 
 The owner also gets **Users** there, to add people and choose for each one whether they see all photos or
-only some albums, and whether they can suggest dates, places and names, comment, and make their own albums. Others see someone's first and last
+only some albums, and whether they can suggest dates, places, names and descriptions, comment, and make their own albums. Others see someone's first and last
 name, or the username while those are empty. Only that person and the owner see the rest.
 
 **Remove access** keeps someone out until you give it back. **Delete user** is for good: their password, email address,
@@ -125,7 +125,7 @@ middle name and picture are deleted, and what they did stays under their name.
 
 Passwords are kept in a scrambled form that cannot be turned back, so nobody can look one up. With **Forgot password?** on the
 sign-in page, someone enters their exact username or email address to get a link that sets a new password. PhotoCollab
-emails the link if it can. Otherwise the owner sees **Forgot their password** in the left pane, and passes a link on.
+emails the link if it can. Otherwise the owner sees a number on the account button and **Forgot their password** in the left pane, and passes a link on.
 A user who has no email address in their account always goes through the owner.
 
 To let PhotoCollab send the email, add these to the settings of the app on your server and restart it:
@@ -143,6 +143,16 @@ To let PhotoCollab send the email, add these to the settings of the app on your 
 
 If the owner forgets their own password and email is not set up, **Forgot password?** writes a link for the owner to the log
 of the app, which only someone who manages the server can read.
+
+## Descriptions and comments
+
+The **description** of a photo is written into its file. The owner edits it, and users can suggest one, which replaces it
+once the owner approves.
+
+**Comments** are a conversation about one photo, like text messages. Everyone who can see the photo can read them. They
+show at once and are never written into a file. An album has comments too, and **details** that describe it: open the album
+and press **Details and comments**. The number on the account button says how many comments are new, and the
+**Comments** page has every photo that people talked about.
 
 ## Faces
 
