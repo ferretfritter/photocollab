@@ -11,6 +11,7 @@ from anthropic import DefaultHttpxClient
 from PIL import Image
 
 from photocollab import addresses, locate
+from photocollab import claude as claude_module
 from tests.test_app import detail, site, tag  # noqa: F401
 
 PIER = {"found": True, "summary": "The sign says Santa Monica Pier.", "name": "Santa Monica Pier", "address": "Santa Monica Pier, Santa Monica, California",
@@ -46,8 +47,8 @@ def claude(site, monkeypatch):  # noqa: F811
     service.asked = []
     service.go = threading.Event()
     service.go.set()
-    site.app.state.locator.key = "sk-test"
-    site.app.state.locator.http_client = DefaultHttpxClient(transport=httpx2.MockTransport(service.answer))
+    site.app.state.claude.key = "sk-test"
+    site.app.state.claude.http_client = DefaultHttpxClient(transport=httpx2.MockTransport(service.answer))
     monkeypatch.setattr(addresses, "PAUSE", 0)
     monkeypatch.setattr(addresses, "fetch", lambda *_, **__: [])
     return service
@@ -79,17 +80,17 @@ def test_claude_says_where_a_photo_was_taken(site, claude):  # noqa: F811
 def test_claude_gets_the_largest_picture_it_can_use(tmp_path, monkeypatch):
     def sent(width, height, **options):
         Image.effect_noise((width, height), 90).convert("RGB").save(tmp_path / "scan.png", **options)
-        return Image.open(io.BytesIO(locate.picture_of(tmp_path / "scan.png")))
+        return Image.open(io.BytesIO(claude_module.picture_of(tmp_path / "scan.png")))
     assert sent(4000, 3000).size == (2576, 1932) and sent(60, 40).size == (60, 40)  # never made larger
     turned = Image.Exif()
     turned[0x0112] = 6
     picture = sent(400, 300, exif=turned)
     assert picture.size == (300, 400) and not picture.getexif()
     Image.new("RGB", (60, 40)).save(tmp_path / "said.jpg", comment="private", xmp=b"private", exif=turned)
-    assert b"private" not in locate.picture_of(tmp_path / "said.jpg")
-    full = len(locate.picture_of(tmp_path / "scan.png"))
-    monkeypatch.setattr(locate, "HEAVIEST", full - 1)
-    assert len(locate.picture_of(tmp_path / "scan.png")) < full
+    assert b"private" not in claude_module.picture_of(tmp_path / "said.jpg")
+    full = len(claude_module.picture_of(tmp_path / "scan.png"))
+    monkeypatch.setattr(claude_module, "HEAVIEST", full - 1)
+    assert len(claude_module.picture_of(tmp_path / "scan.png")) < full
 
 
 def test_the_address_lookup_makes_the_pin_exact(site, claude, monkeypatch):  # noqa: F811
@@ -153,6 +154,6 @@ def test_only_the_owner_can_ask_and_only_with_a_key(site, claude):  # noqa: F811
     assert site.client(None).post(path, json={}).status_code == 401
     assert site.owner.get("/api/library").json()["claude"] is True and "claude" not in site.carol.get("/api/library").json()
     assert site.owner.post("/api/photos/999/find-location", json={}).status_code == 404
-    site.app.state.locator.key = ""
+    site.app.state.claude.key = ""
     assert "not connected" in site.owner.post(path, json={}).json()["detail"] and not claude.asked
     assert site.owner.get("/api/library").json()["claude"] is False

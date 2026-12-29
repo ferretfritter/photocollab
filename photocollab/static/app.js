@@ -2079,7 +2079,7 @@ function sameView(camera, from, pin) {
 const SURE = { sure: 'Claude is quite sure', likely: 'Claude thinks this is likely', guess: 'This is only a guess' };
 
 // What the owner has to do once, before Claude can be asked.
-const connectClaude = () => dialog('Connect Claude', h('p', {}, 'Claude can look at a photo and say where it was probably taken. PhotoCollab asks it with a key of your own Anthropic account, which is paid by use. A Claude subscription cannot be used for this.'),
+const connectClaude = () => dialog('Connect Claude', h('p', {}, 'Claude can look at a photo and say when or where it was probably taken, or answer another question about it. PhotoCollab asks it with a key of your own Anthropic account, which is paid by use. A Claude subscription cannot be used for this.'),
   h('ol.steps', {}, h('li', {}, 'Sign in to the ', h('a.link', { href: 'https://platform.claude.com/', target: '_blank', rel: 'noreferrer' }, 'Claude Console'), ', add some credit, and make an API key.'),
     h('li', {}, 'In the settings of the app on your server, add the environment variable ', h('code', {}, 'ANTHROPIC_API_KEY'), ' with that key.'),
     h('li', {}, 'Save, so that the app restarts, and reload this page.')),
@@ -2247,6 +2247,77 @@ function findLocation(photo) {
   });
 }
 
+// ---- asking Claude something else about a photo ------------------------------
+
+const WHEN = 'When was this photo taken?';
+const READY = [WHEN, 'What does the writing in this photo say?', 'What is happening in this photo?'];
+
+// The questions that the owner asked about a photo, with Claude's answers, and a box for the next one. `first` is asked at
+// once, unless there are answers already. A date in an answer is only saved to the photo when the owner chooses it.
+function askClaude(photo, first) {
+  if (!state.library.claude) return connectClaude();
+  const path = `/photos/${photo.id}/questions`, box = h('dialog.ask-claude', { 'aria-label': 'Ask Claude' });
+  const list = h('.answers-given', { 'aria-live': 'polite' }), error = h('p.error', { role: 'alert' });
+  const input = h('textarea.field', { id: 'question', rows: 2, maxLength: 1000, placeholder: 'What kind of car is this, and from which years?',
+    onkeydown: (event) => { // on a phone, Enter starts a new line
+      if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229 || matchMedia('(pointer: coarse)').matches) return;
+      event.preventDefault();
+      if (!send.disabled) ask(input.value);
+    } });
+  const send = h('button.button.primary', { type: 'submit' }, 'Ask');
+  const ready = READY.map((text) => button(text, () => ask(text), ''));
+  let open = true;
+  const accept = (date) => { box.close(); return act(() => api('POST', '/photos/change', { ids: [photo.id], date: date.value }), (r) => `Saved as ${r.path}.`); };
+  const modify = (date) => {
+    box.close();
+    edit({ date: date.value });
+    $('.right .editing')?.scrollIntoView({ block: 'nearest' });
+  };
+  const suggested = (date) => h('.card.suggested', {}, h('div', {}, h('strong', {}, date.label), h('p.small.muted', {}, SURE[date.certainty])),
+    date.label === photo.date_label ? h('p.small.muted', {}, 'The photo has this date already.')
+      : h('.row', {}, button('Use this date', () => accept(date), 'button.primary'), button('Change it first', () => modify(date))));
+  const asked = (question) => h('p.question.wrap', {}, question);
+  const draw = ({ answers, running, asked: now }) => {
+    list.replaceChildren(...answers.map((one) => h('.stack.answer', {}, asked(one.question), h('p.wrap', {}, one.answer),
+      one.clues.length > 0 && h('ul.stays', {}, one.clues.map((clue) => h('li.wrap', {}, clue))), one.date && suggested(one.date))),
+      ...(running ? [h('.stack.answer', {}, asked(now), h('p.muted', {}, 'Claude is looking at the photo. This can take a minute. If you close this, the answer is kept.'))] : []));
+    for (const one of [send, ...ready]) one.disabled = running;
+    (running ? list.lastChild : [...list.children].at(-1))?.scrollIntoView({ block: 'nearest' });
+  };
+  // Waits for the answer, which the server also keeps if this window is closed.
+  const wait = async (now) => {
+    draw(now);
+    while (now.running) {
+      await new Promise((next) => { setTimeout(next, 1500); });
+      if (!open) return;
+      now = await api('GET', path);
+      if (!now.running) draw(now);
+    }
+    error.textContent = now.problem || '';
+    if (now.problem && !input.value && !READY.includes(now.asked)) input.value = now.asked; // to try again
+  };
+  const failed = (problem) => { for (const one of [send, ...ready]) one.disabled = false; error.replaceChildren(...errorText(problem)); };
+  const ask = async (question) => {
+    if (!question.trim()) return input.focus();
+    for (const one of [send, ...ready]) one.disabled = true;
+    error.textContent = '';
+    try {
+      const now = await api('POST', path, { question });
+      if (question === input.value) input.value = '';
+      await wait(now);
+    } catch (problem) { failed(problem); }
+  };
+  box.append(h('.stack', {}, h('.spread', {}, h('h2', {}, 'Ask Claude'), button('Close', () => box.close(), 'link')),
+    h('.sides', {}, h('.stack', {}, list, error, h('.choices', { role: 'group', 'aria-label': 'Ready questions' }, ready),
+      h('form.stack', { onsubmit: (event) => { event.preventDefault(); return ask(input.value); } }, labelled('Your question about this photo', input), h('.row', {}, send)),
+      h('p.small.muted', {}, 'This sends the photo, its date, and your questions with the answers to Anthropic, the maker of Claude, and is paid from your account there. Only you see the answers. Nothing is saved to the photo until you use a date.')),
+    h('img', { src: `/api/photos/${photo.id}/image`, alt: photo.description || photo.name }))));
+  box.addEventListener('close', () => { open = false; box.remove(); });
+  document.body.append(box);
+  box.showModal();
+  return api('GET', path).then((now) => (first && !now.running && !now.answers.length ? ask(first) : wait({ ...now, problem: null }))).catch(failed);
+}
+
 // ---- photo details --------------------------------------------------------
 
 function renderDetails() {
@@ -2268,7 +2339,7 @@ function renderDetails() {
     h('.photo', {}, button('Back to photos', () => pane.classList.remove('open'), 'button.phone'),
       withFaces(photo, h('img', { src: `/api/photos/${photo.id}/image`, ...asFile(photo), width: photo.width, height: photo.height, style: 'width: auto; height: auto', alt: photo.description || photo.name })),
       h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), photo.deleted && button('Enlarge', () => showBig(photo.id), 'link')),
-      !photo.deleted && h('.row', { style: 'gap: 0 18px' }, button('Enlarge', () => showBig(photo.id), 'link'), !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'), boxesButton(photo, 'link'), h('a.link', { href: `/api/photos/${photo.id}/file`, download: photo.name }, 'Download Full Quality'))),
+      !photo.deleted && h('.row', { style: 'gap: 0 18px' }, button('Enlarge', () => showBig(photo.id), 'link'), isOwner() && button('Ask Claude', () => askClaude(photo), 'link', { title: 'Ask Claude something about this photo' }), !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'), boxesButton(photo, 'link'), h('a.link', { href: `/api/photos/${photo.id}/file`, download: photo.name }, 'Download Full Quality'))),
     ...(photo.deleted ? [problems, deletedSection(photo)].filter(Boolean) : [
     h('.fields', {}, fileSection(photo), problems, isOwner() && pending.length > 0 && reviewSection(photo, pending), h('.column', {}, dateSection(photo, pending), peopleSection(photo, pending)), placeSection(photo, pending), h('.column', {}, descriptionSection(photo, pending), talkSection('photo', photo)), isOwner() && h('.column', {}, sourceSection(photo), deleteSection(photo)))])]);
   // A map of the same spot moves along, where the browser can do that, so that it does not load again after every change.
@@ -2328,10 +2399,11 @@ function waitingFor(photo, pending, kind, label, each) {
 
 function dateSection(photo, pending) {
   const editing = state.edit?.date;
-  const editor = editing && dateEditor(photo.date, isOwner() ? wouldFile(photo) : null);
+  const editor = editing && dateEditor(editing.k ? editing : photo.date, isOwner() ? wouldFile(photo) : null);
   const save = () => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], date: editor.value() }), (r) => `Saved as ${r.path}.`)
     : act(() => api('POST', `/photos/${photo.id}/suggestions/date`, { value: editor.value() }), SAVED));
-  return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Date taken'), !editing && maySuggest() && button(photo.date ? 'Change' : 'Set date', () => edit({ date: true }), 'link')),
+  return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Date taken'), !editing && maySuggest() && h('span.row', { style: 'gap: 14px' }, button(photo.date ? 'Change' : 'Set date', () => edit({ date: true }), 'link'),
+    isOwner() && button('Find date', () => askClaude(photo, WHEN), 'link', { title: 'Ask Claude when this photo was taken' }))),
     h('p.value', {}, photo.date_label || 'No date yet'),
     waitingFor(photo, pending, 'date', (s) => s.label),
     editing && editor.node, editing && h('.row', {}, button('Save to photo', save, 'button.primary'), button('Cancel', () => edit(null)),

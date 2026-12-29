@@ -351,7 +351,7 @@ Each time the window opens with Street View counts once at Google, however much 
 are free, and after that 1,000 cost $14 ([prices](https://developers.google.com/maps/billing-and-pricing/pricing), December 2026).
 The **Street View** button turns it off. Without a key there are links to the same views in Google Maps.
 
-To connect it:
+To connect Claude:
 
 1. Sign in to the [Claude Console](https://platform.claude.com/), add some credit and make an API key. This is paid by use.
    A Claude subscription, such as Pro or Max, cannot be used, because Anthropic does not allow that in other apps.
@@ -366,6 +366,12 @@ above, for a more exact pin. `CLAUDE_MODEL` chooses another model than `claude-o
 **Remove** next to a photo's place takes it off again, and **Select** then **Remove place** does that for many photos.
 It also takes the coordinates and place names out of the app's copy, and later checks for photos do not bring them back.
 Other users can suggest removing a place. The original keeps what it had.
+
+**Ask Claude** under a photo answers other questions about it, such as what is written on a sign, and **Find date** next to
+its date asks when it was taken. Claude says what in the photo points to that, such as cars, clothes or a stamp on the
+border, and how sure it is. **Use this date** saves the date to the photo, and nothing is saved before that. Only the
+owner can ask and see the answers. This uses the same key. Each question sends the photo, its date, your question and the
+last six questions with their answers about that photo.
 
 GPS coordinates and place names already in a photo are read when it is copied in. Photos
 copied in by an earlier version are read once, at the next scan. A pin set by choosing a town is in the

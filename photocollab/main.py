@@ -21,7 +21,8 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, backup, chats, comments, dates, history, locate, maps, metadata, places, problems, processor, profiles, relatives, resets, review, tree
+from . import __version__, addresses, auth, background, backup, chats, comments, dates, history, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, tree
+from .claude import Claude
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
@@ -106,6 +107,10 @@ class Address(BaseModel):
 
 class Hint(BaseModel):
     hint: str = Field("", max_length=1000)
+
+
+class Question(BaseModel):
+    question: str = Field(max_length=1000)
 
 
 class Comment(BaseModel):
@@ -309,7 +314,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     # The satellite map in the details is a page of Google in a frame.
     frames = "frame-src 'self' https://www.google.com; " if pin_map and "google" in pin_map else ""
     lookup = addresses.Lookup("" if config.address_lookup.lower() in ("off", "false", "no", "0") else config.address_lookup)
-    locator = locate.Locator(config, db, library, lookup)
+    claude = Claude(config)
+    locator, asker = locate.Locator(claude, db, lookup), questions.Questions(claude, db)
     by_address, by_name = auth.Throttle(10), auth.Throttle(50)
     forgot_by_address, forgot_by_name = auth.Throttle(10), auth.Throttle(3)
     mail = resets.Mail(config)
@@ -334,7 +340,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         stopping.set()
 
     app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, dependencies=[Depends(recorded)])
-    app.state.locator, app.state.pictures, app.state.enlarged, app.state.mail = locator, pictures, enlarged, mail
+    app.state.claude, app.state.locator, app.state.pictures, app.state.enlarged, app.state.mail = claude, locator, pictures, enlarged, mail
     app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.events, app.state.writer = db, library, finder, contents, events, writer
 
     @app.exception_handler(Refused)
@@ -742,7 +748,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 result["resets"] = con.execute("SELECT count(*) FROM reset_asked").fetchone()[0]
                 result["mail_missing"] = mail.missing()
                 result["backup"] = {**copies.status, "last": copies.last()}
-                result["claude"] = bool(locator.key)
+                result["claude"] = bool(claude.key)
                 result["failed"], result["version"] = library.failed(con), __version__
                 result["gpu_image"] = processor.made_for_gpu()
                 result["tasks"], result["tasks_error"] = tasks.shown(con), tasks.status if tasks.status["error"] else None
@@ -943,6 +949,32 @@ def create_app(config: Config | None = None) -> FastAPI:
             return {"choices": addresses.in_town(text, places.towns_in(text)), "problem": None}
         return lookup.find(text)
 
+    def connected() -> None:
+        if not claude.key:
+            raise Refused("Claude is not connected yet. Set ANTHROPIC_API_KEY for the app on your server.")
+
+    @app.get("/api/photos/{photo_id}/questions")
+    def questions_asked(photo_id: int, user=Depends(owner)):
+        """What the owner asked Claude about this photo, with the answers, and whether it is looking now."""
+        with db.read() as con:
+            find(con, user, photo_id)
+        return asker.state(photo_id)
+
+    @app.post("/api/photos/{photo_id}/questions")
+    def ask_claude(photo_id: int, body: Question, user=Depends(owner)):
+        """Ask Claude about this photo. Only the owner can, because it sends the photo and costs money."""
+        connected()
+        with db.read() as con:
+            photo = find(con, user, photo_id)
+        question = clean_text(body.question, 1000, "question")
+        if not question:
+            raise Refused("Type a question first.")
+        with db.write():  # only for the history
+            pass
+        if not asker.start(photo, question):
+            raise Refused("Claude is still answering your last question about this photo.")
+        return asker.state(photo_id)
+
     @app.get("/api/photos/{photo_id}/find-location")
     def location_found(photo_id: int, user=Depends(owner)):
         """What Claude said about where this photo was taken, and whether it is looking now."""
@@ -953,8 +985,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.post("/api/photos/{photo_id}/find-location")
     def find_location(photo_id: int, body: Hint, user=Depends(owner)):
         """Ask Claude where this photo was taken. Only the owner can, because it sends the photo and costs money."""
-        if not locator.key:
-            raise Refused("Claude is not connected yet. Set ANTHROPIC_API_KEY for the app on your server.")
+        connected()
         with db.read() as con:
             photo = find(con, user, photo_id)
         hint = clean_text(body.hint, 1000, "hint")
