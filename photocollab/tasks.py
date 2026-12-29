@@ -130,6 +130,51 @@ class Tasks(Job):
         """Do not show a finished task any more."""
         con.execute("UPDATE tasks SET closed = ? WHERE id = ? AND finished_at IS NOT NULL AND NOT closed", (CLOSED, task_id))
 
+    @staticmethod
+    def unfinished(con, kind: str) -> list[tuple[int, dict]]:
+        """The tasks of this kind that are being done or waiting, with what they are about, the oldest first."""
+        return [(row["id"], json.loads(row["what"])) for row in con.execute(
+            "SELECT id, what FROM tasks WHERE finished_at IS NULL AND kind = ? ORDER BY id", (kind,))]
+
+    @staticmethod
+    def renamed(con, old: str, name: str) -> None:
+        """What is still to be done for a person is done with their new name."""
+        for task in con.execute("SELECT id, kind, what FROM tasks WHERE kind IN ('name', 'change')").fetchall():
+            what = json.loads(task["what"])
+            new = {key: name for key in ("add", "remove") if what.get(key, "").lower() == old.lower()}
+            if "names" in what:
+                new["names"] = list(dict.fromkeys(name if one.lower() == old.lower() else one for one in what["names"]))
+            if any(what[key] != value for key, value in new.items()):
+                con.execute("UPDATE tasks SET what = ? WHERE id = ?", (json.dumps({**what, **new}, ensure_ascii=False), task["id"]))
+            if task["kind"] == "name":
+                items = con.execute("SELECT position, value FROM task_items WHERE task_id = ?", (task["id"],)).fetchall()
+                con.executemany("UPDATE task_items SET value = ? WHERE task_id = ? AND position = ?",
+                                [(name, task["id"], row["position"]) for row in items if (row["value"] or "").lower() == old.lower()])
+
+    def settle(self, con, task_id: int) -> None:
+        """Do the rest of a task now, inside the `Library.change()` of something that depends on it. Only for tasks whose
+        steps leave the files for later, as this is one change of the database. What it does belongs to who gave the task."""
+        task = con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        what, mine = json.loads(task["what"]), con.execute("SELECT action_id FROM acting").fetchone()[0]
+        con.execute("UPDATE acting SET action_id = coalesce(?, action_id)", (task["action_id"],))
+        while True:
+            while row := self._waiting(con, task_id):
+                con.execute("SAVEPOINT photo")
+                try:
+                    done, _ = self.steps[task["kind"]](con, {**what, "later": True}, Item(row["photo_id"], row["ref"], row["value"]))
+                    con.execute("UPDATE task_items SET state = ? WHERE task_id = ? AND position = ?",
+                                (CHANGED if done else UNTOUCHED, task_id, row["position"]))
+                except Exception as error:
+                    con.execute("ROLLBACK TO photo")
+                    self._failed(con, task["kind"], (task_id, row["position"]), error)
+                con.execute("RELEASE photo")
+            more = self.last[task["kind"]](con, what, task_id) if task["kind"] in self.last else []
+            if not more:
+                break
+            self._add_items(con, task_id, more)
+        con.execute("UPDATE tasks SET finished_at = ? WHERE id = ?", (time.time(), task_id))
+        con.execute("UPDATE acting SET action_id = ?", (mine,))
+
     # ---- doing them ------------------------------------------------------
 
     def left(self, con) -> int:
@@ -143,37 +188,47 @@ class Tasks(Job):
             pass
 
     def _next(self) -> bool:
-        """Do the next photo. Names go before other tasks, because people wait for them."""
+        """Do the next photo. Names go before other tasks, because people wait for them, and new names of people before
+        names of faces, which then see who is in a photo already."""
         with self.db.read() as con:
-            task = con.execute("SELECT * FROM tasks WHERE finished_at IS NULL ORDER BY kind NOT IN ('name', 'rename'), id").fetchone()
+            task = con.execute("SELECT * FROM tasks WHERE finished_at IS NULL ORDER BY kind != 'rename', kind != 'name', id").fetchone()
             row = task and self._waiting(con, task["id"])
         if not task:
             return False
-        what = json.loads(task["what"])
         if not row:
-            self._finish(task, what)
+            self._finish(task)
             return True
         where = (task["id"], row["position"])
         try:
             with history.rest_of(task["action_id"]), self.library.change() as con:
-                if self._waiting(con, *where):  # it was not stopped just now
+                row = self._waiting(con, *where)  # again, as it may have been stopped or be about another name just now
+                if row:
+                    what = json.loads(con.execute("SELECT what FROM tasks WHERE id = ?", (task["id"],)).fetchone()[0])
                     done, change = self.steps[task["kind"]](con, what, Item(row["photo_id"], row["ref"], row["value"]))
                     con.execute("UPDATE task_items SET state = ?, change_id = ? WHERE task_id = ? AND position = ?",
                                 (CHANGED if done else UNTOUCHED, change, *where))
         except Exception as error:  # the other photos can still be done, and the owner is told about this one
-            log.warning("Could not do a photo of a task (%s): %s", task["kind"], error, exc_info=not isinstance(error, Refused))
             with self.db.write() as con:
-                con.execute("UPDATE task_items SET state = ?, problem = ?, details = ?, failed_at = ? WHERE task_id = ? AND position = ?",
-                            (FAILED, explain(error), technical(error), time.time(), *where))
+                self._failed(con, task["kind"], where, error)
         return True
+
+    @staticmethod
+    def _failed(con, kind: str, where: tuple[int, int], error: Exception) -> None:
+        log.warning("Could not do a photo of a task (%s): %s", kind, error, exc_info=not isinstance(error, Refused))
+        con.execute("UPDATE task_items SET state = ?, problem = ?, details = ?, failed_at = ? WHERE task_id = ? AND position = ?",
+                    (FAILED, explain(error), technical(error), time.time(), *where))
 
     @staticmethod
     def _waiting(con, task_id: int, position: int | None = None):
         return con.execute("SELECT * FROM task_items WHERE task_id = ? AND state = ? AND position = coalesce(?, position)"
                            " ORDER BY position LIMIT 1", (task_id, WAITING, position)).fetchone()
 
-    def _finish(self, task, what: dict) -> None:
+    def _finish(self, task) -> None:
         with history.rest_of(task["action_id"]), self.db.write() as con:
+            now = con.execute("SELECT what FROM tasks WHERE id = ? AND finished_at IS NULL", (task["id"],)).fetchone()
+            if not now or self._waiting(con, task["id"]):  # something else finished it or gave it more just now
+                return
+            what = json.loads(now["what"])
             more = self.last[task["kind"]](con, what, task["id"]) if task["kind"] in self.last else []
             if more:
                 self._add_items(con, task["id"], more)

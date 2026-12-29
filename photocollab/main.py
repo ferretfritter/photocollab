@@ -30,7 +30,7 @@ from .events import LARGEST, EventFinder, box
 from .faces import FaceFinder, guesses
 from .inbox import Inbox
 from .library import SIZES, DetailsWriter, Library, PictureMaker, Refused, clean_name, clean_source, clean_text
-from .tasks import Item, Tasks
+from .tasks import WAITING, Item, Tasks
 
 log = logging.getLogger("photocollab")
 COOKIE = "photocollab"
@@ -1733,7 +1733,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         con.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", (name,))
         con.execute("UPDATE faces SET person_id = (SELECT id FROM people WHERE name = ?) WHERE photo_id = ?"
                     " AND person_id = ?", (name, item.photo_id, what["person"]))
-        library.update(con, item.photo_id, renamed=(old, name), people=[name if n.lower() == old.lower() else n for n in people])
+        library.update(con, item.photo_id, renamed=(old, name), later=what.get("later", False), people=[name if n.lower() == old.lower() else n for n in people])
         return True, None
 
     def rename_last(con, what: dict, task_id: int | None) -> list[Item]:
@@ -1758,6 +1758,26 @@ def create_app(config: Config | None = None) -> FastAPI:
                                 "rename": rename_step}, {"rename": rename_last})
     app.state.tasks = tasks
 
+    def at_place_later(con, ids: set[int], stored: list[str]) -> set[int]:
+        """The photos of a place, once the tasks that are still saving places are done. `ids` are those that are there
+        now and `stored` is how the place is stored in them. The next edit of the place then waits its turn for these."""
+        for task_id, what in tasks.unfinished(con, "change"):
+            if "location" not in what and "place_name" not in what:
+                continue
+            new = library._location_columns(what.get("location"))[0]
+            waiting, there = set(), set()
+            for row in con.execute("SELECT photo_id, state, location FROM task_items JOIN photos ON photos.id = photo_id WHERE task_id = ?", (task_id,)):
+                if row["state"] == WAITING:
+                    waiting.add(row["photo_id"])
+                elif row["location"] and (row["location"] == new if "location" in what else json.loads(row["location"]).get("name") == what["place_name"]):
+                    there.add(row["photo_id"])
+            if what.get("place"):  # an edit of a whole place: its photos stay together, also those that are not done
+                if ids & (waiting | there):
+                    ids = ids | waiting | there
+            elif "location" in what:
+                ids = ids | waiting if new in stored else ids - waiting
+        return ids
+
     @app.post("/api/tasks/change")
     def change_many(body: ChangeTask, user=Depends(owner)):
         new = new_values(body)
@@ -1768,10 +1788,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             if body.place is not None:
                 where, args = at_place(con, user, body.place)
                 ids = [row[0] for row in con.execute(f"SELECT p.id FROM photos p WHERE {visible(user)[0]} AND {where} ORDER BY p.id", args)]
-                if con.execute("SELECT 1 FROM tasks JOIN task_items ON task_id = tasks.id WHERE finished_at IS NULL"
-                               " AND kind = 'change' AND (json_type(what, '$.location') IS NOT NULL OR json_type(what, '$.place_name') IS NOT NULL)"
-                               " AND photo_id IN (SELECT value FROM json_each(?))", (json.dumps(ids),)).fetchone():
-                    raise Refused("Photos of this place are still being saved. Try again when that is done.")
+                ids = sorted(at_place_later(con, set(ids), json.loads(args[-1])))
                 new["place"] = True
             items = [Item(i) for i in ids if con.execute(KEPT_PHOTO, (i,)).fetchone()]
             if not items:
@@ -1832,16 +1849,35 @@ def create_app(config: Config | None = None) -> FastAPI:
         tasks.hurry.set()
         return done
 
+    def name_now(con, person_id: int) -> str:
+        """The name of a person, which is the new one if it is still being saved in their photos."""
+        for _, what in tasks.unfinished(con, "rename"):
+            if what["person"] == person_id:
+                return what["name"]
+        person = con.execute("SELECT name FROM people WHERE id = ?", (person_id,)).fetchone()
+        if not person:
+            raise HTTPException(404, "That person was not found.")
+        return person["name"]
+
     def give_name(con, person_id: int, name: str, take: list[str] | None = None) -> dict:
         """Give a person a name in all their photos. If it is the name of someone else, the two become one, who also gets
-        the dates, relationships and notes; see combine.py. Call it once inside `library.change()`, and then `hurry.set()`."""
+        the dates, relationships and notes; see combine.py. Call it once inside `library.change()`, and then `hurry.set()`.
+
+        Other names may still be being saved. Tasks about someone else do not matter, and names that are still to be given
+        to faces become the new name. If this person, or the name, is part of another new name that is not in all photos
+        yet, that one is finished first. Its files are then written afterwards."""
         task, joined = None, False
-        old = con.execute("SELECT * FROM people WHERE id = ?", (person_id,)).fetchone()
+        called = name_now(con, person_id)
+        there = con.execute("SELECT id FROM people WHERE name = ?", (name,)).fetchone()
+        for task_id, what in tasks.unfinished(con, "rename"):
+            if what["person"] == person_id and what["name"] == name and there:  # the same was asked twice
+                return {"id": there["id"], "task": task_id}
+            if called.lower() in (what["old"].lower(), what["name"].lower()) or name.lower() == what["old"].lower():
+                tasks.settle(con, task_id)
+        old = con.execute("SELECT * FROM people WHERE name = ?", (called,)).fetchone()
         if not old:
             raise HTTPException(404, "That person was not found.")
-        if con.execute("SELECT 1 FROM tasks WHERE finished_at IS NULL AND (kind IN ('name', 'rename')"
-                       " OR json_extract(what, '$.add') = ? COLLATE NOCASE)", (old["name"],)).fetchone():
-            raise Refused("Names are still being saved in photos. Try again when that is done.")
+        person_id = old["id"]
         if name.lower() == old["name"].lower():
             con.execute("UPDATE people SET name = ? WHERE id = ?", (name, person_id))
         else:
@@ -1854,6 +1890,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             library.set_details(con, other["id"], new["description"], new["links"])
             name = other["name"]
         review.renamed(con, old["name"], name)
+        tasks.renamed(con, old["name"], name)
         what = {"old": old["name"], "name": name, "person": person_id, "joined": joined}
         items = [Item(row[0]) for row in con.execute("SELECT photo_id FROM photo_people WHERE person_id = ? ORDER BY photo_id", (person_id,))]
         if items:  # the first photo at once, so that the person with the new name is there, and the others as a task
@@ -1970,10 +2007,10 @@ def create_app(config: Config | None = None) -> FastAPI:
                 review.change_person(con, user["id"], gone["name"], "combine", take, keep["name"])
             return {"id": body.keep, "task": None}
         with library.change() as con:
-            keep = con.execute("SELECT name FROM people WHERE id = ?", (body.keep,)).fetchone()
-            if not keep:
-                raise HTTPException(404, "That person was not found.")
-            done = give_name(con, person_id, keep["name"], body.take)
+            name = name_now(con, body.keep)
+            if name_now(con, person_id).lower() == name.lower():  # they are being made one already
+                return {"id": con.execute("SELECT id FROM people WHERE name = ?", (name,)).fetchone()["id"], "task": None}
+            done = give_name(con, person_id, name, body.take)
         tasks.hurry.set()
         return done
 
@@ -1986,7 +2023,14 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     def save_person(user: dict, person_id: int, new: dict) -> None:
         """Save what is in `new` about a person, or let it wait for the owner. The rest stays as it is."""
+        with db.read() as con:  # someone whose new name is still being saved has everything under that name already
+            new_name = next((what["name"] for _, what in tasks.unfinished(con, "rename") if what["person"] == person_id), None)
+            now = new_name and con.execute("SELECT id FROM people WHERE name = ?", (new_name,)).fetchone()
+        moved = now and now["id"] != person_id
+        person_id = now["id"] if now else person_id
         seen, before = as_seen(user, person_id)
+        if moved and "family" in new:  # that page did not show the relatives they have now, so those stay
+            new["family"] = {**before, **new["family"]}
         with db.write() as con:
             if user["role"] == "owner":
                 seen = con.execute("SELECT * FROM people WHERE id = ?", (person_id,)).fetchone()

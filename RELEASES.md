@@ -2,6 +2,15 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.65 (2026-12-29)
+
+### Fixed
+- You can rename or combine people while other names are still being saved in photos. PhotoCollab puts the photos in line and goes
+  on by itself, instead of saying "Names are still being saved in photos. Try again when that is done."
+- The same goes for editing a place while its photos are still being saved.
+- If you change the same name or place again before it is saved everywhere, all of its photos get the last one.
+- Faces that are still waiting to be named get the new name when you rename that person meanwhile.
+
 ## 0.9.64 (2026-12-29)
 
 ### Changed
