@@ -901,7 +901,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.get("/api/photos/{photo_id}/file")
     @app.get("/api/photos/{photo_id}/file/{name}")  # some browsers name a dragged photo after its address
-    def download(photo_id: int, name: str = "", v: str = "", user=Depends(signed_in)):
+    def download(request: Request, photo_id: int, name: str = "", v: str = "", user=Depends(signed_in)):
         """The photo's own file, for everyone who may see the photo. It is never made smaller, and a download that was
         broken off can go on. With `v`, which is new each time, a browser may use what it loaded a moment ago."""
         with db.read() as con:
@@ -909,6 +909,11 @@ def create_app(config: Config | None = None) -> FastAPI:
         if row["unwritten"] == 1:  # someone was named a moment ago
             library.write_file(photo_id)
         file = config.library / row["path"] if user["role"] == "owner" else library.file_to_give(photo_id, row["path"])
+        if not v and request.headers.get("range", "bytes=0-").startswith("bytes=0-"):  # not to get ready for a drag, nor to go on
+            history.start(history.Action("download", {"photo_id": photo_id}))
+            history.by(user["id"])
+            with db.write():  # only for the history
+                pass
         return FileResponse(file, filename=row["name"], headers={"Cache-Control": "private, max-age=600" if v else "private, no-cache"})
 
     # ---- faces -----------------------------------------------------------

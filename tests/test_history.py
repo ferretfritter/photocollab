@@ -85,6 +85,7 @@ def steps(site):
     yield "decide", owner, lambda: do(site, owner, "post", f"suggestions/{last(site, 'suggestions')}/decide", {"approve": False})
     yield "suggest", carol, lambda: do(site, carol, "post", f"photos/{two}/suggestions/comment", {"value": "At the lake"})
     yield "withdraw", carol, lambda: do(site, carol, "delete", f"suggestions/{last(site, 'suggestions')}")
+    yield "download", carol, lambda: carol.get(f"/api/photos/{one}/file").raise_for_status()
     face = lambda photo, at=0: faces(owner, photo)[at]["id"]
     yield "suggest", carol, lambda: do(site, carol, "post", f"photos/{two}/suggestions/person", {"value": "Jun", "face": face(two, 1)})
     yield "approve_all", owner, lambda: do(site, owner, "post", f"photos/{two}/approve", {"ids": [last(site, "suggestions")]})
@@ -157,7 +158,7 @@ def test_everything_anyone_does_is_kept_and_can_be_taken_back(site, monkeypatch)
         changed = rows(site, "SELECT * FROM history WHERE id > ?", since)
         assert all(abs(row["at"] - time.time()) < 60 and (row["action_id"] == new[0]["id"] or kind in ("find_more_faces", "scan", "retry"))
                    for row in changed)
-        assert changed or kind in ("login", "logout", "find_location", "scan", "retry"), kind
+        assert changed or kind in ("login", "logout", "download", "find_location", "scan", "retry"), kind
         done.add(kind)
     assert done == set(history.ACTIONS), "add a step above for each new action"
 
@@ -165,7 +166,7 @@ def test_everything_anyone_does_is_kept_and_can_be_taken_back(site, monkeypatch)
 def test_every_request_and_table_is_known(site):
     """A new request that changes something belongs in history.ACTIONS, and a new table in history.KEPT, or in the lists beside them."""
     asked = {route.endpoint.__name__ for route in site.app.routes if getattr(route, "methods", None) and route.methods - {"GET", "HEAD"}}
-    assert asked == set(history.ACTIONS) | history.QUESTIONS
+    assert asked | {"download"} == set(history.ACTIONS) | history.QUESTIONS
     tables = {row["name"] for row in rows(site, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%'")}
     assert tables == set(history.KEPT) | history.NOT_KEPT and not set(history.KEPT) & history.NOT_KEPT
 
@@ -196,6 +197,8 @@ def test_what_did_not_happen_is_not_kept(site):
     assert site.carol.post("/api/photos/delete", json={"ids": [photo]}).status_code == 403
     assert site.carol.post("/api/login", json={"username": "Carol", "password": "wrong password"}).status_code == 401
     assert site.owner.post(f"/api/photos/{photo}/path", json={"value": {"k": "year", "y": 1970}}).status_code == 200  # only a question
+    assert site.carol.get(f"/api/photos/{photo}/file/1.jpg", params={"v": "1"}).status_code == 200  # only gets ready for a drag
+    assert site.carol.get(f"/api/photos/{photo}/file", headers={"Range": "bytes=5-"}).status_code == 206  # the rest of a download
     assert (last(site, "actions"), last(site, "history")) == before
 
 
