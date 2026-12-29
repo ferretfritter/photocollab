@@ -256,7 +256,7 @@ their date or place or add them to an album. **Done** takes the group off the pa
 comes back when another photo is found that fits it.
 
 **Find similar photos**, below a photo in the right pane and in its right-click menu, does the same for one photo.
-Other users have it too, for the photos they may see.
+The link above the heading goes back to where you were. Other users have it too, for the photos they may see.
 
 The box is the ScanCafe order in names such as `19591227-120100_s_sc_12abc_d1-2`, here `12abc`. For other names it is
 the folder. Photos are compared by what they show and who is in them, and photos with dates more than a year apart are
@@ -417,8 +417,37 @@ listed when you click the panel at the bottom left. They are tried again at ever
 
 ## Backups
 
-Everything is in the data folder. `library/` and `photocollab.db` matter; `cache/` is
-rebuilt when needed. Stop the app before copying the database.
+Everything that PhotoCollab knows and makes is in the data folder, the one behind `:/data` in the compose file:
+
+| | What is in it | |
+|---|---|---|
+| `library/` | The full-size photos that you work on, with approved changes written into them. For formats that cannot hold these, there is an `.xmp` file beside the photo. | Keep |
+| `photocollab.db` | Everything else: users, comments, replies, messages, albums, suggestions, faces, people, places, settings and the record of changes | Keep |
+| `backups/` | A copy of `photocollab.db` for each of the last seven days that the app ran | Keep |
+| `cache/` | Thumbnails and other small copies of the photos | Made again when needed |
+
+Two things are not in it: your original photos, which PhotoCollab never changes, and the compose file, which has your
+folders and any keys and email password you entered. Keep a copy of both.
+
+**To back up**, stop the app, copy the whole data folder, and start the app again. While the app runs, a copy can miss changes
+that are made at that moment. On TrueNAS, a snapshot of the dataset takes everything at one moment, so the app can keep
+running, if the whole data folder is in that dataset. Copy the snapshot to another machine too, in case the disks fail.
+
+**To restore, or to move to another server:**
+
+1. Do not start PhotoCollab on the new server yet. Stop it on the old one, so that nobody makes changes there.
+2. Copy the whole data folder to the new server, and give the `apps` user (568) permission to change everything in it.
+3. Install PhotoCollab there with your own compose file, in the same version or a newer one. Change the paths before `:/data`
+   and `:/photos`. Everyone signs in as before.
+
+Your originals should have the same folders inside `/photos` as before. Without them, everything that was copied in still
+works, and only new photos cannot be added.
+
+**If only the database is damaged**, stop the app and move `photocollab.db`, and `photocollab.db-wal` and `photocollab.db-shm`
+if they are there, out of the data folder. Copy the newest file from `backups/` into the data folder, name it
+`photocollab.db`, delete the `cache/` folder, and start the app. What was done after that copy is lost, and a photo whose date
+or source changed since then may be listed as missing, because its file has another name now. A backup of the whole folder
+does not have that problem, so use one if you can.
 
 ## Credits
 

@@ -17,6 +17,9 @@
 * { box-sizing: border-box; min-width: 0; }
 html, body { height: 100%; }
 body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.45 Figtree, Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
+/* Parts of the page that a drag with the mouse must not select, set in app.js. Safari needs its own name for this, and fields to be left out. */
+.unselectable, .unselectable * { user-select: none; -webkit-user-select: none; }
+.unselectable :is(input, textarea) { user-select: text; -webkit-user-select: text; }
 h1, h2, h3, p, dl, dd { margin: 0; }
 h1 { font-size: 23px; letter-spacing: -.02em; }
 h2 { font-size: 25px; line-height: 1.15; letter-spacing: -.015em; overflow-wrap: anywhere; }
@@ -42,6 +45,7 @@ button { cursor: pointer; }
 .danger, .link.danger { color: var(--red); }
 .link { padding: 6px 0; border: 0; background: none; color: var(--link); font-weight: 600; }
 .spread > .link { flex: none; }
+.back { display: block; max-width: 100%; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .link:hover { text-decoration: underline; }
 a.link { text-decoration: none; }
 .field { width: 100%; min-height: 42px; padding: 8px 10px; border: 1px solid var(--edge); border-radius: 8px; background: var(--paper); font-size: 16px; }
@@ -156,7 +160,7 @@ body:has(.app:not(.below) .big) #toast { bottom: 66px; } /* above the buttons */
 .right { border-left: 1px solid var(--line); padding-bottom: 90px; }
 .nothing { padding: 70px 20px; text-align: center; }
 /* On the line between the photos and the details, to drag it. */
-.divider { position: absolute; grid-area: 2 / 3 / 3 / 4; inset: 0 auto 0 -4px; z-index: 4; width: 8px; cursor: col-resize; touch-action: none; user-select: none; }
+.divider { position: absolute; grid-area: 2 / 3 / 3 / 4; inset: 0 auto 0 -4px; z-index: 4; width: 8px; cursor: col-resize; touch-action: none; user-select: none; -webkit-user-select: none; }
 .divider::after { content: ""; position: absolute; inset: 0 2px; }
 .divider:is(:hover, :active)::after { background: var(--link); }
 /* As wide as the photo, its name and the headings need. Whatever can wrap does not count. */

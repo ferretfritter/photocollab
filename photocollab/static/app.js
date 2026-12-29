@@ -127,6 +127,7 @@ const state = {
   unplaced: [], // groups of photos without a place, on the Places page
   following: new Map(), // the tasks that were not finished yet, and what this page does after each
   stale: false, // whether a task changed what is shown while the screen could not be drawn again
+  trail: [], // the pages to go back to after Find similar photos and Show in all photos, the last one at the end
   loading: '', // 'wait' while a page is being fetched, 'failed' if that did not work
   album: null, // the album being looked at, with its details and comments
   find: '', // what is typed in the search box of the People or Places page
@@ -155,13 +156,13 @@ const onAlbum = () => state.view === 'album' && !state.q;
 let listRequest = 0, photoRequest = 0;
 
 // Loads the list, keeping as many photos as are shown now. `more` adds a page, `until` keeps going to that photo,
-// and `all` to the end.
-async function loadPhotos({ more, until, all } = {}) {
+// `all` to the end, and `count` fetches at least that many.
+async function loadPhotos({ more, until, all, count } = {}) {
   if (onPeople()) return loadFaces();
   if (onPlaces()) return loadUnplaced();
   if (onEvents()) return loadEvents();
   if (onSettings() || onMessages()) { Object.assign(state, { photos: [], total: 0, loading: '' }); return true; }
-  const request = ++listRequest, want = all ? Infinity : more ? state.photos.length + 500 : Math.max(200, state.photos.length);
+  const request = ++listRequest, want = all ? Infinity : more ? state.photos.length + 500 : Math.max(200, count ?? state.photos.length);
   let photos = more ? state.photos : [], total, guessed, before;
   do {
     before = photos.length;
@@ -235,8 +236,9 @@ async function refresh() {
 const logo = () => $('#logo').content.cloneNode(true);
 const clearSearch = () => { if ($('#search')) $('#search').value = ''; };
 
-async function go(view, value = '') {
-  Object.assign(state, { view, value: String(value), q: '', find: '', big: false, selecting: false, photos: [], photo: null, face: null, queue: null });
+// The way back is kept only by what adds to it, so that it is gone once another page was chosen.
+async function go(view, value = '', trail = []) {
+  Object.assign(state, { trail, view, value: String(value), q: '', find: '', big: false, selecting: false, photos: [], photo: null, face: null, queue: null });
   state.selected.clear();
   clearSearch();
   $('.left')?.classList.remove('open');
@@ -247,32 +249,53 @@ const inAllPhotos = () => state.view === 'all' && !state.q;
 const showChosen = () => document.querySelector('.tile [aria-pressed=true]')?.scrollIntoView({ block: 'center' });
 
 // Opens All photos at this photo, to see what is around it.
-function showInAll(id) {
-  return attempt(async () => {
-    Object.assign(state, { view: 'all', value: '', q: '', big: false, selecting: false, photos: [] });
-    state.selected.clear();
-    clearSearch();
-    if (!await loadPhotos({ until: id })) return;
-    if (id !== state.photo?.id) await loadPhoto(id);
-    render();
-    $('.right').classList.remove('open');
-    showChosen();
-  });
+async function showInAll(id) {
+  Object.assign(state, { trail: [...state.trail, here()], view: 'all', value: '', q: '', big: false, selecting: false, photos: [] });
+  state.selected.clear();
+  clearSearch();
+  await reload({ until: id, photo: id, after: () => { $('.right').classList.remove('open'); showChosen(); } });
 }
 
+// The page as it is now, to go back to: what it shows, how many photos were loaded, what is chosen, and where it was scrolled to.
+function here() {
+  const { view, value, q, sort, down, searchSort, find, queue, fromPeople, selecting, anchor, big } = state, held = !big && inView();
+  return { title: title(), page: { view, value, q, sort, down, searchSort, find, queue, fromPeople, selecting, anchor }, selected: [...state.selected], count: state.photos.length,
+    photo: state.wanted ?? state.photo?.id, big, top: $('main').scrollTop, held: held ? { id: held.dataset.id, top: held.getBoundingClientRect().top } : null };
+}
+
+async function goBack() {
+  const { page, selected, count, photo, big, top, held } = state.trail.at(-1);
+  Object.assign(state, page, { trail: state.trail.slice(0, -1), selected: new Set(selected), big: false, photos: [], photo: null, face: null });
+  if ($('#search')) $('#search').value = state.q;
+  $('.right').classList.remove('open');
+  await reload({ count, photo, big, after: () => {
+    $('main').scrollTop = top;
+    const tile = held && document.querySelector(`.tile[data-id="${held.id}"]`); // more exact, if photos before it came or went
+    if (tile) $('main').scrollTop += tile.getBoundingClientRect().top - held.top;
+  } });
+}
+
+const backButton = () => !state.q && state.trail.length > 0 && button(`← Back to ${state.trail.at(-1).title}`, goBack, 'link back');
+
 // Fetches the page that was chosen. The left pane shows the choice at once, and if it takes a moment, the page says so.
+// `until` and `count` are for loadPhotos, `photo` is the one to open, enlarged if `big`, and `after` runs once it is all shown.
 let reloads = 0;
-async function reload() {
-  const one = ++reloads, shell = $('.app');
+async function reload(goal = {}) {
+  const { until, count, photo = state.photo?.id, big, after } = goal, one = ++reloads, shell = $('.app');
   state.loading = 'wait';
+  state.retry = () => reload(goal);
   if (shell) renderNav();
   const slow = setTimeout(() => { if (shell && one === reloads && state.loading) render(); }, 150);
   try {
-    if (!await loadPhotos()) return;
+    if (!await loadPhotos({ until, count })) return;
     clearTimeout(slow);
-    await loadPhoto(state.photos.some((p) => p.id === state.photo?.id) ? state.photo.id : null);
+    if (!until || until !== state.photo?.id) await loadPhoto(until || big || state.photos.some((p) => p.id === photo) ? photo : null);
+    if (one !== reloads) return;
+    if (big && state.photo) state.big = true;
+    if (state.selecting) state.selected = new Set([...state.selected].filter((id) => state.photos.some((p) => p.id === id)));
     render();
     $('main').scrollTop = 0;
+    after?.();
     maybeMore();
   } catch (error) {
     toast(error);
@@ -479,6 +502,19 @@ function sizeSlider() {
   return h('.sizer', {}, h('span.small-photo', { 'aria-hidden': 'true' }), slider, h('span.large-photo', { 'aria-hidden': 'true' }));
 }
 
+// ---- selecting text --------------------------------------------------------
+
+// Dragging the mouse selects text only in the part of the page where the drag started, and only if it started on text or
+// in a field. Otherwise a drag from an empty spot in the details would highlight nearly the whole page. This stays until
+// the next press, because a selection that reaches into another part would be highlighted there as soon as it may be.
+document.addEventListener('pointerdown', (event) => {
+  if (event.pointerType !== 'mouse' || event.button !== 0) return; // a right click may be meant for copying the selection
+  const { target } = event, onText = [...target.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.data.trim());
+  const starts = onText || target.closest('input, textarea, select, img');
+  for (const part of document.querySelectorAll('header, .left, main, .right, dialog')) part.classList.toggle('unselectable', !starts || !part.contains(target));
+  if (!starts && !event.shiftKey) getSelection().removeAllRanges(); // which the browser does not do where nothing can be selected
+}, true);
+
 // ---- the size of the details ----------------------------------------------
 
 // The line between the photos and the details. Dragging it makes the details wider, or higher if they are below the
@@ -520,6 +556,7 @@ function divider() {
   const at = (event) => (isBelow() ? event.clientY : event.clientX);
   const line = h('.divider', { role: 'separator', tabIndex: 0, title: 'Drag to resize, double-click to fit', 'aria-label': 'Size of the photo details',
     onpointerdown: (event) => { if (event.button === 0) { from = { at: at(event), size: now(), moved: false }; line.setPointerCapture(event.pointerId); } },
+    onmousedown: (event) => { if (event.button === 0) { event.preventDefault(); line.focus({ preventScroll: true }); } }, // or Safari selects text while dragging
     onpointermove: (event) => {
       if (!from || (!from.moved && Math.abs(at(event) - from.at) < 3)) return;
       from.moved = true;
@@ -581,8 +618,8 @@ function renderMain() {
   if (state.selecting || $('.right .together')) renderDetails(); // it shows what can be done with the selected photos
   const main = $('main'), top = main.scrollTop, album = !state.q && state.view === 'album' && state.library.albums.find((a) => a.id === +state.value);
   if (state.loading) {
-    return main.replaceChildren(h('.titlebar', {}, h('h2', {}, title())), h('.empty', { role: 'status' }, state.loading === 'wait'
-      ? h('.stack.waiting', {}, h('strong', {}, 'Loading...'), h('progress', { 'aria-hidden': 'true' })) : h('.stack.waiting', {}, h('strong', {}, 'This page could not be loaded'), button('Try again', reload))));
+    return main.replaceChildren(h('.titlebar', {}, h('div', {}, backButton(), h('h2', {}, title()))), h('.empty', { role: 'status' }, state.loading === 'wait'
+      ? h('.stack.waiting', {}, h('strong', {}, 'Loading...'), h('progress', { 'aria-hidden': 'true' })) : h('.stack.waiting', {}, h('strong', {}, 'This page could not be loaded'), button('Try again', () => state.retry()))));
   }
   if (state.big && state.photo) return main.replaceChildren(bigView());
   if (onSettings()) return main.replaceChildren(settingsView());
@@ -598,7 +635,7 @@ function renderMain() {
   const count = [onReview() && state.reviews.length > 0 && plural(state.reviews.length, 'album'), plural(onSimilar() ? Math.max(0, state.total - 1) : state.total, 'photo')].filter(Boolean).join(', '), shown = !state.q && state.view === 'person' && state.library.people.find((p) => p.id === +state.value), life = shown && [shown.born && `born ${shown.born_label}`, shown.died && `died ${shown.died_label}`].filter(Boolean).join(', ');
   const sort = h('select.field', { id: 'sort', onchange: (e) => { state[state.q ? 'searchSort' : 'sort'] = e.target.value; reload(); } }, [...(state.q ? [['match', 'Best match']] : []), ['taken', 'Date taken'], ['added', 'Date added'], ['modified', 'Date modified'], ['name', 'Filename']].map(([value, text]) => h('option', { value, selected: value === sortedBy() }, text)));
   arrange(main, [
-    h('.titlebar', {}, h('div', {}, h('h2', {}, title()), h('p.muted', {}, album && isOwner() ? `${count}, ${sharedWith(album)}` : album?.by ? `${count}, made by ${album.mine ? 'you' : album.by}` : life ? `${count}, ${life}` : !state.q && state.view === 'unplaced' ? `${count} without a place` : count),
+    h('.titlebar', {}, h('div', {}, backButton(), h('h2', {}, title()), h('p.muted', {}, album && isOwner() ? `${count}, ${sharedWith(album)}` : album?.by ? `${count}, made by ${album.mine ? 'you' : album.by}` : life ? `${count}, ${life}` : !state.q && state.view === 'unplaced' ? `${count} without a place` : count),
       album?.waiting && h('.row.pending', {}, `Waiting for the owner: ${album.waiting}`, button('Undo', () => act(() => api('DELETE', `/albums/${album.id}/changes`), 'Undone.'), 'link')), album?.answer && h('p.small.muted', {}, album.answer),
       onEvent() && h('p.small.muted', {}, 'Tick the photos that belong together, then set their date or place, or add them to an album. Done takes this group off the Events page, also if it was not one event.'),
       onSimilar() && h('p.small.muted', {}, similarNote()),
@@ -1165,8 +1202,8 @@ function placeLabels(framed, image, labels) {
 
 const everySimilar = () => !isOwner() || state.value.endsWith('-all');
 const similarNote = () => (everySimilar() ? 'Those most like the first photo, whatever their date.' : 'From other boxes or folders than the first photo, and only if the dates can be the same. The most alike come first.');
-const similarTools = () => isOwner() && h('.choices', { role: 'group', 'aria-label': 'Which photos' }, [['', 'From other boxes'], ['-all', 'All']].map(([end, text]) => button(text, () => go('similar', parseInt(state.value, 10) + end), '', { 'aria-pressed': String(everySimilar() === !!end) })));
-const findSimilar = (id) => go('similar', id);
+const similarTools = () => isOwner() && h('.choices', { role: 'group', 'aria-label': 'Which photos' }, [['', 'From other boxes'], ['-all', 'All']].map(([end, text]) => button(text, () => go('similar', parseInt(state.value, 10) + end, state.trail), '', { 'aria-pressed': String(everySimilar() === !!end) })));
+const findSimilar = (id) => go('similar', id, onSimilar() && parseInt(state.value, 10) === id ? state.trail : [...state.trail, here()]);
 
 // Opens a group with all its photos ticked, ready to be dated together.
 async function openEvent(ids) {
@@ -2554,9 +2591,11 @@ function albumDetails(album) {
 }
 
 function fileSection(photo) {
-  const day = (seconds) => new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
-  const facts = [['Folder', photo.folder], ['Size', `${photo.width} × ${photo.height}`], ['Added', day(photo.added_at)], ['Changed', day(photo.modified_at)], isOwner() && ['Original', `${photo.original}, never changed`]].filter(Boolean);
-  return h('section.file', {}, h('h3', {}, 'File'), h('dl.facts', {}, facts.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])));
+  const at = (seconds) => new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const megabytes = photo.bytes / 1e6, digits = megabytes < 1 ? 2 : 1;
+  const facts = [['Image size', `${photo.width} × ${photo.height} pixels`], photo.bytes !== null && ['File size', `${megabytes.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })} MB`],
+    ['Added', at(photo.added_at)], ['Modified', at(photo.modified_at)], isOwner() && ['Original', photo.original, 'This file is never changed'], ['Modified', `${photo.folder}/${photo.name}`, 'The copy that PhotoCollab changes']].filter(Boolean);
+  return h('section.file', {}, h('h3', {}, 'File'), h('dl.facts', {}, facts.map(([name, value, about]) => [h('dt', {}, name), h('dd', { title: about }, value)])));
 }
 
 function sourceSection(photo) {
@@ -2831,7 +2870,16 @@ function systemDetails() {
 
 function systemSettings() {
   wake?.();
-  return [h('section.card', { id: 'system' }, systemDetails()), mailSection(), guessesSection()];
+  return [h('section.card', { id: 'system' }, systemDetails()), backupSection(), mailSection(), guessesSection()];
+}
+
+// Where everything is kept, and whether the daily copy of the database was made.
+function backupSection() {
+  const { last, error, details } = state.library.backup, readme = h('a', { href: 'https://github.com/ferretfritter/photocollab/blob/main/README.md#backups', target: '_blank', rel: 'noopener' }, 'How to back up, restore or move PhotoCollab');
+  return h('section.card', {}, h('h3', {}, 'Backup'),
+    h('p', {}, 'Everything is in the data folder of the app: the photos in “library”, and all comments, messages, names and other details in “photocollab.db”. To save or move PhotoCollab, stop the app and copy the whole folder.'),
+    error ? h('p.error', { role: 'status' }, error, ' ', details) : h('p.small.muted', { role: 'status' }, last ? `Newest daily copy of the database: ${new Date(last * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}. It is in “backups”.` : 'The first daily copy of the database is not made yet.'),
+    h('p.small.muted', {}, readme));
 }
 
 // Whether links for forgotten passwords go by email.

@@ -1831,3 +1831,10 @@ def test_the_maker_of_an_album_writes_its_details(site):
     assert site.ray.get(url).json()["details"] == site.owner.get(url).json()["details"] == "My favourites"
     approve_albums(site)
     assert site.ray.get(url).json()["details"] == "Changed"
+
+
+def test_the_size_of_the_file_is_shown(site):
+    path = site.library / "Undated/scan_0147.jpg"
+    assert detail(site.owner, site.first)["bytes"] == detail(site.carol, site.first)["bytes"] == path.stat().st_size
+    path.unlink()
+    assert detail(site.owner, site.first)["bytes"] is None  # the rest can still be seen

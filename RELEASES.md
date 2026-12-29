@@ -2,6 +2,43 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.52 (2026-12-29)
+
+### Changed
+- The information under a photo now shows the image size, the file size, the date and time it was added and modified, and
+  where the original and the modified copy are.
+
+## 0.9.51 (2026-12-29)
+
+### Fixed
+- Dragging the side bar with the details, or the line that resizes it, no longer highlights nearly the whole page. Text
+  such as comments, descriptions and file names can still be selected and copied, and the selection now stays in the part
+  of the page where you started.
+
+## 0.9.50 (2026-12-29)
+
+### New
+- **Back** after **Find similar photos** and **Show in all photos**. A link above the heading, such as *Back to Summer at the
+  lake*, returns to where you were: the same photo chosen, at the same place in the list, with the same search and order. If
+  you went on from there to more similar photos, it goes back one step at a time. Choosing another page in the left pane
+  takes the link away.
+
+### Fixed
+- If **Show in all photos** cannot load, the page now says so and has **Try again**.
+
+## 0.9.49 (2026-12-29)
+
+### New
+- PhotoCollab makes a **copy of its database every day**, in the new folder `backups` inside the data folder, and keeps the newest
+  seven. The database holds everything that is not in the photo files, such as comments, messages, users and albums.
+- **Settings > System > Backup** says when the newest copy was made. The [README](README.md#backups) now has steps to back up,
+  restore, and move to another server.
+
+### Changed
+- If the data folder has photos but no database, for example because only part of it was copied, PhotoCollab does not start
+  and the container log says what is missing. Before, it started empty, and could copy the original photos over the ones that
+  you worked on.
+
 ## 0.9.48 (2026-12-29)
 
 ### New
