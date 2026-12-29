@@ -365,6 +365,38 @@ def test_stopped_while_renaming(folder, tmp_path):
     stopped_everywhere(folder, tmp_path, lambda f: start(f).tasks.look(), renamed)
 
 
+def test_stopped_while_finishing_a_new_name_for_the_next(folder, tmp_path):
+    """The last new name counts if it was saved, and otherwise the one before."""
+    saved = tmp_path / "saved"
+
+    def sign_in(f):
+        _, owner = client(f)
+        owner.post("/api/login", json={"username": "Owner", "password": "long enough"})
+        return owner, owner.get("/api/library").json()["people"][0]["id"]
+
+    def first():
+        name_mary(folder)
+        owner, mary = sign_in(folder)
+        assert owner.patch(f"/api/people/{mary}", json={"name": "Ann"}).json()["task"]
+
+    def again(f):
+        saved.unlink(missing_ok=True)
+        owner, person = sign_in(f)
+        assert owner.patch(f"/api/people/{person}", json={"name": "Eve"}).status_code == 200
+        saved.touch()
+
+    def renamed(f):
+        con, library = database(f), f / "data/library"
+        names = [row[0] for row in con.execute("SELECT name FROM people")]
+        assert names == ["Eve"] or names == ["Ann"] and not saved.exists()
+        assert not con.execute("SELECT 1 FROM tasks WHERE finished_at IS NULL").fetchone()
+        assert not con.execute("SELECT 1 FROM photos WHERE unwritten OR replacing").fetchone()
+        described(con, library)
+
+    in_child(first)
+    stopped_everywhere(folder, tmp_path, again, renamed)
+
+
 def test_stopped_while_refiling(folder, tmp_path):
     """Photos whose date was not understood by an older version are filed again."""
     in_child(lambda: work(start(folder)))

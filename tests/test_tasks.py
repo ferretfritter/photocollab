@@ -1,12 +1,13 @@
 """Work on many photos, which goes on without the page that asked for it."""
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 
 from photocollab import metadata
 from photocollab.tasks import Item
 
-from .test_app import detail, site, tag, tags  # noqa: F401
+from .test_app import add_face, detail, set_family, site, tag, tags  # noqa: F401
 
 LAKE = {"name": "Lake", "lat": 1, "lon": 2}
 
@@ -124,18 +125,145 @@ def test_removing_places_says_when_there_were_none(site):
     assert shown(site)[0]["said"] == "None of these photos has a place."
 
 
-def test_editing_a_place_takes_all_its_photos_and_waits_for_the_last_edit(site):
+def test_editing_a_place_takes_all_its_photos_and_is_done_after_the_last_edit(site):
     ids = [site.first, site.second]
     give(site, "change", ids=ids, location=LAKE)
     site.app.state.tasks.look()
     give(site, "change", place="Lake", place_name="Cabin")
     site.app.state.tasks._next()
-    for place in ("Lake", "Cabin"):  # some photos have each name now, and they are close together
-        assert site.owner.post("/api/tasks/change", json={"place": place, "place_name": "Pond"}).status_code == 400
+    for place, name in (("Lake", "Pond"), ("Cabin", "Pool")):  # some photos have each name now
+        give(site, "change", place=place, place_name=name)
     site.app.state.tasks.look()
-    assert shown(site)[-1]["said"] == "Saved the place of 2 photos."
-    assert {detail(site.owner, i)["location"]["label"] for i in ids} == {"Cabin"}
+    assert [one["said"] for one in shown(site)[-2:]] == ["Saved the place of 2 photos."] * 2
+    assert {detail(site.owner, i)["location"]["label"] for i in ids} == {"Pool"}
     assert site.owner.post("/api/tasks/change", json={"place": "Gone", "place_name": "x"}).status_code == 404
+
+
+def test_editing_a_place_that_photos_are_still_moving_to(site):
+    a, b, c = list(site.ids.values())[:3]
+    far, home = {"name": "Far", "lat": 40, "lon": 50}, {"name": "Home", "lat": -30, "lon": 9}
+    give(site, "change", ids=[a, b], location=LAKE)
+    site.app.state.tasks.look()
+    give(site, "change", place="Lake", location=far)
+    site.app.state.tasks._next()  # one is there, and the other is still at the lake
+    give(site, "change", ids=[b], location=home)
+    give(site, "change", ids=[c], location=far)
+    give(site, "change", place="Far", place_name="Farm")
+    site.app.state.tasks.look()
+    assert [detail(site.owner, i)["location"]["name"] for i in (a, b, c)] == ["Farm", "Home", "Farm"]
+
+
+def named(site):
+    return {p["name"]: p["count"] for p in site.owner.get("/api/library").json()["people"]}
+
+
+def rename(site, person, name):
+    response = site.owner.patch(f"/api/people/{person}", json={"name": name})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def people(site):
+    return {p["name"]: p["id"] for p in site.owner.get("/api/library").json()["people"]}
+
+
+def finish(site):
+    """Do everything that waits, and check that the files say the same as the pages."""
+    site.app.state.tasks.look()
+    site.app.state.writer.look()
+    assert all(one["said"] and not one["failed"] for one in shown(site))
+    with site.app.state.db.read() as con:
+        paths = {row["id"]: row["path"] for row in con.execute("SELECT id, path FROM photos")}
+    for photo in site.ids.values():
+        written = tags(site.library / paths[photo]).get("XMP-iptcExt:PersonInImage", [])
+        assert sorted([written] if isinstance(written, str) else written) == detail(site.owner, photo)["people"]
+    return named(site)
+
+
+def crowd(site, **where):
+    ids = list(site.ids.values())
+    for name, photos in where.items():
+        for photo in photos:
+            tag(site.app.state, ids[photo], name)
+    return people(site)
+
+
+def test_new_names_for_several_people_at_once(site):
+    who = crowd(site, Jun=[0, 1, 2], Bob=[2, 3, 4], Ann=[0, 1])
+    assert rename(site, who["Jun"], "June")["task"] and rename(site, who["Bob"], "Rob")["task"]
+    assert site.owner.post(f"/api/people/{who['Ann']}/combine", json={"keep": people(site)["June"]}).status_code == 200
+    assert len(shown(site)) == 3 and not any(one["said"] for one in shown(site))  # nothing had to be finished first
+    assert finish(site) == {"June": 3, "Rob": 3}
+
+
+@pytest.mark.parametrize("last", ["Jan", "Jun", "June", "june", "Bob"])
+@pytest.mark.parametrize("page", ["old", "new"])
+@pytest.mark.parametrize("done", [0, 1])
+def test_another_new_name_before_the_last_one_is_saved(site, last, page, done):
+    """Also from a page that still shows the person by the old name."""
+    who = crowd(site, Jun=[0, 1, 2, 3], Bob=[3, 4])
+    new = rename(site, who["Jun"], "June")
+    for _ in range(done):
+        site.app.state.tasks._next()
+    result = rename(site, who["Jun"] if page == "old" else new["id"], last)
+    assert finish(site) == ({"Bob": 5} if last == "Bob" else {last: 4, "Bob": 2})
+    assert people(site)[last] == result["id"]
+
+
+def test_someone_else_gets_a_name_that_is_being_replaced(site):
+    who = crowd(site, Jun=[0, 1, 2], Bob=[2, 3, 4])
+    rename(site, who["Jun"], "June")
+    rename(site, who["Bob"], "Jun")
+    assert finish(site) == {"June": 3, "Jun": 3}
+
+
+def test_combining_with_someone_whose_new_name_is_still_being_saved(site):
+    who = crowd(site, Jun=[0, 1, 2], Bob=[2, 3, 4])
+    new = rename(site, who["Jun"], "June")["id"]
+    combine = lambda gone, keep: site.owner.post(f"/api/people/{gone}/combine", json={"keep": keep}).json()
+    assert combine(new, who["Jun"]) == {"id": new, "task": None}
+    assert combine(who["Bob"], who["Jun"])["id"] == new
+    assert finish(site) == {"June": 5}
+
+
+def test_what_is_saved_about_someone_whose_new_name_is_still_being_saved(site):
+    who = crowd(site, Jun=[0, 1, 2], Bob=[3], Ann=[4])
+    assert set_family(site.owner, who["Jun"], Bob="child").status_code == 200
+    new = rename(site, who["Jun"], "June")["id"]
+    born = {"k": "year", "y": 1950}
+    assert site.owner.put(f"/api/people/{who['Jun']}", json={"born": born, "family": [{"name": "Ann", "kind": "parent"}]}).status_code == 200
+    finish(site)
+    (june,) = (p for p in site.owner.get("/api/library").json()["people"] if p["id"] == new)
+    assert june["born"] == born and {one["name"]: one["kind"] for one in june["family"]} == {"Bob": "child", "Ann": "parent"}
+
+
+def test_a_new_name_while_faces_are_still_being_named(site):
+    """The faces that wait get the new name, and none gets it next to another face of the same person."""
+    state, ids = site.app.state, list(site.ids.values())
+    faces = [add_face(state, photo) for photo in [*ids, ids[4]]]
+    with state.db.write() as con:
+        con.execute("UPDATE faces SET group_id = 1")
+    task = site.owner.post(f"/api/faces/{faces[0]}/name", json={"name": "Jun"}).json()["task"]
+    state.tasks._next()
+    rename(site, people(site)["Jun"], "June")
+    assert finish(site) == {"June": 5}
+    assert [one["said"] for one in shown(site)] == ["Named June in 5 photos.", "Renamed Jun to June in 2 photos."]
+    with state.db.read() as con:
+        assert con.execute("SELECT count(*) FROM faces WHERE person_id IS NOT NULL").fetchone()[0] == 5
+    tend(site, task, "undo")
+    state.tasks.look()
+    assert named(site) == {}
+
+
+def test_who_renamed_someone_is_known_when_it_is_finished_early(site):
+    who = crowd(site, Jun=[0, 1, 2])
+    rename(site, who["Jun"], "June")
+    rename(site, who["Jun"], "Jan")
+    finish(site)
+    with site.app.state.db.read() as con:
+        rows = con.execute("SELECT action_id, count(*) AS n FROM history WHERE item = 'photo_people' AND change = 'added'"
+                           " AND action_id IN (SELECT id FROM actions WHERE kind = 'rename_person') GROUP BY action_id").fetchall()
+    assert [row["n"] for row in rows] == [3, 3]
 
 
 def test_renaming_goes_first_and_takes_photos_found_meanwhile(site):
@@ -146,7 +274,6 @@ def test_renaming_goes_first_and_takes_photos_found_meanwhile(site):
     person = site.owner.get("/api/library").json()["people"][0]["id"]
     new = site.owner.patch(f"/api/people/{person}", json={"name": "June"}).json()
     assert new["task"] and detail(site.owner, ids[0])["people"] == ["June"]
-    assert site.owner.patch(f"/api/people/{person}", json={"name": "Ann"}).status_code == 400  # not both at once
     site.app.state.tasks._next()
     assert detail(site.owner, ids[1])["people"] == ["June"] and not detail(site.owner, ids[0])["location"]
     tag(site.app.state, ids[4], "Jun")
