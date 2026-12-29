@@ -843,16 +843,15 @@ class Library:
 
 
 class PictureMaker(Job):
-    """Makes the larger thumbnails of all photos before anyone asks for them. Making one takes a moment, and while a
-    browser waits for several of them, a click on a photo has to wait too."""
+    """Makes one of the web copies of all photos before anyone asks for them: the larger thumbnails, or what an enlarged
+    photo shows. Making one takes a moment, and while a browser waits for several, a click on a photo has to wait too."""
 
-    problem = "Preparing larger thumbnails stopped and will be tried again. The container log has the details."
-    SIZE = "medium"
+    problem = "Preparing pictures stopped and will be tried again. The container log has the details."
 
-    def __init__(self, db: Database, library: Library):
+    def __init__(self, db: Database, library: Library, size: str):
         super().__init__()
-        self.db, self.library = db, library
-        self.upto = 0  # photos up to this number were seen to. Which have a thumbnail shows in the cache itself
+        self.db, self.library, self.size = db, library, size
+        self.upto = 0  # photos up to this number were seen to. Which have this copy shows in the cache itself
 
     WAITING = "FROM photos WHERE id > ? AND id NOT IN (SELECT photo_id FROM deleted)"
 
@@ -862,8 +861,8 @@ class PictureMaker(Job):
     def look(self, stopping: threading.Event | None = None) -> None:
         with self.db.read() as con:
             photos = con.execute(f"SELECT id, path {self.WAITING} ORDER BY id", (self.upto,)).fetchall()
-        made = {path.name for path in self.library.config.cache.glob(f"*/*-{self.SIZE}.webp")} if photos else ()
-        missing = [photo for photo in photos if f"{photo['id']}-{self.SIZE}.webp" not in made]
+        made = {path.name for path in self.library.config.cache.glob(f"*/*-{self.size}.webp")} if photos else ()
+        missing = [photo for photo in photos if f"{photo['id']}-{self.size}.webp" not in made]
         self.status.update(running=bool(missing), done=0, total=len(missing))
         for photo, making in ahead(self._make, missing, min(2, THREADS)):
             if stopping and stopping.is_set():
@@ -872,14 +871,14 @@ class PictureMaker(Job):
             try:
                 making.result()
             except Exception as error:  # it is tried again when someone looks at it
-                log.warning("Could not make a larger thumbnail of %s: %s", photo["path"], error)
+                log.warning("Could not make the %s copy of %s: %s", self.size, photo["path"], error)
             self.upto = photo["id"]
             self.status["done"] += 1
         if photos:
             self.upto = photos[-1]["id"]
 
     def _make(self, photo) -> None:
-        picture = self.library.picture(photo["id"], photo["path"], self.SIZE)
+        picture = self.library.picture(photo["id"], photo["path"], self.size)
         with self.db.lock, self.db.read() as con:  # nothing may stay of a photo that was deleted for good meanwhile
             if not con.execute("SELECT 1 FROM photos WHERE id = ?", (photo["id"],)).fetchone():
                 picture.unlink(missing_ok=True)

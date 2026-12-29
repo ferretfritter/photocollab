@@ -23,6 +23,8 @@ The newest release is first. The version that is running is shown at the bottom 
 - Larger thumbnails, which are used when the size slider is past the middle on a sharp screen, are now made for all photos
   ahead of time. The lower left corner shows this as **Preparing larger thumbnails**. After this update it runs once for
   the whole library, which can take a while and uses about 0.1 MB of disk space for each photo. New photos follow by themselves.
+- What an enlarged photo shows is made ahead of time too, so that enlarging one for the first time is quick. The lower left
+  corner shows this as **Preparing enlarged photos**. It comes after everything else, and uses about 0.3 MB for each photo.
 
 ### Changed
 - A photo you click is marked at once, and its details follow. Until they are there, the details of the previous photo
