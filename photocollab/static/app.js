@@ -3652,7 +3652,7 @@ function timeLines(task, list) {
   const before = task.turns && task.state === 'Waiting' && list.find((other) => other.turns && other.state === 'Working');
   const coming = task.turns && list.some((other) => other.copies && other.job.running && other.job.total > other.job.done);
   const also = [before && 'the wait', coming && 'photos that are still being copied in'].filter(Boolean);
-  return [before && `Waits for its turn, because “${before.name}” is working now.${task.part > 0 ? ' It does the photos that came in since its last turn.' : ''}`,
+  return [before && `Waits for its turn, because “${before.name}” is working now.${task.part > 0 ? ' It will then do the photos that came in since its last turn.' : ''}`,
     timeLeft(task.job.seconds) + (task.job.seconds != null && also.length ? `, including ${also.join(' and ')}` : '')].filter(Boolean);
 }
 

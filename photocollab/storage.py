@@ -82,6 +82,7 @@ class Storage(Job):
         measure(config.data, lambda path: "database" if path.name.startswith(config.database.name) else "other", inside)
         if stopping and stopping.is_set():
             return
+        self.status.update(running=False)
         self.found = {"at": time.time(), "types": [{"type": name, "files": count} for name, count in types.most_common()],
                       "kinds": [{"kind": kind, "files": files[kind], "bytes": sizes[kind]} for kind in KINDS if files[kind]],
                       "files": files.total(), "bytes": sizes.total(), "free": shutil.disk_usage(config.data).free}
