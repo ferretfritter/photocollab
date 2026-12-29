@@ -132,7 +132,8 @@ const state = {
   fromPeople: false, // whether going through them was started there, to return there
   queue: null, // the photos to go through in Faces to confirm, in a fixed order, so that answers do not move them
   again: [], // photos where faces are being looked for again, or were a moment ago
-  events: [], // groups of photos that are probably of one event, on the Events page
+  events: [], // groups of photos that are probably of one event, found by the app
+  timeline: { events: [], answers: [] }, // the events that people put together
   unplaced: [], // groups of photos without a place, on the Places page
   following: new Map(), // the tasks that were not finished yet, and what this page does after each
   stale: false, // whether a task changed what is shown while the screen could not be drawn again
@@ -150,6 +151,7 @@ const SAVED = 'Saved. The owner still has to approve it.'; // what users change 
 const seesFamily = () => isOwner() || state.user.can_family; // birth and death dates, relationships and notes
 const mayFamily = () => seesFamily() && maySuggest();
 const mayMakeAlbums = () => isOwner() || state.user.can_make_albums;
+const mayChoose = () => mayMakeAlbums() || maySuggest(); // for an album or an event
 const mayChange = (album) => isOwner() || (album.mine && mayMakeAlbums());
 const albumTitle = (album) => (album.by && !album.mine ? `${album.name} (${album.by})` : album.name); // two people can use the same name
 const onSettings = () => state.view === 'settings' && !state.q;
@@ -159,6 +161,9 @@ const onUnnamed = () => state.view === 'unnamed' && !state.q;
 const onDeleted = () => state.view === 'deleted' && !state.q;
 const onPlaces = () => state.view === 'places' && !state.q;
 const onEvents = () => state.view === 'events' && !state.q;
+const onTimeline = () => state.view === 'timeline' && !state.q;
+const onMoment = () => state.view === 'moment' && !state.q; // one event of the timeline
+const theMoment = () => onMoment() && state.timeline.events.find((e) => e.id === +state.value);
 const onTree = () => state.view === 'tree' && !state.q;
 const onEvent = () => state.view === 'event' && !state.q;
 const onSimilar = () => state.view === 'similar' && !state.q;
@@ -173,6 +178,7 @@ async function loadPhotos({ more, until, all, count } = {}) {
   if (onPeople()) return loadFaces();
   if (onPlaces()) return loadUnplaced();
   if (onEvents()) return loadEvents();
+  if (onTimeline()) return loadTimeline();
   if (onTree()) return loadTree();
   if (onSettings() || onMessages()) { Object.assign(state, { photos: [], total: 0, loading: '' }); return true; }
   const request = ++listRequest, want = all ? Infinity : more ? state.photos.length + 500 : Math.max(200, count ?? state.photos.length);
@@ -186,11 +192,12 @@ async function loadPhotos({ more, until, all, count } = {}) {
     photos = photos.concat(result.photos.filter((p) => !known.has(p.id)));
     ({ total, guessed } = result);
   } while (photos.length > before && photos.length < total && (until ? !photos.some((p) => p.id === until) : photos.length < want));
-  const [reviews, personReviews, importReviews] = onReview() ? await Promise.all([api('GET', '/review/albums'), api('GET', '/review/people'), api('GET', '/review/imports')]) : [[], [], []];
+  const [reviews, personReviews, importReviews, eventReviews] = onReview() ? await Promise.all([api('GET', '/review/albums'), api('GET', '/review/people'), api('GET', '/review/imports'), api('GET', '/review/events')]) : [[], [], [], []];
+  const timeline = onMoment() ? await api('GET', '/timeline') : state.timeline;
   // The changes in the import that the owner is looking through one by one.
   const importChanges = importReviews.some((one) => one.id === state.openImport) ? await api('GET', `/review/people?import_id=${state.openImport}`) : [];
   if (request !== listRequest) return false;
-  Object.assign(state, { photos, total, guessed, reviews, personReviews, importReviews, importChanges, loading: '' });
+  Object.assign(state, { photos, total, guessed, reviews, personReviews, importReviews, eventReviews, timeline, importChanges, loading: '' });
   return true;
 }
 
@@ -213,6 +220,13 @@ async function loadEvents() {
   const request = ++listRequest, events = await api('GET', '/events');
   if (request !== listRequest) return false;
   Object.assign(state, { events, photos: [], total: 0, loading: '' });
+  return true;
+}
+
+async function loadTimeline() {
+  const request = ++listRequest, timeline = await api('GET', '/timeline');
+  if (request !== listRequest) return false;
+  Object.assign(state, { timeline, photos: [], total: 0, loading: '' });
   return true;
 }
 
@@ -412,7 +426,7 @@ async function boot() {
 
 // ---- layout ---------------------------------------------------------------
 
-const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', unnamed: 'Faces to confirm', deleted: 'Recently deleted', people: 'People', places: 'Places', placeless: 'Photos without a place', events: 'Events', tree: 'Family tree', event: 'Same event?', similar: 'Similar photos', comments: 'Comments', settings: 'Settings', messages: 'Messages', face: state.face?.name ?? 'Who is this?' });
+const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', unnamed: 'Faces to confirm', deleted: 'Recently deleted', people: 'People', places: 'Places', placeless: 'Photos without a place', timeline: 'Events', events: 'Possible events', moment: theMoment()?.name ?? 'Event', tree: 'Family tree', event: 'Same event?', similar: 'Similar photos', comments: 'Comments', settings: 'Settings', messages: 'Messages', face: state.face?.name ?? 'Who is this?' });
 
 function title() {
   if (state.q) return `Results for "${state.q}"`;
@@ -622,7 +636,7 @@ function renderNav() {
   for (const y of lib.years) { const first = Math.floor(y.year / 10) * 10; decades.set(first, [...(decades.get(first) || []), y]); }
   nav.replaceChildren(button('Close', () => $('.left').classList.remove('open'), 'button.phone'),
     h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), (lib.comments > 0 || lib.new > 0 || state.view === 'comments') && item('Comments', lib.comments, 'comments', '', false, null, lib.new), isOwner() && (lib.deleted > 0 || state.view === 'deleted') && item(TITLES().deleted, lib.deleted, 'deleted'), lib.resets > 0 && h('button.nav', { type: 'button', onclick: () => openSettings('users') }, h('span.name', {}, 'Forgot their password'), h('span.count.hot', {}, lib.resets.toLocaleString()))),
-    h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face', 'unnamed']), seesFamily() && page('Family tree', lib.family, 'tree', ['tree']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced', 'placeless']), isOwner() && lib.events !== null && page('Events', lib.events, 'events', ['events', 'event'])),
+    h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face', 'unnamed']), seesFamily() && page('Family tree', lib.family, 'tree', ['tree']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced', 'placeless']), (lib.timeline > 0 || maySuggest() || state.view === 'timeline') && page('Events', lib.timeline, 'timeline', ['timeline', 'moment', 'events', 'event'])),
     section('Albums', lib.albums.map((a) => item(albumTitle(a), a.count, 'album', a.id, false, null, a.new)), mayMakeAlbums() && button('New album', () => newAlbum(), 'link')) || '',
     lib.years.length ? h('section', {}, fold('Years', [...decades].map(([first, years]) => h('.decade', {},
       fold(first + 's', years.map((y) => item(String(y.year), y.count, 'year', y.year)), { entry: item(first + 's', years.reduce((sum, y) => sum + y.count, 0), 'decade', first) }))), { start: 'yes' })) : '');
@@ -647,6 +661,7 @@ function renderMain() {
   if (onSettings()) return main.replaceChildren(settingsView());
   if (onMessages()) { if ($('.messages')?.dataset.chat !== state.value) main.replaceChildren(messagesView()); return; } // it keeps itself up to date
   if (onEvents()) { main.replaceChildren(eventsView()); main.scrollTop = top; return; }
+  if (onTimeline()) { main.replaceChildren(timelineView()); main.scrollTop = top; return; }
   if (onTree()) { main.replaceChildren(treeView()); main.scrollTop = top; return; }
   if (onPeople() || onPlaces()) {
     const typing = document.activeElement?.id === 'find';
@@ -655,26 +670,28 @@ function renderMain() {
     main.scrollTop = top;
     return;
   }
-  const count = [onReview() && state.reviews.length > 0 && plural(state.reviews.length, 'album'), onReview() && state.personReviews.length > 0 && plural(state.personReviews.length, 'change to family details', 'changes to family details'), onReview() && state.importReviews.length > 0 && plural(state.importReviews.length, 'family tree'), plural(onSimilar() ? Math.max(0, state.total - 1) : state.total, 'photo')].filter(Boolean).join(', '), shown = !state.q && state.view === 'person' && state.library.people.find((p) => p.id === +state.value), life = shown && [shown.born && `born ${shown.born_label}`, shown.died && `died ${shown.died_label}`].filter(Boolean).join(', ');
+  const count = [onReview() && state.reviews.length > 0 && plural(state.reviews.length, 'album'), onReview() && state.personReviews.length > 0 && plural(state.personReviews.length, 'change to family details', 'changes to family details'), onReview() && state.importReviews.length > 0 && plural(state.importReviews.length, 'family tree'), onReview() && state.eventReviews.length > 0 && plural(state.eventReviews.length, 'event'), plural(onSimilar() ? Math.max(0, state.total - 1) : state.total, 'photo')].filter(Boolean).join(', '), shown = !state.q && state.view === 'person' && state.library.people.find((p) => p.id === +state.value), moment = theMoment(), life = shown && [shown.born && `born ${shown.born_label}`, shown.died && `died ${shown.died_label}`].filter(Boolean).join(', ');
   const sort = h('select.field', { id: 'sort', onchange: (e) => { state[state.q ? 'searchSort' : 'sort'] = e.target.value; reload(); } }, [...(state.q ? [['match', 'Best match']] : []), ['taken', 'Date taken'], ['added', 'Date added'], ['modified', 'Date modified'], ['name', 'Filename']].map(([value, text]) => h('option', { value, selected: value === sortedBy() }, text)));
   arrange(main, [
-    h('.titlebar', {}, h('div', {}, backButton(), h('h2', {}, title()), h('p.muted', {}, album && isOwner() ? `${count}, ${sharedWith(album)}` : album?.by ? `${count}, made by ${album.mine ? 'you' : album.by}` : life ? `${count}, ${life}` : !state.q && state.view === 'unplaced' ? `${count} without a place` : count),
+    h('.titlebar', {}, h('div', {}, backButton(), h('h2', {}, title()), h('p.muted', {}, moment ? [moment.label, count, moment.by && `made by ${moment.mine ? 'you' : moment.by}`].filter(Boolean).join(', ') : album && isOwner() ? `${count}, ${sharedWith(album)}` : album?.by ? `${count}, made by ${album.mine ? 'you' : album.by}` : life ? `${count}, ${life}` : !state.q && state.view === 'unplaced' ? `${count} without a place` : count),
       album?.waiting && h('.row.pending', {}, `Waiting for the owner: ${album.waiting}`, button('Undo', () => act(() => api('DELETE', `/albums/${album.id}/changes`), 'Undone.'), 'link')), album?.answer && h('p.small.muted', {}, album.answer),
-      onEvent() && h('p.small.muted', {}, 'Tick the photos that belong together, then set their date or place, or add them to an album. Done takes this group off the Events page, also if it was not one event.'),
+      moment?.details && h('p.wrap', {}, moment.details), moment && momentWaits(moment),
+      onEvent() && h('p.small.muted', {}, 'Tick the photos that belong together, then make an event of them, or set their date or place. Done takes this group off the list, also if it was not one event.'),
       onSimilar() && h('p.small.muted', {}, similarNote()),
       onDeleted() && h('p.small.muted', {}, 'They stay here until you restore them or delete them for good. Restoring brings back their names, dates, comments and albums.'),
       state.q && state.guessed > 0 && h('p.small.muted', {}, `${state.guessed === state.total ? 'These were' : `${state.guessed.toLocaleString()} of these ${state.guessed === 1 ? 'was' : 'were'}`} picked by what the photo seems to show, so some may be wrong.`)),
+      moment && maySuggest() && !state.selecting && button('Edit event', () => momentDialog(moment)),
       album && button('Details and comments', showAlbum),
       album && mayChange(album) && button('Album settings', () => albumDialog(album)),
       !state.q && shown && mayFamily() && [button('Birth date', () => lifeDialog(shown, 'born')), button('Death date', () => lifeDialog(shown, 'died')), button('Family', () => familyDialog(shown)), button('Notes', () => detailsDialog(shown)), isOwner() && button('Rename', renamePerson)],
       !state.q && state.view === 'unplaced' && isOwner() && state.total > 0 && !state.selecting && button(state.total === 1 ? 'Set place' : `Set the place of all ${state.total.toLocaleString()}`, placeGroup, 'button.primary'),
       !state.q && state.view === 'place' && isOwner() && state.total > 0 && !state.selecting && button('Edit place', editPlace),
-      mayMakeAlbums() && state.total > 0 && !onUnnamed() && !state.selecting && button('Select', () => { stopSelecting(); state.selecting = true; renderMain(); }),
+      mayChoose() && state.total > 0 && !onUnnamed() && !state.selecting && button('Select', () => { stopSelecting(); state.selecting = true; renderMain(); }),
       onUnnamed() ? unnamedTools() : onEvent() ? eventTools() : onSimilar() ? similarTools() : onComments() ? '' : [!state.q && state.view === 'placeless' && placelessTools(), h('label.row', {}, 'Sort by', sort)],
       !onUnnamed() && !onEvent() && !onSimilar() && !onComments() && sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
     !state.q && state.view === 'face' && state.face && !state.face.name ? h('.whois', {}, faceForm(state.face, { everyone: true })) : null,
     onComments() && state.library.albums.some((a) => a.new > 0) ? h('.row.albums-new', {}, state.library.albums.filter((a) => a.new > 0).map((a) => button(`${albumTitle(a)}: ${plural(a.new, 'new comment')}`, async () => { await go('album', a.id); showAlbum(); }))) : null,
-    onReview() && importReviews(), onReview() && personReviews(), onReview() && albumReviews(), state.selecting ? selectionBar() : null, state.photos.length || (onReview() && state.reviews.length + state.personReviews.length + state.importReviews.length) ? grid() : emptyView()].filter(Boolean));
+    onReview() && importReviews(), onReview() && personReviews(), onReview() && albumReviews(), onReview() && eventReviews(), state.selecting ? selectionBar() : null, state.photos.length || (onReview() && state.reviews.length + state.personReviews.length + state.importReviews.length + state.eventReviews.length) ? grid() : emptyView()].filter(Boolean));
   main.scrollTop = top;
 }
 
@@ -1238,7 +1255,7 @@ async function openEvent(ids) {
   renderMain();
 }
 
-// Opens the group after the one that is shown, or the Events page after the last one.
+// Opens the group after the one that is shown, or the list after the last one.
 async function nextEvent(ids) {
   const at = state.events.findIndex((event) => event.ids.join() === ids.join()), next = at < 0 ? null : state.events[at + 1];
   if (next) await openEvent(next.ids); else await go('events');
@@ -1250,7 +1267,7 @@ function eventTools() {
     await api('POST', '/events/done', { ids });
     state.library = await api('GET', '/library');
     await nextEvent(ids);
-    toast('That group is off the Events page.', () => api('POST', '/events/again', { ids }));
+    toast('That group is off the list.', () => api('POST', '/events/again', { ids }));
   }), 'button.primary')];
 }
 
@@ -1258,12 +1275,152 @@ function eventsView() {
   const { events, library } = state, busy = library.contents?.left > 0, shown = events.slice(0, 200);
   const dated = (event) => [...event.dates.slice(0, 3), event.dates.length > 3 && `${event.dates.length - 3} more`, event.undated > 0 && `${event.undated.toLocaleString()} without a date`].filter(Boolean).join(', ');
   const picture = (id) => h('img', { src: pictureOf(id), 'data-photo': id, alt: '', loading: 'lazy' });
-  return h('div', {}, h('.titlebar', {}, h('div', {}, h('h2', {}, 'Events'), h('p.muted', {}, plural(events.length, 'group')),
-    h('p.small.muted', {}, 'Photos from different boxes that look like one event. These are guesses, so some will be wrong. Nothing changes until you open a group and save something.'))),
+  return h('div', {}, h('.titlebar', {}, h('div', {}, button('← Back to Events', () => go('timeline'), 'link back'), h('h2', {}, 'Possible events'), h('p.muted', {}, plural(events.length, 'group')),
+    h('p.small.muted', {}, 'Photos from different boxes that look like one event. These are guesses, so some will be wrong. Open a group to make an event of it. Nothing changes until you do.'))),
   events.length ? h('.events', {}, shown.map((event) => h('button', { type: 'button', onclick: () => attempt(() => openEvent(event.ids)) },
     h('span.pair', {}, event.best.map(picture)), h('strong', {}, `${plural(event.ids.length, 'photo')} from ${plural(event.boxes, 'box', 'boxes')}`), h('span.small.muted', {}, dated(event)))))
-    : h('.empty', {}, h('strong', {}, busy ? 'Still looking at the photos' : 'No events to look at'), h('p.muted', {}, busy ? 'Groups show up here when every photo has been looked at.' : 'New groups show up here when more photos are copied in.')),
+    : h('.empty', {}, h('strong', {}, busy ? 'Still looking at the photos' : 'No possible events to look at'), h('p.muted', {}, busy ? 'Groups show up here when every photo has been looked at.' : 'New groups show up here when more photos are copied in.')),
   events.length > shown.length && h('p.muted', { style: 'margin-top: 18px' }, `And ${(events.length - shown.length).toLocaleString()} more, which show up as you finish these.`));
+}
+
+// ---- events that people put together ---------------------------------------
+
+const eventNote = (text) => text + (isOwner() ? '' : ' The owner still has to approve it.');
+const openMoment = (id) => go('moment', id, onMoment() && state.value === String(id) ? state.trail : [...state.trail, here()]);
+
+const momentWaits = (event) => event.waiting && h('.row.pending', {}, `Waiting for the owner: ${event.waiting}`, button('Undo', () => attempt(async () => {
+  await api('DELETE', `/timeline/${event.id}/changes`);
+  if (event.waiting === 'this new event') { state.library = await api('GET', '/library'); await go('timeline'); } else await refresh();
+  toast('Undone.');
+}), 'link'));
+
+function timelineView() {
+  const { events, answers } = state.timeline, { library } = state, picture = (id) => h('img', { src: pictureOf(id), 'data-photo': id, alt: '', loading: 'lazy' });
+  const years = new Map();
+  for (const event of events) years.set(event.year, [...(years.get(event.year) || []), event]);
+  const about = (event) => [event.label, plural(event.count, 'photo'), event.year && event.undated > 0 && `${event.undated.toLocaleString()} without a date`].filter(Boolean).join(', ');
+  const one = (event) => h('li', {}, h('button', { type: 'button', onclick: () => attempt(() => openMoment(event.id)) },
+    h('span.pair', {}, event.covers.map(picture)), h('strong', {}, event.name), h('span.small.muted', {}, about(event)),
+    event.details && h('span.small.some', {}, event.details), event.waiting && h('span.small.pending', {}, 'Waiting for the owner')));
+  return h('div', {}, h('.titlebar', {}, h('div', {}, h('h2', {}, 'Events'), h('p.muted', {}, plural(events.length, 'event')),
+    h('p.small.muted', {}, 'Photos that belong together, from the oldest event to the newest. An event never changes the photos.'), answers.map((text) => h('p.small.muted', {}, text))),
+  isOwner() && library.events !== null && button(`Possible events (${library.events.toLocaleString()})`, () => go('events'), 'button', { title: 'Groups of photos that look like one event' }),
+  maySuggest() && button('Select photos for an event', async () => { await go('all'); state.selecting = true; renderMain(); }, 'button.primary')),
+  events.length ? h('.timeline', {}, [...years].map(([year, some]) => h('section', {}, h('h3', {}, year ?? 'No date yet'), h('ul.events', {}, some.map(one)))))
+    : h('.empty', {}, h('strong', {}, 'No events yet'), h('p.muted', {}, maySuggest() ? 'While you look through All photos, select photos that belong together and choose New event.' : 'Events show up here when somebody makes one.')));
+}
+
+// The fields of an event. The date is optional, because the photos may already say when it was.
+function momentFields(event = {}) {
+  const name = h('input.field', { id: 'event-name', value: event.name || '', maxLength: 100, required: true, placeholder: 'Such as Christmas at the lake' });
+  const details = h('textarea.field', { id: 'event-details', rows: 3, maxLength: 5000, value: event.details || '' });
+  let dated = !!event.date;
+  const editor = dateEditor(event.date || { k: 'year' }, null, false, null), choices = h('.choices', { role: 'group', 'aria-label': 'When it was' }), room = h('div', {}, editor.node);
+  const draw = () => {
+    choices.replaceChildren(...[[false, 'By its photos'], [true, 'Enter a date']].map(([on, text]) => h('button', { type: 'button', 'aria-pressed': String(on === dated), onclick: () => { dated = on; draw(); } }, text)));
+    room.hidden = !dated;
+  };
+  draw();
+  return { name, node: h('.stack', {}, labelled('Name', name), h('strong', {}, 'When it was'), choices, room, labelled('Details, if you like', details), h('p.small.muted', {}, 'None of this is written into the photos, and their dates stay as they are.')),
+    value: () => ({ name: name.value, details: details.value, date: dated ? editor.value() : null }) };
+}
+
+function momentForm(heading, event, label, save, ...more) {
+  const fields = momentFields(event), error = h('p.error', { role: 'alert' }), send = h('button.button.primary', { type: 'submit' }, label);
+  const box = dialog(heading, h('form.stack', { onsubmit: async (e) => {
+    e.preventDefault();
+    send.disabled = true;
+    try { await save(fields.value(), box); } catch (x) { error.replaceChildren(...errorText(x)); }
+    send.disabled = false;
+  } }, fields.node, error, h('.row', {}, send, more.length > 0 && h('span.grow'), more)));
+  fields.name.focus();
+  return box;
+}
+
+const openLink = (id) => button('Open event', () => { $('#toast').replaceChildren(); return attempt(() => openMoment(id)); }, 'link');
+
+// A new event with these photos. The page stays where it is, so that one can go on looking for more.
+const newMoment = (ids, done) => momentForm(`New event with ${plural(ids.length, 'photo')}`, {}, 'Make event', async (value, box) => {
+  const { id } = await api('POST', '/timeline', { ...value, add: ids });
+  box.close();
+  await done([eventNote(`Made the event ${value.name.trim()}.`), ' ', openLink(id)], () => api('DELETE', `/timeline/${id}`));
+});
+
+// Puts photos in an event that is already there. Typing makes the list shorter, and the newest events come first.
+const toMoment = (ids, done) => attempt(async () => {
+  state.timeline = await api('GET', '/timeline');
+  const plain = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(), events = [...state.timeline.events].sort((a, b) => b.id - a.id);
+  const find = h('input.field', { type: 'search', id: 'find-event', oninput: () => draw() }), list = h('.event-list', {}), many = plural(ids.length, 'photo');
+  const put = (event) => attempt(async () => {
+    const { added } = await api('PATCH', `/timeline/${event.id}`, { add: ids });
+    box.close();
+    if (!added.length) return done([`${ids.length === 1 ? 'That photo is' : 'Those photos are'} already in ${event.name}.`, ' ', openLink(event.id)]);
+    await done([eventNote(`Added ${plural(added.length, 'photo')} to ${event.name}.`), ' ', openLink(event.id)], () => api('PATCH', `/timeline/${event.id}`, { remove: added }));
+  });
+  const draw = () => {
+    const wanted = plain(find.value.trim()), shown = events.filter((e) => plain(`${e.name} ${e.label}`).includes(wanted));
+    list.replaceChildren(...(shown.length ? shown.slice(0, 100).map((event) => h('button', { type: 'button', onclick: () => put(event) }, event.covers.length ? h('img', { src: `/api/photos/${event.covers[0]}/image`, alt: '', loading: 'lazy' }) : h('span.blank'),
+      h('span', {}, h('strong', {}, event.name), h('span.small.muted', {}, [event.label || 'No date yet', plural(event.count, 'photo')].join(', '))))) : [h('p.muted', {}, events.length ? 'No event matches.' : 'There are no events yet.')]));
+  };
+  draw();
+  const box = dialog(`Add ${many} to an event`, labelled('Find an event', find), list);
+  find.focus();
+});
+
+const momentDialog = (event) => {
+  let sure = false;
+  const remove = (isOwner() || event.mine) && button('Delete event', () => attempt(async () => {
+    if (!sure) { sure = true; remove.textContent = 'Delete it? The photos stay'; return; }
+    await api('DELETE', `/timeline/${event.id}`);
+    box.close();
+    state.library = await api('GET', '/library');
+    await go('timeline');
+    if (isOwner() || event.waiting === 'this new event') toast('The event is deleted. The photos stay.');
+    else toast(SAVED.replace('Saved', 'Deleted'), () => api('DELETE', `/timeline/${event.id}/changes`));
+  }), 'button.danger');
+  const box = momentForm('Edit event', event, 'Save', async (value) => { await api('PATCH', `/timeline/${event.id}`, value); box.close(); await refresh(); toast(isOwner() ? 'Saved.' : SAVED); }, remove || []);
+};
+
+// What users changed in events. A new event shows its photos, so that the owner can see whether they belong together.
+function eventReviews() {
+  return state.eventReviews.length > 0 && h('.album-reviews', {}, state.eventReviews.map(eventReview));
+}
+
+function eventReview(change) {
+  const { add, remove, now } = change, asked = change.new, made = !change.event, editing = state.editEvent === change.id, skip = new Set();
+  const start = { name: asked.name ?? now.name, details: asked.details ?? now.details ?? '', date: asked.date };
+  const name = editing && 'name' in asked && h('input.field', { id: 'review-event-name', value: start.name, maxLength: 100 });
+  const details = editing && 'details' in asked && h('textarea.field', { id: 'review-event-details', rows: 3, maxLength: 5000, value: start.details });
+  const date = editing && asked.date && dateEditor(asked.date, null, false, null);
+  const decide = (approve, text) => attempt(async () => {
+    await api('POST', `/timeline/changes/${change.id}/decide`, { approve, skip: [...skip], ...(approve && name && { name: name.value }), ...(approve && details && { details: details.value }), ...(approve && date && { date: date.value() }) });
+    state.editEvent = null;
+    await refresh();
+    toast(text);
+  });
+  const modify = (on) => { state.editEvent = on ? change.id : null; renderMain(); };
+  const photos = (text, ids) => ids.length > 0 && h('div', {}, h('p.small.muted', {}, `${text}${plural(ids.length, 'photo')}`), h('.few', {}, ids.slice(0, editing ? undefined : 12).map((id) => {
+    const image = h('img', { src: `/api/photos/${id}/image`, alt: '', loading: 'lazy' });
+    return !editing ? image : h('label.pick', {}, h('input', { type: 'checkbox', checked: true, 'aria-label': 'Use this photo', onchange: (e) => (e.target.checked ? skip.delete(id) : skip.add(id)) }), image);
+  }), !editing && ids.length > 12 && h('span', {}, `+${(ids.length - 12).toLocaleString()}`)));
+  return h('section.card', { 'data-event-change': change.id }, h('.spread', {}, h('strong', {}, made ? `${change.by} made the event ${asked.name}` : `${change.by} changed the event ${now.name}`), !made && button('Open event', () => openMoment(change.event), 'link')),
+    change.delete && h('p.value', {}, 'Deletes this event. The photos stay.'),
+    name ? labelled('Name', name) : !made && asked.name && h('p.value.wrap', {}, `New name: ${asked.name}`),
+    date ? h('div', {}, h('strong', {}, 'When it was'), date.node) : 'date' in asked && (asked.date || !made) && h('p.wrap', {}, asked.date ? `When it was: ${asked.date_label}` : 'Takes the date away, so that the photos say when it was', now.date_label && h('span.small.muted', {}, ` (now ${now.date_label})`)),
+    details ? labelled('Details', details) : 'details' in asked && (asked.details || !made) && h('p.wrap', {}, asked.details ? `Details: ${asked.details}` : 'Takes the details away'),
+    photos(made ? '' : 'Added ', add), photos('Taken out ', remove),
+    editing && add.length + remove.length > 0 && h('p.small.muted', {}, 'Untick the photos that you do not want.'),
+    h('.row', {}, button(editing ? 'Save and approve' : 'Approve', () => decide(true, made ? 'Approved. The event is on the timeline.' : change.delete ? 'Approved. The event is deleted.' : 'Approved. The event is changed.'), 'button.primary'),
+      editing ? button('Cancel', () => modify(false)) : [!change.delete && button('Modify', () => modify(true)), button('Ignore', () => decide(false, made ? 'Ignored. The event was not made.' : 'Ignored. The event was not changed.'))]));
+}
+
+// The events that a photo is in. One with a date can give it to a photo that has none, if the person wants that.
+function momentSection(photo, pending) {
+  if (!photo.events.length) return '';
+  const use = (event) => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], date: event.date }), 'The photo has the date of the event now.')
+    : act(() => api('POST', `/photos/${photo.id}/suggestions/date`, { value: event.date }), SAVED));
+  return h('section', {}, h('h3', {}, photo.events.length > 1 ? 'Events' : 'Event'), photo.events.map((event) => h('.row', { style: 'gap: 0 14px' }, button(event.name, () => attempt(() => openMoment(event.id)), 'link'), event.date_label && h('span.small.muted', {}, event.date_label),
+    event.date && !photo.date && maySuggest() && !pending.some((s) => s.kind === 'date' && s.mine) && button('Use this date for the photo', () => use(event), 'link'))));
 }
 
 // The most exact date among the chosen photos, to start from when the others get the same one.
@@ -1386,6 +1543,7 @@ function emptyView() {
       : state.view === 'album' && mayMakeAlbums() && state.library.albums.some((a) => a.id === +state.value && mayChange(a)) ? ['This album is empty', 'Open All photos, choose Select, and add photos to it.']
         : state.view === 'unnamed' ? [onlyGuesses() ? 'No suggested names to confirm' : 'No faces to confirm', state.library.finder?.running ? 'Photos are still being looked at.' : '']
         : state.view === 'event' ? ['These photos are gone', '']
+        : state.view === 'moment' ? ['No photos in this event', maySuggest() ? 'Open All photos, choose Select, and add photos to it.' : '']
         : state.view === 'deleted' ? ['Nothing is deleted', 'Photos you delete wait here, so that you can restore them.']
         : state.view === 'comments' ? ['No comments yet', 'Choose a photo and write the first one.']
         : state.view === 'placeless' ? ['Every photo has a place', '']
@@ -1504,7 +1662,7 @@ function letGo(event) {
 
 // Command on a Mac, where Ctrl and a click open the right-click menu, and Ctrl elsewhere.
 const onMac = /Mac|iPhone|iPad/.test(navigator.platform);
-const picking = (event) => mayMakeAlbums() && (onMac ? event.metaKey : event.ctrlKey);
+const picking = (event) => mayChoose() && (onMac ? event.metaKey : event.ctrlKey);
 
 // Draws the photos again with this one staying where it is, since the bar above them comes or goes.
 function renderAround(id) {
@@ -1590,14 +1748,14 @@ function selectionBar() {
   const count = state.selected.size;
   return h('.selection.row', {}, h('strong', { role: 'status' }, count ? `${count.toLocaleString()} selected` : 'Click the photos to select'),
     count < state.total && button(`Select all ${state.total.toLocaleString()}`, () => attempt(async () => { if (!await loadPhotos({ all: true })) return; state.photos.forEach((p) => state.selected.add(p.id)); renderMain(); })),
-    count > 0 && button(onDeleted() ? 'Restore or delete' : isOwner() ? 'Change these photos' : 'Add to an album', () => $('.right').classList.add('open'), 'button.primary.phone'),
+    count > 0 && button(onDeleted() ? 'Restore or delete' : isOwner() ? 'Change these photos' : 'Use these photos', () => $('.right').classList.add('open'), 'button.primary.phone'),
     h('span.grow'), button('Cancel selection', () => { stopSelecting(); renderMain(); }));
 }
 
 // Takes the place of the details while photos are being selected, so that nothing there is about only one of them.
 function selectedDetails() {
   const chosen = state.photos.filter((p) => state.selected.has(p.id)).map((p) => p.id), ids = [...state.selected], count = ids.length, many = plural(count, 'photo');
-  if (!count) return [h('p.muted.nothing.together', {}, isOwner() ? 'Select one or more photos. What you can change in them shows up here.' : 'Select one or more photos to add them to an album.')];
+  if (!count) return [h('p.muted.nothing.together', {}, isOwner() ? 'Select one or more photos. What you can change in them shows up here.' : `Select one or more photos to ${[maySuggest() && 'make an event of them', mayMakeAlbums() && 'add them to an album'].filter(Boolean).join(' or ')}.`)];
   const album = !state.q && state.view === 'album' && state.library.albums.find((a) => a.id === +state.value && mayChange(a));
   const done = async (text, undo) => { stopSelecting(); await refresh(); toast(text, undo); };
   const given = () => { stopSelecting(); renderMain(); }; // the rest is a task
@@ -1618,8 +1776,11 @@ function selectedDetails() {
   }) }, h('option', { value: '' }, 'Add to album'), albums.map((a) => h('option', { value: a.id }, a.name)));
   const albumPart = section('Album', albums.length > 0 && add, button('New album', () => newAlbum(ids)),
     album && button('Remove from album', () => attempt(async () => { await api('PATCH', '/albums/' + album.id, { remove: ids }); await done(`Removed ${many} from the album.${isOwner() ? '' : ' The owner still has to approve it.'}`); })));
-  if (!isOwner()) return [top, h('.fields', {}, albumPart)];
-  return [top, h('.fields', {},
+  const moment = theMoment();
+  const eventPart = maySuggest() && section('Event', button('New event', () => newMoment(ids, done)), button('Add to an event', () => toMoment(ids, done)),
+    moment && button('Remove from this event', () => attempt(async () => { await api('PATCH', `/timeline/${moment.id}`, { remove: ids }); await done(eventNote(`Removed ${many} from the event.`), () => api('PATCH', `/timeline/${moment.id}`, { add: ids })); })));
+  if (!isOwner()) return [top, h('.fields', {}, eventPart, mayMakeAlbums() && albumPart)];
+  return [top, h('.fields', {}, eventPart,
     section('Date taken', button('Set date', () => bulkDate(ids, given, start))),
     section('Place', button('Set place', () => bulkPlace(ids, given)), button('Remove place', (e) => removePlaces(ids, given, e.target))),
     albumPart,
@@ -1770,7 +1931,8 @@ function bigView() {
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-// A date editor. `value()` returns the date, and `preview` may add a line about it. A birth date has no season or time.
+// A date editor. `value()` returns the date, and `preview` may add a line about it. A birth date has no season or time,
+// and without a `timeLabel` there is no time either.
 function dateEditor(start, preview, birth, timeLabel = 'Time, if known') {
   const now = { k: 'day', y: '', m: 6, d: 1, s: 7, t: '', to: '', ...start }, fields = h('.row', { style: 'align-items: flex-end' }), note = h('p.small.muted.wrap', { 'aria-live': 'polite' }), choices = h('.choices');
   let turn = 0;
@@ -1793,7 +1955,7 @@ function dateEditor(start, preview, birth, timeLabel = 'Time, if known') {
       now.k === 'day' && control('d', 'Day', h('input', { inputMode: 'numeric', maxLength: 2 }), '0 1 64px'),
       control('y', now.k === 'range' ? 'First year' : 'Year', h('input', { inputMode: 'numeric', maxLength: 4 }), '0 1 84px'),
       now.k === 'range' && control('to', 'Last year', h('input', { inputMode: 'numeric', maxLength: 4 }), '0 1 84px'),
-      now.k === 'day' && !birth && control('t', timeLabel, h('input', { type: 'time' }), '0 1 130px')].filter(Boolean));
+      now.k === 'day' && !birth && timeLabel && control('t', timeLabel, h('input', { type: 'time' }), '0 1 130px')].filter(Boolean));
     say();
   };
   draw();
@@ -2360,7 +2522,7 @@ function renderDetails() {
       h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), photo.deleted && button('Enlarge', () => showBig(photo.id), 'link')),
       !photo.deleted && h('.row', { style: 'gap: 0 18px' }, button('Enlarge', () => showBig(photo.id), 'link'), isOwner() && button('Ask Claude', () => askClaude(photo), 'link', { title: 'Ask Claude something about this photo' }), !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'), boxesButton(photo, 'link'), h('a.link', { href: `/api/photos/${photo.id}/file`, download: photo.name }, 'Download Full Quality'))),
     ...(photo.deleted ? [problems, deletedSection(photo)].filter(Boolean) : [
-    h('.fields', {}, fileSection(photo), problems, isOwner() && pending.length > 0 && reviewSection(photo, pending), h('.column', {}, dateSection(photo, pending), peopleSection(photo, pending)), placeSection(photo, pending), h('.column', {}, descriptionSection(photo, pending), talkSection('photo', photo)), isOwner() && h('.column', {}, sourceSection(photo), deleteSection(photo)))])]);
+    h('.fields', {}, fileSection(photo), problems, isOwner() && pending.length > 0 && reviewSection(photo, pending), h('.column', {}, dateSection(photo, pending), momentSection(photo, pending), peopleSection(photo, pending)), placeSection(photo, pending), h('.column', {}, descriptionSection(photo, pending), talkSection('photo', photo)), isOwner() && h('.column', {}, sourceSection(photo), deleteSection(photo)))])]);
   // A map of the same spot moves along, where the browser can do that, so that it does not load again after every change.
   const next = [...pane.querySelectorAll('#satellite iframe')].at(-1);
   if (map && next && map !== next && map.src === next.src && next.parentNode.moveBefore) { next.parentNode.moveBefore(map, next); next.remove(); }
@@ -3158,7 +3320,7 @@ function userSection(user, open) {
       h('h3', {}, 'Details'), fields.node,
       h('fieldset', {}, h('legend', {}, 'Photos they can see'), check('All photos', may.all_photos, (on) => { may.all_photos = on; }), h('p.small.muted', {}, 'Every photo, also the ones added later, but not those you deleted. Without this, they see only the photos in your albums that you choose below.')),
       h('fieldset', {}, h('legend', {}, 'Albums they can see'), albums.length ? albums.map((a) => check(albumTitle(a), seen.has(a.id), (on) => (on ? seen.add(a.id) : seen.delete(a.id)))) : h('p.muted', {}, 'There are no albums yet. Make one in the left pane.')),
-      h('fieldset', {}, h('legend', {}, 'What they can do there'), check('Change dates, places, names and descriptions', may.can_suggest, (on) => { may.can_suggest = on; }), check('Comment', may.can_comment, (on) => { may.can_comment = on; }), check('Make their own albums', may.can_make_albums, (on) => { may.can_make_albums = on; }), check('See the family tree, birth and death dates, and notes', may.can_family, (on) => { may.can_family = on; }), h('p.small.muted', {}, 'They see their changes at once. You approve, modify or ignore each one before others see it as done and before it goes into a photo. New albums and comments do not wait for you, but changes to an album do. Only you and they see the albums they make, until you share one with others. The family tree shows everyone in it, also people in photos they cannot see, and who may change names may change this as well.'))),
+      h('fieldset', {}, h('legend', {}, 'What they can do there'), check('Change dates, places, names, descriptions and events', may.can_suggest, (on) => { may.can_suggest = on; }), check('Comment', may.can_comment, (on) => { may.can_comment = on; }), check('Make their own albums', may.can_make_albums, (on) => { may.can_make_albums = on; }), check('See the family tree, birth and death dates, and notes', may.can_family, (on) => { may.can_family = on; }), h('p.small.muted', {}, 'They see their changes at once. You approve, modify or ignore each one before others see it as done and before it goes into a photo. New albums and comments do not wait for you, but new events and changes to an album do. Only you and they see the albums they make, until you share one with others. The family tree shows everyone in it, also people in photos they cannot see, and who may change names may change this as well.'))),
     h('.row.access', {}, button(user.active ? 'Remove access' : 'Give access back', () => attempt(async () => { await api('PATCH', '/users/' + user.id, { active: !user.active }); await redraw(); toast(user.active ? `${user.username} can no longer sign in.` : `${user.username} can sign in again.`); })),
       button('Delete user', () => deleteUser(user), 'button.danger'),
       h('p.small.muted', {}, user.active ? 'Removing access signs them out until you give it back. Deleting is for good.' : 'They cannot sign in until you give access back. Deleting is for good.')));

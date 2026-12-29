@@ -7,12 +7,13 @@ for one connection that only reads. Every page then shows them by itself, becaus
 import json
 import time
 
-from . import dates, relatives
+from . import dates, relatives, timeline
 from .library import Library, Refused
 from .profiles import SHOWN_NAME
 
 # What users can do that waits for the owner, by the name of the function in main.py.
-WAITS = {"suggest", "change_album", "delete_album", "set_birth_date", "set_death_date", "set_details", "set_family", "import_tree"}
+WAITS = {"suggest", "change_album", "delete_album", "set_birth_date", "set_death_date", "set_details", "set_family", "import_tree",
+         "add_event", "change_event", "delete_event"}
 # What they can do without that, and why. The owner decides on what is added here.
 FREE = {"login": "their own account", "logout": "their own account", "change_password": "their own account",
         "change_profile": "their own account", "set_picture": "their own account", "remove_picture": "their own account",
@@ -23,7 +24,7 @@ FREE = {"login": "their own account", "logout": "their own account", "change_pas
         "delete_comment": "their own comment",
         **dict.fromkeys(("start_chat", "send_message", "delete_message", "change_chat", "leave_chat"), "messages never change a photo"),
         "withdraw": "takes back what still waits", "withdraw_album": "takes back what still waits",
-        "withdraw_person": "takes back what still waits"}
+        "withdraw_person": "takes back what still waits", "withdraw_event": "takes back what still waits"}
 ANSWER_SHOWN = 30 * 24 * 3600  # how long a user is told that the owner decided something else
 
 NEW_PERSON = 900_000_000  # people who are only in a user's own changes get numbers from here on
@@ -48,6 +49,7 @@ def show_own(con, user_id: int, others_like) -> None:
     photos that get a name too when a face is named everywhere."""
     con.execute("PRAGMA temp_store = MEMORY")  # first, because it empties what is temporary
     _own_albums(con, user_id)
+    timeline.show_own(con, user_id)
     waiting = con.execute("SELECT * FROM suggestions WHERE user_id = ? AND status = 'pending' AND kind IN ('date', 'location', 'description', 'person')"
                           " ORDER BY id", (user_id,)).fetchall()
     about = con.execute(ABOUT_PEOPLE + "user_id = ? ORDER BY id", (user_id,)).fetchall()

@@ -95,6 +95,14 @@ def test_a_deleted_photo_leaves_its_event_at_once(site):
     assert site.owner.get("/api/events").json() == []
 
 
+def test_photos_that_are_in_one_event_already_are_not_asked_about(site):
+    [group] = site.owner.get("/api/events").json()
+    made = site.owner.post("/api/timeline", json={"name": "Party", "add": group["ids"]}).json()["id"]
+    assert site.owner.get("/api/events").json() == []
+    site.owner.delete(f"/api/timeline/{made}")
+    assert len(site.owner.get("/api/events").json()) == 1
+
+
 def test_a_date_that_does_not_fit_ends_an_event(site):
     site.owner.post("/api/photos/change", json={"ids": [site.ids[PARTY, 2]], "date": {"k": "year", "y": 1980}})
     site.events.look()

@@ -21,7 +21,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, backup, chats, comments, dates, gedcom, history, imports, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, tree
+from . import __version__, addresses, auth, background, backup, chats, comments, dates, gedcom, history, imports, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, timeline, tree
 from .claude import Claude
 from .config import Config
 from .contents import ContentFinder
@@ -180,6 +180,28 @@ class Name(BaseModel):
 
 class NewAlbum(Name):
     add: list[int] = Field([], max_length=100_000)
+
+
+class EventChange(BaseModel):
+    """What is new in an event. `date` is only used if it is given: None means that the photos say when it was."""
+    name: str | None = None
+    details: str | None = None
+    date: dict | None = None
+    add: list[int] = Field([], max_length=100_000)
+    remove: list[int] = Field([], max_length=100_000)
+
+
+class NewEvent(EventChange):
+    name: str
+    add: list[int] = Field(min_length=1, max_length=100_000)
+
+
+class EventDecision(BaseModel):
+    approve: bool
+    name: str | None = None  # instead of what the user entered
+    details: str | None = None
+    date: dict | None = None
+    skip: list[int] = Field([], max_length=100_000)  # photos not to add or take out
 
 
 class Birth(BaseModel):
@@ -750,7 +772,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             result = {"albums": albums, "people": people, "years": years, "places": spots, "all": count(),
                       "lookup": bool(lookup.service), "map": pin_map,
                       "undated": count("p.date IS NULL"), "similar": config.find_contents,
-                      "unnamed": count(f"p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"), "review": count(PENDING) + (len(review.albums(con)) + len(waits) + len(imports.waiting(con, user["id"])) if is_owner else 0),
+                      "unnamed": count(f"p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"), "review": count(PENDING) + (len(review.albums(con)) + len(waits) + len(imports.waiting(con, user["id"])) + len(timeline.to_review(con)) if is_owner else 0),
+                      "timeline": con.execute(f"SELECT count(*) FROM events WHERE {timeline.shown_to(user, visible(user, 'photo_id')[0])}",
+                                              [] if is_owner else args).fetchone()[0],
                       "comments": count(TALKED), "new": new_comments(con, user),
                       "faces": con.execute(f"SELECT count(DISTINCT group_id) FROM faces WHERE {UNNAMED} AND "
                                            + visible(user, "photo_id")[0], args).fetchone()[0]}
@@ -803,6 +827,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             tests.append("p.id IN (SELECT photo_id FROM photo_people JOIN people ON person_id = people.id"
                          " WHERE name LIKE ? ESCAPE '\\')")
             tests.append("p.id IN (SELECT photo_id FROM comments WHERE text LIKE ? ESCAPE '\\')")
+            tests.append("p.id IN (SELECT photo_id FROM event_photos JOIN events ON event_id = events.id WHERE events.name LIKE ? ESCAPE '\\')")
             texts, words = f"({' OR '.join(tests)})", [like] * len(tests)
             looks = shown(user, q, where, args) if config.find_contents else {}
         elif view == "place":
@@ -826,6 +851,9 @@ def create_app(config: Config | None = None) -> FastAPI:
                                    f" ORDER BY {SORTS['taken'].format('ASC')}", (json.dumps(ids),)).fetchall()
             rows.sort(key=lambda row: box(row["original"]))
             ranked = {row["id"]: -at for at, row in enumerate(rows)}
+        elif view == "moment":  # an event that people put together; see timeline.py
+            with db.read() as con:
+                where, args = f"{where} AND p.id IN (SELECT photo_id FROM event_photos WHERE event_id = ?)", args + [timeline.real(con, number)]
         elif view == "deleted" and user["role"] == "owner":
             where = "p.id IN (SELECT photo_id FROM deleted)"
         elif view == "unnamed":  # photos with faces to name, or with `guesses` only those with a suggested name
@@ -897,7 +925,8 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.get("/api/events")
     def found_events(_=Depends(owner)):
-        """Groups of photos from different boxes that are probably of the same event, the surest first."""
+        """Groups of photos from different boxes that are probably of the same event, the surest first. See timeline.py for
+        the events that people make themselves."""
         with db.read() as con:
             groups = events.waiting(con) if events in jobs else []
             photos = {row["id"]: row for row in con.execute(
@@ -1061,6 +1090,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             result["deleted"] = bool(con.execute("SELECT 1 FROM deleted WHERE photo_id = ?", (photo_id,)).fetchone())
             result["faces"] = [] if result["deleted"] else faces_in(con, user, photo_id, result["people"])
             result["comments"] = comments.listed(con, "photo", photo_id, user["id"])
+            result["events"] = timeline.of_photo(con, photo_id)
             result["suggestions"] = []
             for s in con.execute(f"SELECT s.*, {profiles.SHOWN_NAME} AS name FROM suggestions s JOIN users ON users.id = user_id"
                                  " WHERE photo_id = ? ORDER BY s.id", (photo_id,)):
@@ -2140,6 +2170,105 @@ def create_app(config: Config | None = None) -> FastAPI:
             review.decide_album(con, album, body.approve, body.ignore,
                                 {"name": None if body.name is None else album_name(con, body.name, album["user_id"], album_id),
                                  "details": None if body.details is None else clean_text(body.details, 5000, "details")})
+
+    # ---- events that people put together; see timeline.py -------------------
+
+    def event_maker(user=Depends(signed_in)) -> dict:
+        if user["role"] != "owner" and not user["can_suggest"]:
+            raise HTTPException(403, "The owner has turned off suggestions for you.")
+        return user
+
+    def find_event(con, user: dict, event_id: int):
+        """An event the user knows about, as they see it."""
+        event_id = timeline.real(con, event_id)
+        where, args = visible(user, "photo_id")
+        event = con.execute(f"SELECT * FROM events WHERE id = ? AND {timeline.shown_to(user, where)}",
+                            [event_id] + ([] if user["role"] == "owner" else args)).fetchone()
+        if not event:
+            raise HTTPException(404, "That event was not found.")
+        return event
+
+    def event_value(con, user: dict, body: EventChange) -> dict:
+        """What is new in an event, checked, and only with photos that the user may see."""
+        value, given = {}, body.model_fields_set
+        if body.name is not None:
+            value["name"] = clean_text(body.name, 100, "name")
+            if not value["name"]:
+                raise Refused("Give the event a name.")
+        if body.details is not None:
+            value["details"] = clean_text(body.details, 5000, "details")
+        if "date" in given:
+            value["date"] = dates.clean(body.date) if body.date else None
+        where, args = visible(user)
+        for key in ("add", "remove"):
+            if asked := getattr(body, key):
+                value[key] = [row[0] for row in con.execute(f"SELECT p.id FROM photos p WHERE {where} AND p.id IN (SELECT value FROM json_each(?))"
+                                                            " ORDER BY p.id", [*args, json.dumps(asked)])]
+        return value
+
+    @app.get("/api/timeline")
+    def all_events(user=Depends(signed_in)):
+        with seen_by(user) as con:
+            return {"events": timeline.listed(con, user, *visible(user)), "answers": [] if user["role"] == "owner" else timeline.answers(con, user["id"])}
+
+    @app.post("/api/timeline")
+    def add_event(body: NewEvent, user=Depends(event_maker)):
+        with db.write() as con:
+            value = event_value(con, user, body)
+            if not value["add"]:
+                raise Refused("Choose the photos of this event first.")
+            return {"id": timeline.add(con, None, value) if user["role"] == "owner" else timeline.ask_new(con, user["id"], value)}
+
+    @app.patch("/api/timeline/{event_id}")
+    def change_event(event_id: int, body: EventChange, user=Depends(event_maker)):
+        """Gives the photos that were not in the event yet, so that adding them can be undone."""
+        with seen_by(user) as con:
+            event_id = find_event(con, user, event_id)["id"]
+        with db.write() as con:
+            value = event_value(con, user, body)
+            if user["role"] == "owner":
+                return {"added": timeline.change(con, event_id, value)}
+            still_there(con, user, event_id)
+            return {"added": timeline.ask_change(con, user["id"], event_id, value)}
+
+    def still_there(con, user: dict, event_id: int) -> None:
+        """Between reading and writing, the owner may have answered or deleted it."""
+        if not (timeline.waits(con, user["id"], event_id) or con.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()):
+            raise HTTPException(404, "That event was not found.")
+
+    @app.delete("/api/timeline/{event_id}")
+    def delete_event(event_id: int, user=Depends(event_maker)):
+        """The photos stay. Users can only delete events that they made."""
+        with seen_by(user) as con:
+            event = find_event(con, user, event_id)
+            if user["role"] != "owner" and event["user_id"] != user["id"]:
+                raise HTTPException(403, "You can only delete events that you made.")
+        with db.write() as con:
+            if user["role"] == "owner":
+                return timeline.change(con, event["id"], {"delete": True})
+            still_there(con, user, event["id"])
+            timeline.ask_delete(con, user["id"], event["id"])
+
+    @app.delete("/api/timeline/{event_id}/changes")
+    def withdraw_event(event_id: int, user=Depends(event_maker)):
+        """Take back all that waits for the owner in one event. That can be the whole event."""
+        with db.write() as con:
+            if row := timeline.waits(con, user["id"], event_id):
+                con.execute("DELETE FROM event_changes WHERE id = ?", (row["id"],))
+
+    @app.get("/api/review/events")
+    def events_to_review(_=Depends(owner)):
+        with db.read() as con:
+            return timeline.to_review(con)
+
+    @app.post("/api/timeline/changes/{change_id}/decide")
+    def decide_event(change_id: int, body: EventDecision, user=Depends(owner)):
+        with db.write() as con:
+            row = con.execute("SELECT * FROM event_changes WHERE id = ? AND status = 'pending'", (change_id,)).fetchone()
+            if not row:
+                raise Refused("That change does not wait any more.")
+            other = event_value(con, user, EventChange(**body.model_dump(include=body.model_fields_set & set(timeline.FIELDS))))
+            return {"id": timeline.decide(con, row, body.approve, other, body.skip)}
 
     # ---- messages between users -------------------------------------------
 
