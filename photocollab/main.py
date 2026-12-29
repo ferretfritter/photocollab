@@ -5,6 +5,8 @@ import logging
 import re
 import secrets
 import smtplib
+import sqlite3
+import subprocess
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -19,7 +21,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, chats, comments, dates, history, locate, maps, places, processor, profiles, relatives, resets
+from . import __version__, addresses, auth, background, chats, comments, dates, history, locate, maps, metadata, places, problems, processor, profiles, relatives, resets
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
@@ -28,6 +30,7 @@ from .faces import FaceFinder, guesses
 from .library import SIZES, DetailsWriter, Library, PictureMaker, Refused, clean_name, clean_source, clean_text
 from .tasks import Item, Tasks
 
+log = logging.getLogger("photocollab")
 COOKIE = "photocollab"
 FOREVER = "public, max-age=31536000, immutable"
 KEEP = "private, max-age=2592000, immutable"  # for pictures that never change, as no number is used twice
@@ -317,8 +320,27 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.exception_handler(Refused)
     @app.exception_handler(dates.BadDate)
     @app.exception_handler(places.BadPlace)
-    async def refused(_, error):
-        return JSONResponse({"detail": str(error)}, 400)
+    def refused(request: Request, error):
+        """If a file is the reason, the owner can see exactly what went wrong with it."""
+        with_file = error.__cause__ and asked_by_owner(request)
+        return JSONResponse({"detail": str(error)} | ({"problem": problems.now(error, getattr(error, "photo", None))} if with_file else {}), 400)
+
+    @app.exception_handler(OSError)
+    @app.exception_handler(metadata.MetadataError)
+    @app.exception_handler(subprocess.SubprocessError)
+    @app.exception_handler(sqlite3.OperationalError)
+    def went_wrong(request: Request, error):
+        log.error("%s failed", request.url.path, exc_info=error)
+        text = f"That did not work. {problems.cause(error)}".strip()
+        return JSONResponse({"detail": text} | ({"problem": problems.now(error)} if asked_by_owner(request) else {}), 500)
+
+    def asked_by_owner(request: Request) -> bool:
+        try:
+            with db.read() as con:
+                user = auth.session_user(con, request.cookies.get(COOKIE))
+        except sqlite3.OperationalError:
+            return False
+        return bool(user) and user["role"] == "owner"
 
     # The page asks for its files with what is in them as a version, so that a browser keeps them until an update.
     versions = {f"/{file}": "v=" + hashlib.sha256((STATIC / file).read_bytes()).hexdigest()[:12] for file in ("app.js", "theme.js", "style.css")}
@@ -684,7 +706,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 result["claude"] = bool(locator.key)
                 result["failed"], result["version"] = library.failed(con), __version__
                 result["gpu_image"] = processor.made_for_gpu()
-                result["tasks"], result["tasks_error"] = tasks.shown(con), tasks.status["error"]
+                result["tasks"], result["tasks_error"] = tasks.shown(con), tasks.status if tasks.status["error"] else None
                 result["writer"] = {**writer.status, "left": writer.left(con)}
                 result["events"] = len(events.waiting(con)) if events in jobs else None
                 for name, job in (("pictures", pictures), ("enlarged", enlarged), ("finder", finder), ("contents", contents)):
@@ -967,6 +989,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                         item["problem"] = str(error)
                 result["suggestions"].append(item)
             if is_owner:
+                result["problems"] = problems.listed(con, photo_id)
                 result["ages"] = library.ages_in(con, photo_id, result["date"])
                 result["original"] = row["original"]
                 result["albums"] = [r[0] for r in con.execute(
@@ -1006,7 +1029,11 @@ def create_app(config: Config | None = None) -> FastAPI:
             if size not in SIZES:
                 raise HTTPException(404)
             row = find(con, user, photo_id, deleted=True)
-        picture, headers = library.picture(photo_id, row["path"], size, waiting=True), {"Cache-Control": KEEP}
+        try:
+            picture, headers = library.picture(photo_id, row["path"], size, waiting=True), {"Cache-Control": KEEP}
+        except Exception as error:
+            library.not_shown(photo_id, error)
+            raise HTTPException(500, problems.cause(error) or "The photo's file could not be shown.") from error
         if size == "full":  # these can be very large
             return FileResponse(picture, media_type="image/webp", headers=headers)
         return Response(picture.read_bytes(), media_type="image/webp", headers=headers)
@@ -1790,7 +1817,25 @@ def create_app(config: Config | None = None) -> FastAPI:
     def retry(_=Depends(owner)):
         """Try the files again that something went wrong with. The other jobs look for work by themselves."""
         library.retry_failed()
+        pictures.upto = enlarged.upto = 0
+        for job in jobs:
+            job.hurry.set()
         threading.Thread(target=library.scan, daemon=True).start()
+
+    @app.get("/api/problems")
+    def all_problems(task: int | None = None, _=Depends(owner)):
+        """All files that something went wrong with, or all photos of a task."""
+        with db.read() as con:
+            return {"files": problems.listed(con) if task is None else tasks.failed(con, task)}
+
+    @app.get("/api/problem")
+    def one_problem(kind: str, ref: str, _=Depends(owner)):
+        """Exactly what went wrong with one file."""
+        with db.read() as con:
+            found = problems.details(con, kind, ref)
+        if not found:
+            raise HTTPException(404, "This problem is not there any more.")
+        return found
 
     @app.get("/healthz")
     def health():

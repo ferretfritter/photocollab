@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Callable, Iterable, Iterator
 
+from .problems import technical
 from .processor import THREADS
 
 log = logging.getLogger("photocollab")
@@ -45,13 +46,14 @@ turn = _Turn()
 class Job:
     """Looks at each photo once. A job keeps its own record of the photos it has done.
 
-    `status` is sent to the owner's browser. Its `processor` is what the models run on, for jobs that have any. `problem` is what it says when the job cannot go on.
+    `status` is sent to the owner's browser. Its `processor` is what the models run on, for jobs that have any. `problem` is what it says when the job
+    cannot go on, with the error itself as `details`.
     """
 
-    problem = "Work on the photos stopped early and will be tried again. The container log has the details."
+    problem = "Work on the photos stopped early and will be tried again."
 
     def __init__(self):
-        self.status = {"running": False, "done": 0, "total": 0, "file": None, "error": None, "processor": None}
+        self.status = {"running": False, "done": 0, "total": 0, "file": None, "error": None, "details": None, "failed_at": None, "processor": None}
         self.hurry = threading.Event()  # set when there is work that should not wait for the next round
 
     def open(self) -> None:
@@ -105,10 +107,11 @@ def run(jobs: list[Job], stopping: threading.Event) -> None:
             try:
                 job.open()
                 job.look(stopping)
-                job.status["error"] = None
-            except Exception:
+                job.status.update(error=None, details=None, failed_at=None)
+            except Exception as error:
                 log.exception("%s stopped", type(job).__name__)
-                job.status["error"], wait = job.problem, 300
+                job.status.update(error=job.problem, details=technical(error, trace=True), failed_at=time.time())
+                wait = 300
             finally:
                 job.status.update(running=False, file=None)
         until = time.monotonic() + wait

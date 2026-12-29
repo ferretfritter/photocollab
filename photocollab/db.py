@@ -4,7 +4,7 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import history
+from . import history, problems
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -149,6 +149,7 @@ ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "e
          "albums": {"details": "TEXT NOT NULL DEFAULT ''"},
          "faces": dict.fromkeys(("unseen", "quiet"), "INTEGER NOT NULL DEFAULT 0"),
          **dict.fromkeys(("changes", "tasks"), {"action_id": "INTEGER"}),  # see history.py
+         "task_items": {"details": "TEXT", "failed_at": "REAL"},  # the error itself, and when it happened
          "people": {"born": "TEXT", "died": "TEXT", "description": "TEXT NOT NULL DEFAULT ''", "links": "TEXT NOT NULL DEFAULT '[]'"},
          "photos": {"location": "TEXT", "location_label": "TEXT NOT NULL DEFAULT ''",
                     "location_checked": "INTEGER NOT NULL DEFAULT 0", "people_found": "TEXT", "regions_found": "TEXT",
@@ -162,7 +163,7 @@ class Database:
         self.lock = threading.RLock()
         with self.read() as con:
             con.execute("PRAGMA journal_mode = WAL")
-            con.executescript(SCHEMA + history.SCHEMA)
+            con.executescript(SCHEMA + problems.SCHEMA + history.SCHEMA)
             self._migrate(con)
             self.triggers = history.triggers(con)
 

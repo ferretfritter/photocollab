@@ -89,7 +89,7 @@ def _days(date: str | None) -> tuple[int, int]:
 class EventFinder(Job):
     """Keeps the groups of photos that are probably of one event. They are only in memory, as finding them is quick."""
 
-    problem = "Looking for photos of the same event stopped and will be tried again. The container log has the details."
+    problem = "Looking for photos of the same event stopped and will be tried again."
 
     def __init__(self, db: Database, contents: ContentFinder):
         super().__init__()

@@ -60,7 +60,7 @@ KEPT = {"users": {"created_at"}, "people": set(), "photo_people": set(), "family
                    "location_checked", "unwritten", "replacing"},
         "faces": {"score", "look", "turn", "unseen"}}
 # The others: who is signed in, pictures of users, what the jobs have done, and what is only there for a while.
-NOT_KEPT = {"sessions", "reset_links", "reset_asked", "user_pictures", "seen_files", "erased", "changes", "tasks", "task_items", "face_scans", "contents",
+NOT_KEPT = {"sessions", "reset_links", "reset_asked", "user_pictures", "seen_files", "erased", "changes", "tasks", "task_items", "face_scans", "contents", "errors",
             "locations_found", "comment_reads", "actions", "history"}
 # Only that it changed. What people write to each other is only for them, so the record says who wrote and when.
 SECRET = {("users", "password"), ("chat_messages", "text"), ("chats", "name")}
