@@ -58,10 +58,18 @@ def clean_name(value) -> str:
     return name
 
 
-def _to_disk(path: Path) -> None:
+def to_disk(path: Path) -> None:
     """Make sure a file outlasts a power cut before the database counts on it."""
+    file = os.open(path, os.O_RDONLY)  # which also works for a folder
+    try:
+        os.fsync(file)
+    finally:
+        os.close(file)
+
+
+def digest_of(path: Path) -> str:
     with path.open("rb") as file:
-        os.fsync(file.fileno())
+        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 class Library:
@@ -122,8 +130,13 @@ class Library:
 
     def choose_path(self, con, date: dict | None, source: str, original: str, photo_id: int | None = None) -> str:
         """The library path for a photo, moved on by a second at a time while it is taken."""
+        now = con.execute("SELECT path FROM photos WHERE id = ?", (photo_id,)).fetchone()
+
         def taken(path):
-            return con.execute("SELECT 1 FROM photos WHERE path = ? AND id IS NOT ?", (path, photo_id)).fetchone()
+            if con.execute("SELECT 1 FROM photos WHERE path = ? AND id IS NOT ?", (path, photo_id)).fetchone():
+                return True
+            # A file that the database does not know, such as after an older database was put back, may be the only one.
+            return not (now and now["path"] == path) and os.path.lexists(self.config.library / path)
 
         ext = Path(original).suffix.lower()
         if date:
@@ -178,7 +191,7 @@ class Library:
             # Files the system would not let us copy are tried again, because that is usually fixed without changing them.
             seen = {row["original"]: (row["size"], row["mtime"]) for row in con.execute(
                 "SELECT * FROM seen_files WHERE problem IS NULL OR problem NOT LIKE '[Errno%'")}
-        found, blocked, others, visited, photos, trouble = [], [], Counter(), set(), 0, []
+        found, blocked, others, visited, photos, looked, trouble = [], [], Counter(), set(), 0, 0, []
 
         def cannot_open(error: OSError) -> None:
             log.warning("Could not open %s: %s", error.filename, error.strerror)
@@ -187,12 +200,16 @@ class Library:
             blocked.append(os.path.relpath(error.filename, self.config.source))
             trouble.append(("folder", "The whole photo folder" if blocked[-1] == "." else blocked[-1], error))
 
+        if self.config.import_folder.exists():  # if it is inside the photo folder, `Inbox` takes care of it
+            here = os.stat(self.config.import_folder)
+            visited.add((here.st_dev, here.st_ino))
         for folder, folders, files in os.walk(self.config.source, onerror=cannot_open, followlinks=True):
             here = os.stat(folder)
             if (here.st_dev, here.st_ino) in visited:  # a link back to a folder already covered
                 folders.clear()
                 continue
             visited.add((here.st_dev, here.st_ino))
+            looked += 1
             folders[:] = sorted(f for f in folders if not f.startswith((".", "@")))
             for file in sorted(files):
                 path = Path(folder, file)
@@ -218,8 +235,8 @@ class Library:
             problems.clear(con, "look", "folder")
             for kind, name, error in trouble:
                 problems.keep(con, kind, name, error)
-        self.status["note"] = self._describe(len(visited), photos, blocked, others)
-        log.info("Looked in %d folders: %d photos, %d new", len(visited), photos, len(found))
+        self.status["note"] = self._describe(looked, photos, blocked, others)
+        log.info("Looked in %d folders: %d photos, %d new", looked, photos, len(found))
         return found
 
     @staticmethod
@@ -265,7 +282,7 @@ class Library:
                     current, final = self.config.library / row["path"], self.config.library / path
                     self._moving(final, current)
                     shutil.copyfile(current, final)
-                    _to_disk(final)
+                    to_disk(final)
             moved += 1
         if moved:
             log.info("Read better dates from the names of %d photos", moved)
@@ -309,17 +326,16 @@ class Library:
         failed = None
         try:
             shutil.copyfile(original, incoming)
-            _to_disk(incoming)
-            with incoming.open("rb") as file:
-                digest = hashlib.file_digest(file, "sha256").hexdigest()
+            to_disk(incoming)
+            digest = digest_of(incoming)
             with self.db.read() as con:
                 known = con.execute("SELECT 1 FROM photos WHERE sha256 = ? UNION SELECT 1 FROM erased WHERE sha256 = ?",
                                     (digest, digest)).fetchone()
             if not known:
                 if tags is None:
                     tags = metadata.read([original]).get(str(original), {})
-                self._add(name, incoming, digest, tags)
-                self.status["added"] += 1
+                if self.add(name, incoming, digest, tags):
+                    self.status["added"] += 1
         except Exception as error:
             log.warning("Could not import %s: %s", name, error)
             failed = error
@@ -353,7 +369,9 @@ class Library:
             exact = {"k": "month", "y": when.year, "m": when.month}
         return (exact if dates.within(exact, date) else date), source
 
-    def _add(self, name: str, incoming: Path, digest: str, tags: dict) -> None:
+    def add(self, name: str, incoming: Path, digest: str, tags: dict, moved: int = 0) -> int | None:
+        """Put a photo in the library and return its number, or nothing if the same one came in meanwhile. `moved` says
+        that it is from the import folder; see inbox.py."""
         with Image.open(incoming) as image:
             preview = ImageOps.exif_transpose(image.convert("RGB") if image.mode not in ("RGB", "RGBA") else image)
             width, height = preview.size
@@ -371,20 +389,23 @@ class Library:
         people += [name for name in names if 0 < len(name.strip()) <= 100]
         now = time.time()
         with self.change() as con:
+            if con.execute("SELECT 1 FROM photos WHERE sha256 = ?", (digest,)).fetchone():
+                return None
             path = self.choose_path(con, date, source, name)
             photo_id = self.new_id(con, "photo")
             con.execute(
                 "INSERT INTO photos (id, sha256, original, path, name, width, height, date, date_label, taken, year, source,"
-                " description, added_at, modified_at, location, location_label, location_checked, people_found, regions_found)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)",
+                " description, added_at, modified_at, location, location_label, location_checked, people_found, regions_found, moved)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
                 (photo_id, digest, name, path, Path(path).name, width, height, *self._date_columns(date), source,
                  description, now, now, *self._location_columns(metadata.location(tags)),
-                 json.dumps(details, ensure_ascii=False), json.dumps(boxes, ensure_ascii=False)))
+                 json.dumps(details, ensure_ascii=False), json.dumps(boxes, ensure_ascii=False), moved))
             self._set_people(con, photo_id, [str(p) for p in people])
             placed = self.config.library / path
             self._moving(placed)
             os.replace(incoming, placed)
             preview.save(self._cache_path(photo_id, "thumb"), quality=82)
+        return photo_id
 
     @staticmethod
     def new_id(con, kind: str) -> int:
@@ -722,7 +743,7 @@ class Library:
         try:
             shutil.copyfile(current, working)
             metadata.write(working, **self._contents(con, photo_id), clear_date=bool(old_date and not date), moved=place != old_place)
-            _to_disk(working)
+            to_disk(working)
             if final == current:  # `change()` puts it in place
                 self._ready = photo_id, path
                 con.execute("UPDATE photos SET replacing = 1 WHERE id = ?", (photo_id,))
@@ -786,7 +807,7 @@ class Library:
         try:
             shutil.copyfile(self.config.library / path, making)
             metadata.write(making, **contents)
-            _to_disk(making)
+            to_disk(making)
             with self.change() as con:
                 photo = con.execute(waiting, (photo_id,)).fetchone()
                 if not photo or photo["path"] != path or self._contents(con, photo_id) != contents:

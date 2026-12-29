@@ -13,3 +13,4 @@ services:
     volumes:
       - /mnt/POOL/photos:/photos:ro       # your originals, never written to
       - /mnt/POOL/apps/photocollab:/data  # copies, thumbnails and the database
+      # - /mnt/POOL/import:/import        # photos put in here are moved in, see "The import folder" in the README

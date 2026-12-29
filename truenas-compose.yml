@@ -22,6 +22,7 @@ services:
     volumes:
       - /mnt/POOL/photos:/photos:ro         # your originals, read-only
       - /mnt/POOL/apps/photocollab:/data    # PhotoCollab's copies and database
+      # - /mnt/POOL/import:/import          # photos put in here are moved in, see the README
     # To use an NVIDIA graphics card, change the image above to ghcr.io/ferretfritter/photocollab:gpu
     # and remove the # in front of these lines:
     # deploy:

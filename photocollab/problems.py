@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS errors (
 """
 LONGEST = 4000  # how much of an error is kept
 
-KINDS = {"copy": "Not copied", "look": "Not looked at", "folder": "Folder not opened",
+KINDS = {"copy": "Not copied", "import": "Not moved in from the import folder", "look": "Not looked at", "folder": "Folder not opened",
          "read": "Date, place and people in the file not read", "picture": "Could not be shown",
          "faces": "Not searched for faces", "contents": "Not included in search by what photos show",
          "write": "People not written into the file", "task": "Not changed", "change": "Not changed"}
@@ -106,7 +106,7 @@ def listed(con, photo_id: int | None = None) -> list[dict]:
              f"SELECT kind, id, id, name, why FROM errors JOIN photos ON id = photo_id WHERE (kind = 'picture' OR kind = 'read' AND {unread}) AND {of_photo}"]
     if not photo_id:
         parts[:0] = ["SELECT 'copy' AS kind, original AS ref, NULL AS photo, original AS file, problem FROM seen_files WHERE problem IS NOT NULL",
-                     "SELECT kind, ref, NULL, ref, why FROM errors WHERE kind IN ('look', 'folder')"]
+                     "SELECT kind, ref, NULL, ref, why FROM errors WHERE kind IN ('look', 'folder', 'import')"]
     known = {(row["kind"], row["ref"]): row["why"] for row in con.execute("SELECT kind, ref, why FROM errors")}
     return [{"kind": row["kind"], "ref": str(row["ref"]), "photo": row["photo"], "file": row["file"], "what": KINDS[row["kind"]],
              "why": known.get((row["kind"], str(row["ref"]))) or why(row["problem"])}
@@ -122,7 +122,7 @@ def details(con, kind: str, ref: str) -> dict | None:
                           (task_id, position)).fetchone()
         found = row and {**dict(row), "file": row["file"] or "A photo that is gone", "photo": row["photo"] if row["file"] else None, "kind": kind, "ref": ref, "what": KINDS[kind]}
     else:
-        photo_id = int(ref) if kind not in ("copy", "look", "folder") and ref.isdecimal() else None
+        photo_id = int(ref) if kind not in ("copy", "look", "folder", "import") and ref.isdecimal() else None
         found = next((one for one in listed(con, photo_id) if (one["kind"], one["ref"]) == (kind, ref)), None)
         row = found and con.execute("SELECT at, details FROM errors WHERE kind = ? AND ref = ?", (kind, ref)).fetchone()
         photo = photo_id and con.execute("SELECT original, path FROM photos WHERE id = ?", (photo_id,)).fetchone()
@@ -130,6 +130,8 @@ def details(con, kind: str, ref: str) -> dict | None:
     if not found:
         return None
     advice = tip(f"{found['details'] or ''} {found['why']}")
+    if kind == "import":
+        advice = advice.replace("to read the photo folder", "to change the import folder").replace("photo folder", "import folder")
     return {**found, "tip": advice.replace(AGAIN, "Then press Try again.") if kind == "task" else advice}
 
 

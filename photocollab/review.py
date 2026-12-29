@@ -12,7 +12,7 @@ from .library import Library, Refused
 from .profiles import SHOWN_NAME
 
 # What users can do that waits for the owner, by the name of the function in main.py.
-WAITS = {"suggest", "change_album", "delete_album", "set_birth_date", "set_death_date", "set_details", "set_family"}
+WAITS = {"suggest", "change_album", "delete_album", "set_birth_date", "set_death_date", "set_details", "set_family", "import_tree"}
 # What they can do without that, and why. The owner decides on what is added here.
 FREE = {"login": "their own account", "logout": "their own account", "change_password": "their own account",
         "change_profile": "their own account", "set_picture": "their own account", "remove_picture": "their own account",
@@ -148,28 +148,29 @@ def _final(con, row):
     return json.loads((person and person[row["kind"]]) or ("[]" if row["kind"] == "links" else "null"))
 
 
-def change_person(con, user_id: int, person: str, kind: str, value, other: str | None = None) -> None:
-    """Keep what a user changed about a person. What puts something back as it is does not have to wait."""
+def change_person(con, user_id: int, person: str, kind: str, value, other: str | None = None, import_id: int | None = None) -> None:
+    """Keep what a user changed about a person, or brought in from a file. What puts something back as it is does not have to wait."""
     change = {"person": person, "kind": kind, "other": other}
     same, args = _same(change)
     con.execute(f"DELETE FROM person_changes WHERE status = 'pending' AND user_id = ? AND {same}", (user_id, *args))
     if value != _final(con, change):
         text = json.dumps(value, ensure_ascii=False)
-        con.execute("INSERT INTO person_changes (user_id, person, kind, other, value, asked, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (user_id, person, kind, other, text, text, time.time()))
+        con.execute("INSERT INTO person_changes (user_id, person, kind, other, value, asked, created_at, import_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (user_id, person, kind, other, text, text, time.time(), import_id))
 
 
 def _label(kind: str, value):
     return dates.label(value) if kind in ("born", "died") else value
 
 
-def people(con, user_id: int) -> list[dict]:
-    """What waits for the owner about people, with what is saved now. Everyone who may see family details sees this."""
+def people(con, user_id: int, import_id: int | None = None) -> list[dict]:
+    """What waits for the owner about people, with what is saved now. Everyone who may see family details sees this. What came
+    from a file waits as a whole, so it is only given for that import."""
     return [{key: row[key] for key in ("id", "person", "kind", "other", "by")}
             | {"mine": row["user_id"] == user_id, "value": json.loads(row["value"]), "label": _label(row["kind"], json.loads(row["value"])),
                "now": _label(row["kind"], _final(con, row))}
             for row in con.execute(f"SELECT c.*, (SELECT {SHOWN_NAME} FROM users WHERE users.id = c.user_id) AS by"
-                                   " FROM main.person_changes c WHERE status = 'pending' ORDER BY person, id")]
+                                   " FROM main.person_changes c WHERE status = 'pending' AND import_id IS ? ORDER BY kind != 'family' AND import_id IS NOT NULL, person, id", (import_id,))]
 
 
 def people_answers(con, user_id: int) -> list[dict]:
@@ -183,7 +184,7 @@ def people_answers(con, user_id: int) -> list[dict]:
     return found
 
 
-def decide_person(con, row, approve: bool, value) -> None:
+def decide_person(con, row, approve: bool, value, clean_up: bool = True) -> None:
     """Save a change to a person, or something else in its place, or ignore it. Only one answer to the same question can be right."""
     now, known = time.time(), con.execute("SELECT * FROM people WHERE name = ?", (row["person"],)).fetchone()
     con.execute("UPDATE person_changes SET status = ?, value = ?, answered_at = ? WHERE id = ?",
@@ -205,7 +206,8 @@ def decide_person(con, row, approve: bool, value) -> None:
     else:
         now = {"description": known["description"], "links": json.loads(known["links"])} | {row["kind"]: value}
         Library.set_details(con, known["id"], **now)
-    Library._drop_unused_people(con)
+    if clean_up:
+        Library._drop_unused_people(con)
 
 
 def renamed(con, old: str, name: str) -> None:

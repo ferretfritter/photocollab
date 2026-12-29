@@ -11,6 +11,8 @@ def _flag(name: str, default: str = "") -> bool:
 @dataclass
 class Config:
     source: Path = field(default_factory=lambda: Path(os.environ.get("SOURCE_DIR", "/photos")))
+    # Photos that are put in here are moved into the library. See `import_folder` for where it is if nothing is chosen.
+    inbox: Path | None = field(default_factory=lambda: Path(chosen) if (chosen := os.environ.get("IMPORT_DIR", "").strip()) else None)
     data: Path = field(default_factory=lambda: Path(os.environ.get("DATA_DIR", "/data")))
     default_source: str = field(default_factory=lambda: os.environ.get("DEFAULT_SOURCE", "sc"))
     scan_minutes: int = field(default_factory=lambda: int(os.environ.get("SCAN_MINUTES", "60")))
@@ -47,6 +49,11 @@ class Config:
     @property
     def library(self) -> Path:
         return self.data / "library"
+
+    @property
+    def import_folder(self) -> Path:
+        """The folder that was chosen, or the one connected to /import in the compose file, or else one inside the data folder."""
+        return self.inbox or (Path("/import") if Path("/import").is_dir() else self.data / "import")
 
     @property
     def cache(self) -> Path:

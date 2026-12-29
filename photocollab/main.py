@@ -21,13 +21,14 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, backup, chats, comments, dates, history, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, tree
+from . import __version__, addresses, auth, background, backup, chats, comments, dates, gedcom, history, imports, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, tree
 from .claude import Claude
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
 from .events import LARGEST, EventFinder, box
 from .faces import FaceFinder, guesses
+from .inbox import Inbox
 from .library import SIZES, DetailsWriter, Library, PictureMaker, Refused, clean_name, clean_source, clean_text
 from .tasks import Item, Tasks
 
@@ -189,6 +190,17 @@ class Death(BaseModel):
     died: dict | None
 
 
+class TreeImport(BaseModel):
+    """`same` says who people in the file are: the number of a person, 0 for someone new, or -1 to leave them out."""
+    token: str = Field(max_length=100)
+    same: dict[str, int] = Field({}, max_length=100_000)
+    reach: int | None = Field(None, ge=0, le=5)
+
+
+class Approval(BaseModel):
+    approve: bool
+
+
 class Relative(BaseModel):
     name: str
     kind: str
@@ -302,6 +314,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         jobs.append(events)  # after the others, because it compares what they found
     jobs.append(enlarged)  # last, since all photos together can take a while
     writer = DetailsWriter(db, library)
+    inbox = Inbox(config, db, library)
     copies = backup.Backup(config, db)
     tiles = "" if config.map_tiles.lower() in ("off", "false", "no", "0") else config.map_tiles
     tile_site = re.match(r"https?://[\w.:-]+", tiles)  # the only other site that the pages may show pictures from
@@ -336,16 +349,18 @@ def create_app(config: Config | None = None) -> FastAPI:
         threading.Thread(target=background.run, args=([writer], stopping), daemon=True).start()
         threading.Thread(target=background.run, args=([tasks], stopping), daemon=True).start()
         threading.Thread(target=background.run, args=([copies], stopping), daemon=True).start()
+        threading.Thread(target=background.run, args=([inbox], stopping), daemon=True).start()
         yield
         stopping.set()
 
     app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, dependencies=[Depends(recorded)])
     app.state.claude, app.state.locator, app.state.pictures, app.state.enlarged, app.state.mail = claude, locator, pictures, enlarged, mail
-    app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.events, app.state.writer = db, library, finder, contents, events, writer
+    app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.events, app.state.writer, app.state.inbox = db, library, finder, contents, events, writer, inbox
 
     @app.exception_handler(Refused)
     @app.exception_handler(dates.BadDate)
     @app.exception_handler(places.BadPlace)
+    @app.exception_handler(gedcom.NotATree)
     def refused(request: Request, error):
         """If a file is the reason, the owner can see exactly what went wrong with it."""
         with_file = error.__cause__ and asked_by_owner(request)
@@ -735,7 +750,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             result = {"albums": albums, "people": people, "years": years, "places": spots, "all": count(),
                       "lookup": bool(lookup.service), "map": pin_map,
                       "undated": count("p.date IS NULL"), "similar": config.find_contents,
-                      "unnamed": count(f"p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"), "review": count(PENDING) + (len(review.albums(con)) + len(waits) if is_owner else 0),
+                      "unnamed": count(f"p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"), "review": count(PENDING) + (len(review.albums(con)) + len(waits) + len(imports.waiting(con, user["id"])) if is_owner else 0),
                       "comments": count(TALKED), "new": new_comments(con, user),
                       "faces": con.execute(f"SELECT count(DISTINCT group_id) FROM faces WHERE {UNNAMED} AND "
                                            + visible(user, "photo_id")[0], args).fetchone()[0]}
@@ -744,7 +759,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             if is_owner:
                 result["deleted"] = con.execute("SELECT count(*) FROM deleted").fetchone()[0]
                 result["quiet"] = con.execute(f"SELECT count(*) FROM faces WHERE quiet AND {UNNAMED}").fetchone()[0]
-                result["scan"] = library.status
+                result["scan"], result["inbox"] = library.status, inbox.status
+                result["only_copies"] = [row[0] for row in con.execute("SELECT id FROM photos JOIN deleted ON photo_id = id WHERE moved")]
                 result["resets"] = con.execute("SELECT count(*) FROM reset_asked").fetchone()[0]
                 result["mail_missing"] = mail.missing()
                 result["backup"] = {**copies.status, "last": copies.last()}
@@ -1069,7 +1085,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 result["answers"] = answers(con, user, row, result["people"])
             if is_owner:
                 result["problems"] = problems.listed(con, photo_id)
-                result["original"] = row["original"]
+                result["original"], result["moved"] = row["original"], bool(row["moved"])
                 result["albums"] = [r[0] for r in con.execute(
                     "SELECT album_id FROM album_photos WHERE photo_id = ?", (photo_id,))]
         return result
@@ -1719,7 +1735,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.post("/api/tasks/erase")
     def erase_photos(body: ManyIds, _=Depends(owner)):
-        """Delete photos for good, only those that were deleted before. The originals stay, but are not copied in again."""
+        """Delete photos for good, only those that were deleted before. The originals stay in the photo folder, but are not copied in again."""
         with db.write() as con:
             items = [Item(i) for i in dict.fromkeys(body.ids) if con.execute("SELECT 1 FROM deleted WHERE photo_id = ?", (i,)).fetchone()]
             if not items:
@@ -1901,12 +1917,84 @@ def create_app(config: Config | None = None) -> FastAPI:
                                      "count": counts.get(row["id"], 0), "family": family.get(row["id"], []), "sort": born["y"] if born else 9999}
             order = sorted(people, key=lambda i: (people[i].pop("sort"), people[i]["name"].lower(), i))
             return tree.layout(links, order) | {"people": list(people.values()), "waiting": review.people(con, user["id"]),
-                                                "answers": [] if user["role"] == "owner" else review.people_answers(con, user["id"])}
+                                                "answers": [] if user["role"] == "owner" else review.people_answers(con, user["id"]),
+                                                "imports": imports.waiting(con, user["id"]), "refused": imports.refused(con, user["id"]),
+                                                "undoable": imports.undoable(con) if user["role"] == "owner" else []}
+
+    # ---- family trees from files -----------------------------------------
+
+    trees = imports.Files()
+
+    def planned(con, user: dict, body: TreeImport) -> tuple[imports.Opened, imports.Plan, list]:
+        """What an import would do, for what this user sees now."""
+        opened = trees.get(user["id"], body.token)
+        where, args = visible(user)
+        # People who are only in photos that the user cannot see are not given away, but their names are taken.
+        known = [dict(row) for row in con.execute(
+            "SELECT people.*, count(p.id) AS count, min(p.year) AS first, max(p.year) AS last FROM people LEFT JOIN photo_people ON person_id = people.id"
+            f" LEFT JOIN photos p ON p.id = photo_id AND {where} GROUP BY people.id ORDER BY people.name COLLATE NOCASE", args)]
+        family, taken = relatives.family_of(con), {row["name"].lower() for row in known}
+        if user["role"] != "owner":
+            known = [row for row in known if row["count"] or row["id"] in family]
+            # What another user entered is not here yet, but would become the same person with the same name.
+            taken |= {name.lower() for row in con.execute("SELECT person, other FROM main.person_changes WHERE status = 'pending'") for name in row if name}
+        return opened, imports.make_plan(opened.tree, known, taken, family, body.same, body.reach), known
+
+    @app.post("/api/family-tree/file")
+    async def open_tree(request: Request, name: str = "", user=Depends(family_editor)):
+        """Read a GEDCOM file and say what importing it would do. Nothing is changed yet."""
+        data = bytearray()
+        async for part in request.stream():
+            data += part
+            if len(data) > gedcom.FILE_BYTES:
+                raise Refused(f"That file is too large. Choose one under {gedcom.FILE_BYTES // 1_000_000} MB.")
+
+        def look():
+            tree = gedcom.read(bytes(data))
+            token = trees.add(user["id"], clean_text(name, 200, "file name") or "family tree", tree)
+            with seen_by(user) as con:
+                opened, plan, known = planned(con, user, TreeImport(token=token))
+            return {"token": token, "file": opened.name, "everyone": imports.everyone(tree), **imports.shown(tree, plan, known)}
+
+        return await run_in_threadpool(look)
+
+    @app.post("/api/family-tree/plan")
+    def plan_import(body: TreeImport, user=Depends(family_editor)):
+        with seen_by(user) as con:
+            opened, plan, known = planned(con, user, body)
+        return imports.shown(opened.tree, plan, known)
+
+    @app.post("/api/family-tree/import")
+    def import_tree(body: TreeImport, user=Depends(family_editor)):
+        """Save the people, dates and relationships of a file, or for a user, let them wait for the owner."""
+        if user["role"] == "owner":
+            with db.write() as con:
+                opened, plan, _ = planned(con, user, body)
+                return {"id": imports.save(con, user["id"], opened.name, plan)}
+        with seen_by(user) as con:
+            opened, plan, _ = planned(con, user, body)
+        with db.write() as con:
+            return {"id": imports.suggest(con, user["id"], opened.name, plan)}
+
+    @app.post("/api/family-tree/imports/{import_id}/decide")
+    def decide_import(import_id: int, body: Approval, _=Depends(owner)):
+        with db.write() as con:
+            return {"skipped": imports.decide(con, import_id, body.approve)}
+
+    @app.post("/api/family-tree/imports/{import_id}/undo")
+    def undo_import(import_id: int, _=Depends(owner)):
+        with db.write() as con:
+            history.about(imports.undo(con, import_id))
+
+    @app.get("/api/review/imports")
+    def imports_to_review(user=Depends(owner)):
+        with db.read() as con:
+            return imports.waiting(con, user["id"])
 
     @app.get("/api/review/people")
-    def people_to_review(user=Depends(owner)):
+    def people_to_review(import_id: int | None = None, user=Depends(owner)):
         with db.read() as con:
-            return review.people(con, user["id"])
+            return review.people(con, user["id"], import_id)
 
     def waiting_change(con, change_id: int):
         row = con.execute("SELECT * FROM person_changes WHERE id = ? AND status = 'pending'", (change_id,)).fetchone()
@@ -1934,9 +2022,14 @@ def create_app(config: Config | None = None) -> FastAPI:
             review.decide_person(con, row, body.approve, value)
 
     @app.delete("/api/people/changes/{change_id}")
-    def withdraw_person(change_id: int, user=Depends(signed_in)):
-        """Take back what still waits for the owner."""
+    def withdraw_person(change_id: int, whole: bool = False, user=Depends(signed_in)):
+        """Take back what still waits for the owner. With `whole`, the number is that of an import, and all of it is taken back."""
         with db.write() as con:
+            if whole:
+                if not con.execute("DELETE FROM person_changes WHERE import_id = ? AND user_id = ? AND status = 'pending'", (change_id, user["id"])).rowcount:
+                    raise HTTPException(404, "That import no longer waits.")
+                con.execute("UPDATE tree_imports SET status = 'undone' WHERE id = ?", (change_id,))
+                return
             if waiting_change(con, change_id)["user_id"] != user["id"]:
                 raise HTTPException(404, "That change no longer waits.")
             con.execute("DELETE FROM person_changes WHERE id = ?", (change_id,))
@@ -2063,6 +2156,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         """Try the files again that something went wrong with. The other jobs look for work by themselves."""
         library.retry_failed()
         pictures.upto = enlarged.upto = 0
+        inbox.again()
         for job in jobs:
             job.hurry.set()
         threading.Thread(target=library.scan, daemon=True).start()
