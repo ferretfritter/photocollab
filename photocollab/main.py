@@ -70,6 +70,8 @@ class UserChange(Profile):
     active: bool | None = None
     can_suggest: bool | None = None
     can_comment: bool | None = None
+    can_make_albums: bool | None = None
+    all_photos: bool | None = None
     albums: list[int] | None = Field(None, max_length=10_000)
 
 
@@ -135,6 +137,10 @@ class AlbumChange(BaseModel):
 
 class Name(BaseModel):
     name: str
+
+
+class NewAlbum(Name):
+    add: list[int] = Field([], max_length=100_000)
 
 
 class Birth(BaseModel):
@@ -356,10 +362,17 @@ def create_app(config: Config | None = None) -> FastAPI:
     def visible(user: dict, photo: str = "p.id") -> tuple[str, list]:
         """SQL that limits photos to those the user may see. Nobody sees deleted ones, except on the page for them."""
         kept = f"{photo} NOT IN (SELECT photo_id FROM deleted)"
-        if user["role"] == "owner":
+        if user["role"] == "owner" or user["all_photos"]:
             return kept, []
-        return (f"{kept} AND {photo} IN (SELECT photo_id FROM album_photos JOIN album_users USING (album_id) WHERE user_id = ?)",
-                [user["id"]])
+        # Only the owner's albums share photos. Those that users make can get any photo they see, also after sharing.
+        return (f"{kept} AND {photo} IN (SELECT photo_id FROM album_photos JOIN album_users USING (album_id)"
+                " JOIN albums ON albums.id = album_id WHERE albums.user_id IS NULL AND album_users.user_id = ?)", [user["id"]])
+
+    def listed(user: dict) -> str:
+        """SQL for the albums a user may open: their own and those shared with them. The owner sees all."""
+        return "1" if user["role"] == "owner" else (
+            f"(albums.user_id = {int(user['id'])} OR albums.approved AND albums.id IN"
+            f" (SELECT album_id FROM album_users WHERE user_id = {int(user['id'])}))")
 
     def find(con, user: dict, photo_id: int, deleted: bool = False):
         """A photo the user may see. With `deleted` the owner also finds deleted ones."""
@@ -517,8 +530,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             if body.albums is not None:
                 con.execute("DELETE FROM album_users WHERE user_id = ? AND album_id NOT IN (SELECT value FROM json_each(?))",
                             (user_id, json.dumps(body.albums)))
-                con.executemany("INSERT OR IGNORE INTO album_users SELECT id, ? FROM albums WHERE id = ?",
-                                [(user_id, album_id) for album_id in set(body.albums)])
+                con.executemany("INSERT OR IGNORE INTO album_users SELECT id, ? FROM albums WHERE id = ? AND user_id IS NOT ?",
+                                [(user_id, album_id, user_id) for album_id in set(body.albums)])
 
     # ---- browsing --------------------------------------------------------
 
@@ -532,12 +545,16 @@ def create_app(config: Config | None = None) -> FastAPI:
                 return con.execute(f"SELECT count(*) FROM photos p WHERE {where} AND {extra}", args).fetchone()[0]
 
             albums = [dict(row) for row in con.execute(
-                "SELECT a.id, a.name, (SELECT count(*) FROM album_photos WHERE album_id = a.id"
-                " AND photo_id NOT IN (SELECT photo_id FROM deleted)) AS count, (SELECT count(*) FROM comments c WHERE c.album_id = a.id"
-                f" AND {comments.new('album', user['id'])}) AS new FROM albums a"
-                + ("" if is_owner else " JOIN album_users ON album_id = a.id AND user_id = ?") + " ORDER BY a.name", args)]
-            if is_owner:
-                for album in albums:
+                "SELECT id, name, user_id AS maker, approved, (SELECT count(*) FROM album_photos a WHERE a.album_id = albums.id"
+                f" AND {visible(user, 'a.photo_id')[0]}) AS count, (SELECT count(*) FROM comments c WHERE c.album_id = albums.id"
+                f" AND {comments.new('album', user['id'])}) AS new,"
+                f" (SELECT {profiles.SHOWN_NAME} FROM users WHERE users.id = albums.user_id) AS by"
+                f" FROM albums WHERE {listed(user)} ORDER BY albums.name, albums.id", args)]
+            for album in albums:
+                album["mine"] = album["maker"] == (None if is_owner else user["id"])
+                if not is_owner:
+                    del album["maker"], album["approved"]
+                else:
                     album["users"] = [row[0] for row in con.execute(
                         "SELECT user_id FROM album_users WHERE album_id = ?", (album["id"],))]
             people = [dict(row) for row in con.execute(
@@ -638,7 +655,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             where = f"{where} AND p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"
         else:
             extra = {"all": "1", "review": PENDING, "comments": TALKED, "undated": "p.date IS NULL", "placeless": "p.location IS NULL",
-                     "album": "p.id IN (SELECT photo_id FROM album_photos WHERE album_id = ?)", "year": "p.year = ?",
+                     "album": f"p.id IN (SELECT photo_id FROM album_photos JOIN albums ON albums.id = album_id WHERE album_id = ? AND {listed(user)})",
+                     "year": "p.year = ?",
                      "person": "p.id IN (SELECT photo_id FROM photo_people WHERE person_id = ?)",
                      "face": "p.id IN (SELECT photo_id FROM faces WHERE NOT hidden AND group_id ="
                              " (SELECT group_id FROM faces WHERE id = ?))"}.get(view)
@@ -1283,11 +1301,11 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     def new_comments(con, user: dict) -> int:
         """How many comments this user has not seen, on all photos and albums they can see."""
-        (photo, photo_args), (album, album_args) = visible(user, "c.photo_id"), open_albums(user)
+        photo, args = visible(user, "c.photo_id")
         return con.execute(f"SELECT (SELECT count(*) FROM comments c WHERE c.photo_id IS NOT NULL AND {photo} AND"
                            f" {comments.new('photo', user['id'])}) + (SELECT count(*) FROM comments c WHERE c.album_id IN"
-                           f" (SELECT id FROM albums WHERE {album}) AND {comments.new('album', user['id'])})",
-                           photo_args + album_args).fetchone()[0]
+                           f" (SELECT id FROM albums WHERE {listed(user)}) AND {comments.new('album', user['id'])})",
+                           args).fetchone()[0]
 
     @app.get("/api/alerts")
     def alerts(user=Depends(signed_in)):
@@ -1582,22 +1600,45 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     # ---- albums ----------------------------------------------------------
 
-    @app.post("/api/albums")
-    def add_album(body: Name, _=Depends(owner)):
-        name = clean_name(body.name)
-        with db.write() as con:
-            if con.execute("SELECT 1 FROM albums WHERE name = ?", (name,)).fetchone():
-                raise Refused("There is already an album with that name.")
-            return {"id": con.execute("INSERT INTO albums (name, created_at) VALUES (?, ?)", (name, time.time())).lastrowid}
+    def album_name(con, name: str, maker: int | None, album_id: int = 0) -> str:
+        """A name that no other album of the same maker has. Other people's albums are not given away."""
+        name = clean_name(name)
+        if con.execute("SELECT 1 FROM albums WHERE name = ? AND user_id IS ? AND id != ?", (name, maker, album_id)).fetchone():
+            raise Refused("There is already an album with that name.")
+        return name
 
-    def open_albums(user: dict) -> tuple[str, list]:
-        """SQL that limits albums to those the user may open."""
-        return ("1", []) if user["role"] == "owner" else ("id IN (SELECT album_id FROM album_users WHERE user_id = ?)", [user["id"]])
+    def fill_album(con, user: dict, album_id: int, photos: list[int]) -> None:
+        """Add photos, of which a user can only add those they may see."""
+        where, args = ("1", []) if user["role"] == "owner" else visible(user)
+        con.executemany(f"INSERT OR IGNORE INTO album_photos SELECT ?, p.id FROM photos p WHERE p.id = ? AND {where}",
+                        [(album_id, photo_id, *args) for photo_id in photos])
+
+    def album_maker(user=Depends(signed_in)) -> dict:
+        if user["role"] != "owner" and not user["can_make_albums"]:
+            raise HTTPException(403, "The owner has turned off making albums for you.")
+        return user
+
+    def own_album(con, user: dict, album_id: int):
+        """An album this user may change: any for the owner, and for others those they made."""
+        album = con.execute("SELECT * FROM albums WHERE id = ?", (album_id,)).fetchone()
+        if user["role"] != "owner" and (not album or album["user_id"] != user["id"]):
+            raise HTTPException(403, "You can only change albums that you made.")
+        if not album:
+            raise HTTPException(404, "That album was not found.")
+        return album
+
+    @app.post("/api/albums")
+    def add_album(body: NewAlbum, user=Depends(album_maker)):
+        maker = None if user["role"] == "owner" else user["id"]
+        with db.write() as con:
+            album_id = con.execute("INSERT INTO albums (name, created_at, user_id) VALUES (?, ?, ?)",
+                                   (album_name(con, body.name, maker), time.time(), maker)).lastrowid
+            fill_album(con, user, album_id, body.add)
+        return {"id": album_id}
 
     def find_album(con, user: dict, album_id: int):
         """An album the user may see."""
-        where, args = open_albums(user)
-        album = con.execute(f"SELECT * FROM albums WHERE id = ? AND {where}", (album_id, *args)).fetchone()
+        album = con.execute(f"SELECT * FROM albums WHERE id = ? AND {listed(user)}", (album_id,)).fetchone()
         if not album:
             raise HTTPException(404, "That album was not found.")
         return album
@@ -1610,30 +1651,32 @@ def create_app(config: Config | None = None) -> FastAPI:
                     "comments": comments.listed(con, "album", album_id, user["id"])}
 
     @app.patch("/api/albums/{album_id}")
-    def change_album(album_id: int, body: AlbumChange, _=Depends(owner)):
+    def change_album(album_id: int, body: AlbumChange, user=Depends(album_maker)):
+        if body.users is not None and user["role"] != "owner":
+            raise HTTPException(403, "Only the owner can choose who sees an album.")
         with db.write() as con:
-            if not con.execute("SELECT 1 FROM albums WHERE id = ?", (album_id,)).fetchone():
-                raise HTTPException(404, "That album was not found.")
+            album = own_album(con, user, album_id)
             if body.name is not None:
-                name = clean_name(body.name)
-                if con.execute("SELECT 1 FROM albums WHERE name = ? AND id != ?", (name, album_id)).fetchone():
-                    raise Refused("There is already an album with that name.")
-                con.execute("UPDATE albums SET name = ? WHERE id = ?", (name, album_id))
+                con.execute("UPDATE albums SET name = ? WHERE id = ?",
+                            (album_name(con, body.name, album["user_id"], album_id), album_id))
             if body.details is not None:
                 con.execute("UPDATE albums SET details = ? WHERE id = ?", (clean_text(body.details, 5000, "details"), album_id))
             if body.users is not None:
                 con.execute("DELETE FROM album_users WHERE album_id = ? AND user_id NOT IN (SELECT value FROM json_each(?))",
                             (album_id, json.dumps(body.users)))
-                con.executemany("INSERT OR IGNORE INTO album_users SELECT ?, id FROM users WHERE id = ? AND role = 'relative'",
-                                [(album_id, user_id) for user_id in set(body.users)])
-            con.executemany("INSERT OR IGNORE INTO album_photos SELECT ?, id FROM photos WHERE id = ?",
-                            [(album_id, photo_id) for photo_id in body.add])
+                con.executemany("INSERT OR IGNORE INTO album_users SELECT ?, id FROM users WHERE id = ? AND role = 'relative' AND id IS NOT ?",
+                                [(album_id, user_id, album["user_id"]) for user_id in set(body.users)])
+            fill_album(con, user, album_id, body.add)
             con.executemany("DELETE FROM album_photos WHERE album_id = ? AND photo_id = ?",
                             [(album_id, photo_id) for photo_id in body.remove])
+            # What a user changes waits for the owner, who approves it by saving who sees the album.
+            if user["role"] != "owner" or body.users is not None:
+                con.execute("UPDATE albums SET approved = ? WHERE id = ?", (user["role"] == "owner", album_id))
 
     @app.delete("/api/albums/{album_id}")
-    def delete_album(album_id: int, _=Depends(owner)):
+    def delete_album(album_id: int, user=Depends(album_maker)):
         with db.write() as con:
+            own_album(con, user, album_id)
             con.execute("DELETE FROM albums WHERE id = ?", (album_id,))
 
     @app.post("/api/scan")

@@ -17,6 +17,22 @@ The newest release is first. The version that is running is shown at the bottom 
 - Comments that waited for approval are now part of the conversation. Descriptions that came from approved comments stay in
   the photos.
 
+## 0.9.41 (2026-12-29)
+
+### New
+- You can share **all photos** with a user, not only albums. Open **Users** in the settings, open the user and tick
+  **All photos**. This includes photos added later, but not deleted ones. It is off for everyone until you turn it on.
+- Users can make **their own albums** from photos they can see. They choose **Select**, click photos, and choose
+  **New album**. They can rename, change and delete only the albums they made.
+- You see every album and who made it, and **Album settings** lets you show it to others. An album that a user made never
+  gives anyone a photo that you did not share with them.
+- A new album needs no approval. When its maker changes an album that you showed to others, they do not see it until you
+  look at it and save its **Album settings** again.
+- **Make their own albums** in the settings of a user turns this off for that user. It is on for everyone at first.
+
+### Changed
+- Two people can each have an album with the same name.
+
 ## 0.9.40 (2026-12-29)
 
 ### New
