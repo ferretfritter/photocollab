@@ -31,6 +31,15 @@ class Config:
     anthropic_api_key: str = field(default_factory=lambda: os.environ.get("ANTHROPIC_API_KEY", "").strip(), repr=False)
     claude_model: str = field(default_factory=lambda: os.environ.get("CLAUDE_MODEL", "").strip() or "claude-opus-5-6")
 
+    # A mail server, to email a link to those who forgot their password, and the address where people open PhotoCollab.
+    # The address is never taken from a request, because that could lead people who click the link to another site.
+    smtp_host: str = field(default_factory=lambda: os.environ.get("SMTP_HOST", "").strip())
+    smtp_port: int = field(default_factory=lambda: int(os.environ.get("SMTP_PORT", "").strip() or 587))
+    smtp_user: str = field(default_factory=lambda: os.environ.get("SMTP_USER", "").strip())
+    smtp_password: str = field(default_factory=lambda: os.environ.get("SMTP_PASSWORD", "").strip(), repr=False)
+    smtp_from: str = field(default_factory=lambda: os.environ.get("SMTP_FROM", "").strip())
+    app_address: str = field(default_factory=lambda: os.environ.get("APP_ADDRESS", "").strip())
+
     find_faces: bool = field(default_factory=lambda: _flag("FIND_FACES", "true"))
     find_contents: bool = field(default_factory=lambda: _flag("FIND_CONTENTS", "true"))
     models: Path = field(default_factory=lambda: Path(os.environ.get("MODELS_DIR", Path(__file__).parent.parent / "models")))

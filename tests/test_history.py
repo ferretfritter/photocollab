@@ -129,6 +129,13 @@ def steps(site):
     yield "change_user", owner, lambda: do(site, owner, "patch", f"users/{user}", {"albums": [album], "can_comment": False, "all_photos": True, "password": "another one"})
     yield "delete_album", owner, lambda: do(site, owner, "delete", f"albums/{album}")
     yield "add_user", owner, lambda: do(site, owner, "post", "users", {"username": "Ray", "password": "long enough"})
+    yield "delete_user", owner, lambda: do(site, owner, "delete", f"users/{last(site, 'users')}")
+    yield "forgot_password", None, lambda: do(site, owner, "post", "forgot", {"name": "Carol"})
+    yield "ignore_reset", owner, lambda: do(site, owner, "delete", f"users/{user}/reset")
+    link = lambda: do(site, owner, "post", f"users/{user}/reset")["link"].split("=")[1]
+    yield "make_reset_link", owner, link
+    token = link()
+    yield "reset_password", carol, lambda: do(site, carol, "post", "reset", {"token": token, "password": "a third password"})
     yield "event_done", owner, lambda: do(site, owner, "post", "events/done", {"ids": [one, two]})
     yield "event_again", owner, lambda: do(site, owner, "post", "events/again", {"ids": [one, two]})
     yield "delete_photos", owner, lambda: do(site, owner, "post", "photos/delete", {"ids": [one, two]})
@@ -149,13 +156,13 @@ def test_everything_anyone_does_is_kept_and_can_be_taken_back(site, monkeypatch)
         raise locate.Failed("No answer.")
 
     monkeypatch.setattr(site.app.state.locator, "_ask", no_answer)
-    who = {site.owner: 1, site.carol: rows(site, "SELECT id FROM users WHERE role = 'relative'")[0]["id"]}
+    who = {None: None, site.owner: 1, site.carol: rows(site, "SELECT id FROM users WHERE role = 'relative'")[0]["id"]}
     done = {row["kind"] for row in rows(site, "SELECT kind FROM actions WHERE user_id = 1")}
     assert "setup" in done
     for kind, client, step in steps(site):
         before, since, action, began = everything(site), last(site, "history"), last(site, "actions"), time.time()
         step()
-        new = rows(site, "SELECT * FROM actions WHERE id > ? AND user_id IS NOT NULL", action)
+        new = rows(site, "SELECT * FROM actions WHERE id > ? AND kind NOT IN ('import', 'faces', 'app')", action)
         assert [(row["kind"], row["user_id"]) for row in new] == [(kind, who[client])]
         assert began <= new[0]["at"] <= time.time()
         if kind != "erase_photos":
@@ -163,7 +170,7 @@ def test_everything_anyone_does_is_kept_and_can_be_taken_back(site, monkeypatch)
         changed = rows(site, "SELECT * FROM history WHERE id > ?", since)
         assert all(abs(row["at"] - time.time()) < 60 and (row["action_id"] == new[0]["id"] or kind in ("find_more_faces", "scan", "retry"))
                    for row in changed)
-        assert changed or kind in ("login", "logout", "download", "find_location", "scan", "retry"), kind
+        assert changed or kind in ("forgot_password", "make_reset_link", "ignore_reset", "login", "logout", "download", "find_location", "scan", "retry"), kind
         done.add(kind)
     assert done == set(history.ACTIONS), "add a step above for each new action"
 

@@ -24,7 +24,9 @@ CREATE INDEX IF NOT EXISTS history_photo ON history (photo_id) WHERE photo_id IS
 ACTIONS = {
     "setup": "Set up PhotoCollab", "login": "Signed in", "logout": "Signed out", "change_password": "Changed their password",
     "change_profile": "Changed their profile", "set_picture": "Set their picture", "remove_picture": "Removed their picture",
-    "add_user": "Added a user", "change_user": "Changed a user",
+    "add_user": "Added a user", "change_user": "Changed a user", "delete_user": "Deleted a user",
+    "forgot_password": "Asked for a new password without signing in", "make_reset_link": "Made a link to set a new password",
+    "ignore_reset": "Ignored that someone asked for a new password", "reset_password": "Set a new password with a link",
     "suggest": "Made a suggestion or comment", "withdraw": "Withdrew a suggestion or comment",
     "decide": "Approved or declined a suggestion", "approve_all": "Approved the suggestions for a photo",
     "change_photos": "Changed photos", "change_many": "Changed many photos", "undo": "Undid a change",
@@ -42,7 +44,7 @@ ACTIONS = {
     "event_done": "Answered an event", "event_again": "Took back the answer to an event",
     "find_location": "Asked Claude where a photo was taken", "scan": "Looked for new photos", "retry": "Tried failed files again"}
 # These requests only work something out, and change nothing.
-QUESTIONS = {"would_be", "find_address"}
+QUESTIONS = {"would_be", "find_address", "look_at_reset", "test_mail"}
 # What the app does by itself.
 BY_ITSELF = {"import": "Copied in photos and read their files", "faces": "Found and recognized faces", "app": "Something else"}
 
@@ -53,7 +55,7 @@ KEPT = {"users": {"created_at"}, "people": set(), "photo_people": set(), "family
                    "location_checked", "unwritten", "replacing"},
         "faces": {"score", "look", "turn", "unseen"}}
 # The others: who is signed in, pictures of users, what the jobs have done, and what is only there for a while.
-NOT_KEPT = {"sessions", "user_pictures", "seen_files", "erased", "changes", "tasks", "task_items", "face_scans", "contents",
+NOT_KEPT = {"sessions", "reset_links", "reset_asked", "user_pictures", "seen_files", "erased", "changes", "tasks", "task_items", "face_scans", "contents",
             "locations_found", "actions", "history"}
 SECRET = {("users", "password")}  # only that it changed
 # Groups of faces are made and joined all the time, so that alone is only kept when a person does it.
@@ -144,6 +146,12 @@ def about(action_id: int | None) -> None:
         action.target["about"].append(action_id)
 
 
+def concerns(**more) -> None:
+    """Add to what the action is about. Asking for a new password has no user, because anyone can type a name."""
+    if isinstance(action := _doing.get(), Action):
+        action.target |= more
+
+
 @contextmanager
 def by_app(kind: str):
     """What changes in here, the app does by itself, also when a person asked for something else just before."""
@@ -197,6 +205,12 @@ def _keep_own(con, kind: str) -> None:
         number = _next(con)
         con.execute("INSERT INTO actions (id, at, kind) VALUES (?, ?, ?)", (number, time.time(), kind))
         con.execute("UPDATE history SET action_id = ? WHERE action_id IS NULL", (number,))
+
+
+def forget_user(con, user_id: int) -> None:
+    """After a user was deleted, keep who did what and when, but not the details that only they and the owner saw."""
+    con.execute("UPDATE history SET before = json_remove(before, '$.email', '$.middle_name'),"
+                " after = json_remove(after, '$.email', '$.middle_name') WHERE item = 'users' AND row_id = ?", (user_id,))
 
 
 def forget_photo(con, photo_id: int) -> None:

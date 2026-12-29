@@ -14,11 +14,16 @@ CREATE TABLE IF NOT EXISTS users (
   first_name TEXT NOT NULL DEFAULT '', middle_name TEXT NOT NULL DEFAULT '', last_name TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL DEFAULT '', picture TEXT,
   can_suggest INTEGER NOT NULL DEFAULT 1, can_comment INTEGER NOT NULL DEFAULT 1,
-  can_make_albums INTEGER NOT NULL DEFAULT 1, all_photos INTEGER NOT NULL DEFAULT 0);
+  can_make_albums INTEGER NOT NULL DEFAULT 1, all_photos INTEGER NOT NULL DEFAULT 0,
+  deleted REAL); -- when the owner deleted them; see profiles.delete
 CREATE TABLE IF NOT EXISTS user_pictures (
   user_id INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE, image BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, expires_at REAL NOT NULL);
+-- Links to set a new password, and who waits for the owner to give them one; see resets.py.
+CREATE TABLE IF NOT EXISTS reset_links (
+  token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, expires_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS reset_asked (user_id INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS photos (
   id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, original TEXT NOT NULL,
   path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
@@ -111,6 +116,7 @@ ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "e
                    "picture": "TEXT",  # changes with each new picture, so that browsers fetch it
                    **dict.fromkeys(("can_suggest", "can_comment", "can_make_albums"), "INTEGER NOT NULL DEFAULT 1"),
                    "all_photos": "INTEGER NOT NULL DEFAULT 0",  # sees every photo, not only those in shared albums
+                   "deleted": "REAL",
                    "layout": "TEXT NOT NULL DEFAULT 'right'"},  # where a photo's details are: right or below
          "suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL",
                          "everywhere": "INTEGER NOT NULL DEFAULT 0"},

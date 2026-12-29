@@ -1,9 +1,11 @@
 """Names, email addresses and pictures of the people who sign in."""
 import io
 import re
+import time
 
 from PIL import Image, ImageOps
 
+from . import auth, history
 from .library import Refused, clean_text
 
 NAMES = {"first_name": "first name", "middle_name": "middle name", "last_name": "last name"}
@@ -36,6 +38,17 @@ def details(user) -> dict:
 def save(con, user_id: int, new: dict) -> None:
     for key, value in new.items():
         con.execute(f"UPDATE users SET {key} = ? WHERE id = ?", (value, user_id))
+
+
+def delete(con, user_id: int) -> None:
+    """Delete a user, except for their name. What they did, wrote and made stays under it, so the row stays too. Their
+    username can be used again: two spaces after each other cannot be in one that somebody types."""
+    con.execute("UPDATE users SET first_name = username WHERE id = ? AND trim(first_name || last_name) = ''", (user_id,))
+    con.execute("UPDATE users SET deleted = ?, active = 0, username = 'deleted  ' || id, password = ?, middle_name = '',"
+                " email = '', picture = NULL WHERE id = ?", (time.time(), auth.NOBODY, user_id))
+    for table in ("sessions", "user_pictures", "album_users", "reset_links", "reset_asked"):
+        con.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+    history.forget_user(con, user_id)
 
 
 def small_picture(data: bytes) -> bytes:

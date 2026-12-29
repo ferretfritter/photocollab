@@ -28,6 +28,56 @@ const button = (text, onclick, kind = 'button', props) => h(`button.${kind}`, { 
 const labelled = (text, control) => h('label', {}, text, control);
 const plural = (n, one, many = one + 's') => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
+// An eye, crossed out while the password can be read. Pressing it shows or hides what is typed in `input`.
+function eye(input) {
+  const draw = () => {
+    const shown = input.type === 'text', s = (tag, props) => { const node = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [key, value] of Object.entries(props)) node.setAttribute(key, value); return node; };
+    const icon = s('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' });
+    icon.append(s('path', { d: 'M2 12c2.5-4.5 6-6.8 10-6.8s7.5 2.3 10 6.8c-2.5 4.5-6 6.8-10 6.8S4.5 16.5 2 12Z' }), s('circle', { cx: 12, cy: 12, r: 3.1 }), ...(shown ? [s('path', { d: 'M4 20 20 4' })] : []));
+    node.replaceChildren(icon);
+    node.title = shown ? 'Hide password' : 'Show password';
+    node.setAttribute('aria-label', node.title);
+  };
+  const node = h('button.eye', { type: 'button', onclick: () => { input.type = input.type === 'text' ? 'password' : 'text'; draw(); } });
+  input.redrawEye = draw;
+  draw();
+  return node;
+}
+
+// A box for a password, with an eye to read what is typed. The label is a sibling, so that a click on the eye is not one on the label.
+function passwordBox(text, props) {
+  const input = h('input.field', { type: 'password', required: true, maxLength: 200, ...props });
+  return { input, node: h('div', {}, h('label', { htmlFor: input.id }, text), h('.secret', {}, input, eye(input))) };
+}
+
+// Four groups of four characters that are not mistaken for each other. That is 80 bits, so nobody guesses it.
+function strongPassword() {
+  const letters = 'abcdefghijkmnpqrstuvwxyz23456789'; // 32 of them, so each is as likely
+  return [...crypto.getRandomValues(new Uint8Array(16))].map((n) => letters[n % 32]).join('').replace(/.{4}(?=.)/g, '$&-');
+}
+
+// Copies what is in a box. Browsers only have `navigator.clipboard` on https, and many use the app at home without it.
+async function copyFrom(input) {
+  try { await navigator.clipboard.writeText(input.value); return true; } catch { /* the older way */ }
+  const type = input.type;
+  input.type = 'text';
+  input.select();
+  try { return document.execCommand('copy'); } catch { return false; } finally { input.type = type; }
+}
+
+// A box for a password that the owner makes for someone else, with a button that fills in a strong one and copies it.
+function newPasswordBox(text, props) {
+  const box = passwordBox(text, { minLength: 8, autocomplete: 'new-password', ...props }), said = h('span.small.muted', { role: 'status' });
+  const make = button('Create and copy a strong password', async () => {
+    box.input.value = strongPassword();
+    box.input.type = 'text';
+    box.input.redrawEye();
+    said.textContent = await copyFrom(box.input) ? 'Copied. Save it here, then send it to them.' : 'Your browser did not allow copying. Select it and copy it yourself.';
+  });
+  box.input.addEventListener('input', () => { said.textContent = ''; });
+  return { input: box.input, node: h('.stack', {}, box.node, h('.row', {}, make, said)), reset: () => { said.textContent = ''; box.input.type = 'password'; box.input.redrawEye(); } };
+}
+
 async function api(method, path, body) {
   let response;
   if (method !== 'GET' && !path.endsWith('/path')) $('#toast').replaceChildren(); // its Undo is about to be out of date
@@ -229,7 +279,7 @@ async function open(id) {
 
 function signIn(setup) {
   const username = h('input.field', { id: 'username', autocomplete: 'username', autocapitalize: 'none', required: true, maxLength: 100 });
-  const password = h('input.field', { id: 'password', type: 'password', autocomplete: setup ? 'new-password' : 'current-password', required: true, minLength: setup ? 8 : 1 });
+  const { input: password, node: passwordNode } = passwordBox(setup ? 'Password, at least 8 characters' : 'Password', { id: 'password', autocomplete: setup ? 'new-password' : 'current-password', minLength: setup ? 8 : 1 });
   const error = h('p.error', { role: 'alert' });
   const submit = async (event) => {
     event.preventDefault();
@@ -238,10 +288,51 @@ function signIn(setup) {
   };
   $('#root').replaceChildren(h('.signin', {}, h('form.stack', { onsubmit: submit }, h('h1', {}, 'PhotoCollab'),
     h('p.muted', {}, setup ? 'Create the owner account. The owner approves every change and decides who sees what.' : 'Sign in to see the family photos.'),
-    labelled('Username', username), labelled(setup ? 'Password, at least 8 characters' : 'Password', password), error,
-    h('button.button.primary', { type: 'submit' }, setup ? 'Create owner account' : 'Sign in'))));
+    labelled('Username', username), passwordNode, error,
+    h('button.button.primary', { type: 'submit' }, setup ? 'Create owner account' : 'Sign in'), !setup && button('Forgot password?', forgotPassword, 'link', { style: 'align-self: flex-start' }))));
   username.focus();
 }
+
+// A page like the one for signing in, with one form.
+function signedOutPage(heading, action, label, ...content) {
+  const error = h('p.error', { role: 'alert' }), submit = h('button.button.primary', { type: 'submit' }, label);
+  $('#root').replaceChildren(h('.signin', {}, h('form.stack', { onsubmit: async (event) => {
+    event.preventDefault();
+    error.textContent = '';
+    submit.disabled = true;
+    try { await action(); } catch (e) { error.textContent = e.message; }
+    submit.disabled = false;
+  } }, h('h1', {}, heading), content, error, submit, button('Back to sign in', () => boot(), 'link', { style: 'align-self: flex-start' }))));
+}
+
+function forgotPassword() {
+  const name = h('input.field', { id: 'forgotten', autocomplete: 'username', autocapitalize: 'none', required: true, maxLength: 254 });
+  signedOutPage('Forgot password', async () => {
+    await api('POST', '/forgot', { name: name.value });
+    $('.signin form').replaceChildren(h('h1', {}, 'Request received'), h('p', { role: 'status' }, 'If an account has exactly that username or email address, a link to set a new password was sent to its email address, or the owner was asked to send you one.'),
+      h('p.muted', {}, 'Nothing after a few minutes? Check the spelling and your spam folder, or ask the owner.'), button('Back to sign in', () => boot(), 'button.primary'));
+  }, 'Send request', h('p.muted', {}, 'Enter your username or email address exactly as it is in your account.'), labelled('Username or email address', name));
+  name.focus();
+}
+
+// Someone opened a link to set a new password.
+async function resetPassword(token) {
+  history.replaceState(null, '', location.pathname); // so that it does not stay in the address bar
+  if ($('#dialog').open) $('#dialog').close();
+  state.user = null;
+  try {
+    const { username } = await api('POST', '/reset/look', { token });
+    const { input, node } = passwordBox('New password, at least 8 characters', { id: 'reset', autocomplete: 'new-password', minLength: 8 });
+    signedOutPage('Set a new password', async () => { await api('POST', '/reset', { token, password: input.value }); await boot(); toast('Your new password is saved.'); }, 'Save and sign in',
+      h('p', {}, 'For the username ', h('strong.login', {}, username)), h('input', { type: 'text', autocomplete: 'username', value: username, hidden: true }), node);
+    input.focus();
+  } catch (error) {
+    $('#root').replaceChildren(h('.signin', {}, h('form.stack', {}, h('h1', {}, 'Set a new password'), h('p.error', { role: 'alert' }, error.message), button('Forgot password', forgotPassword, 'button.primary'), button('Back to sign in', () => boot(), 'link', { style: 'align-self: flex-start' }))));
+  }
+}
+
+const resetToken = () => location.hash.match(/^#reset=([\w-]+)$/)?.[1];
+addEventListener('hashchange', () => resetToken() && resetPassword(resetToken()));
 
 async function boot() {
   // Both at once, since every question takes a while from far away. Without a sign-in there is no library.
@@ -454,7 +545,7 @@ function renderNav() {
   const decades = new Map();
   for (const y of lib.years) { const name = `${Math.floor(y.year / 10)}0s`; decades.set(name, [...(decades.get(name) || []), y]); }
   nav.replaceChildren(button('Close', () => $('.left').classList.remove('open'), 'button.phone'),
-    h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), isOwner() && (lib.deleted > 0 || state.view === 'deleted') && item(TITLES().deleted, lib.deleted, 'deleted')),
+    h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), isOwner() && (lib.deleted > 0 || state.view === 'deleted') && item(TITLES().deleted, lib.deleted, 'deleted'), lib.resets > 0 && h('button.nav', { type: 'button', onclick: () => openSettings('users') }, h('span.name', {}, 'Forgot their password'), h('span.count.hot', {}, lib.resets.toLocaleString()))),
     h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face', 'unnamed']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced', 'placeless']), isOwner() && lib.events !== null && page('Events', lib.events, 'events', ['events', 'event'])),
     section('Albums', lib.albums.map((a) => item(albumTitle(a), a.count, 'album', a.id)), mayMakeAlbums() && button('New album', () => newAlbum(), 'link')) || '',
     lib.years.length ? h('section', {}, fold('heading', 'Years', 0, [...decades].map(([name, years]) => h('.decade', {},
@@ -2403,13 +2494,56 @@ function layoutSection() {
 
 function profileSettings() {
   const { user } = state, fields = profileFields(user);
-  const secret = (id, autocomplete, minLength) => h('input.field', { id, type: 'password', autocomplete, required: true, minLength, maxLength: 200 });
-  const current = secret('current', 'current-password', 1), next = secret('next', 'new-password', 8);
+  const current = passwordBox('Current password', { id: 'current', autocomplete: 'current-password' }), next = passwordBox('New password, at least 8 characters', { id: 'next', autocomplete: 'new-password', minLength: 8 });
   return [layoutSection(), pictureSection(),
-    h('section.card', {}, h('h3', {}, 'Your details'), h('p.small.muted', {}, `You sign in as ${user.username}. Your comments and suggestions show your first and last name, or your username while those are empty. ${isOwner() ? 'Other users cannot see your middle name, email or picture.' : 'Only you and the owner can see your middle name, email and picture.'}`),
+    h('section.card', {}, h('h3', {}, 'Your details'), h('p.small.muted', {}, ['You sign in as ', h('strong.login', {}, user.username), `. Your comments and suggestions show your first and last name, or your username while those are empty. ${isOwner() ? 'Other users cannot see your middle name, email or picture.' : 'Only you and the owner can see your middle name, email and picture.'}`]),
       settingsForm(async () => { await api('PATCH', '/me', fields.value()); await reloadUser(); }, 'Save details', fields.node)),
-    h('section.card', {}, h('h3', {}, 'Password'), settingsForm(async (form) => { await api('POST', '/password', { current: current.value, new: next.value }); form.reset(); return 'Password changed. Other devices were signed out.'; }, 'Change password',
-      h('input', { type: 'text', autocomplete: 'username', value: user.username, hidden: true }), labelled('Current password', current), labelled('New password, at least 8 characters', next)))];
+    h('section.card', {}, h('h3', {}, 'Password'), settingsForm(async (form) => { await api('POST', '/password', { current: current.input.value, new: next.input.value }); form.reset(); return 'Password changed. Other devices were signed out.'; }, 'Change password',
+      h('input', { type: 'text', autocomplete: 'username', value: user.username, hidden: true }), current.node, next.node))];
+}
+
+// What someone signs in with. The password itself is not kept, only a scrambled form that cannot be turned back.
+const signInSection = (user, redraw) => h('.stack.signs-in', {}, h('h3', {}, 'Signing in'),
+  h('dl.facts', {}, h('dt', {}, 'Username'), h('dd.login', {}, h('strong', {}, user.username)), h('dt', {}, 'Password'), h('dd', {}, h('span.muted', {}, 'Nobody can look it up, not even you. If they forgot it, set a new one.'))),
+  user.asked && h('.asked-reset', {}, h('p', { role: 'status' }, `Someone asked for a new password for this account on ${new Date(user.asked * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}. If it was them, send them a reset link. If not, ignore it.`),
+    button('Ignore', () => attempt(async () => { await api('DELETE', `/users/${user.id}/reset`); await afterReset(redraw); }))),
+  h('.row', {}, user.active && button('Create reset link', () => attempt(() => resetLink(user, redraw)), user.asked ? 'button.primary' : 'button'), button('Set a new password', () => newPasswordDialog(user, redraw))));
+
+async function afterReset(redraw) {
+  state.library = await api('GET', '/library');
+  renderNav();
+  await redraw();
+}
+
+// A link with which someone chooses a new password without the owner knowing it.
+async function resetLink(user, redraw) {
+  const { address, link } = await api('POST', `/users/${user.id}/reset`), said = h('span.small.muted', { role: 'status' });
+  const input = h('input.field', { id: 'reset-link', readOnly: true, value: (address || location.origin) + link, onfocus: () => input.select() });
+  dialog('Reset link', h('p', {}, 'Send this to the person who signs in as ', h('strong.login', {}, user.username), ', and to nobody else. Whoever opens it can choose a new password for the account. It works once, for 24 hours.'),
+    labelled('Link', input), !address && h('p.small.muted', {}, `It starts with the address you are using now, ${location.origin}. If they use another one, replace that part, or set APP_ADDRESS in the settings of the app on your server.`),
+    h('.row', {}, button('Copy link', async () => { said.textContent = await copyFrom(input) ? 'Copied.' : 'Your browser did not allow copying. Select the link and copy it yourself.'; }, 'button.primary'), said));
+  await afterReset(redraw);
+}
+
+function newPasswordDialog(user, redraw) {
+  const { input, node } = newPasswordBox('New password, at least 8 characters', { id: 'answer' }), error = h('p.error', { role: 'alert' });
+  const box = dialog('New password', h('form.stack', { onsubmit: async (event) => {
+    event.preventDefault();
+    try { await api('PATCH', '/users/' + user.id, { password: input.value }); box.close(); toast(`${user.username} has a new password.`); await afterReset(redraw); } catch (x) { error.textContent = x.message; }
+  } }, h('p', {}, 'For the username ', h('strong.login', {}, user.username), '. They are signed out everywhere, and sign in again with this password.'), node, error, h('.row', {}, h('button.button.primary', { type: 'submit' }, 'Save password'))));
+  input.focus();
+}
+
+function deleteUser(user) {
+  const error = h('p.error', { role: 'alert' });
+  const sure = button(`Delete ${user.username}`, async () => {
+    sure.disabled = true;
+    try { await api('DELETE', '/users/' + user.id); box.close(); state.library = await api('GET', '/library'); renderNav(); await showUsers(); toast(`${user.username} is deleted.`); } catch (x) { error.textContent = x.message; sure.disabled = false; }
+  }, 'button.danger');
+  const box = dialog(`Delete ${user.name}?`, h('p', {}, 'They are signed out everywhere and can never sign in with this account again. Their password, email address, middle name and picture are deleted. This cannot be undone.'),
+    h('p', {}, `This stays, under the name ${user.name}:`),
+    h('ul.stays', {}, h('li', {}, 'Everything you approved, and the record of what they did.'), h('li', {}, 'Their changes that still wait for you. You can approve or decline them as usual.'), h('li', {}, 'Their comments, and the albums they made. You can change or delete those albums.')),
+    user.active && h('p.muted', {}, 'To keep them out only for a while, choose Remove access instead.'), error, h('.row', {}, sure, button('Cancel', () => box.close())));
 }
 
 // One user: a line that opens to their details, albums and permissions.
@@ -2419,14 +2553,16 @@ function userSection(user, open) {
   const may = { can_suggest: user.can_suggest, can_comment: user.can_comment, can_make_albums: user.can_make_albums, all_photos: user.all_photos };
   const can = [user.can_suggest && 'suggest changes', user.can_comment && 'comment', user.can_make_albums && 'make albums'].filter(Boolean);
   const redraw = () => showUsers(user.id);
-  return h('details.card', { open, 'data-user': user.id }, h('summary', {}, profilePicture(user), h('span', {}, h('strong', {}, user.name), h('span.small.muted', {}, [user.name !== user.username && user.username, !user.active ? 'no access' : `${user.all_photos ? 'all photos' : plural(seen.size, 'album')}, ${can.length ? 'can ' + new Intl.ListFormat('en').format(can) : 'can only look'}`].filter(Boolean).join(', ')))),
+  return h('details.card', { open, 'data-user': user.id }, h('summary', {}, profilePicture(user), h('span', {}, h('strong', {}, user.name), h('span.login', {}, 'Username ', h('strong', {}, user.username)), h('span.small.muted', {}, [!user.active ? 'no access' : `${user.all_photos ? 'all photos' : plural(seen.size, 'album')}, ${can.length ? 'can ' + new Intl.ListFormat('en').format(can) : 'can only look'}`]))),
+    signInSection(user, redraw),
     settingsForm(async () => { await api('PATCH', '/users/' + user.id, { ...fields.value(), ...may, albums: [...seen] }); state.library = await api('GET', '/library'); renderNav(); await redraw(); toast(`Saved ${user.username}.`); }, 'Save',
       h('h3', {}, 'Details'), fields.node,
       h('fieldset', {}, h('legend', {}, 'Photos they can see'), check('All photos', may.all_photos, (on) => { may.all_photos = on; }), h('p.small.muted', {}, 'Every photo, also the ones added later, but not those you deleted. Without this, they see only the photos in your albums that you choose below.')),
       h('fieldset', {}, h('legend', {}, 'Albums they can see'), albums.length ? albums.map((a) => check(albumTitle(a), seen.has(a.id), (on) => (on ? seen.add(a.id) : seen.delete(a.id)))) : h('p.muted', {}, 'There are no albums yet. Make one in the left pane.')),
       h('fieldset', {}, h('legend', {}, 'What they can do there'), check('Suggest dates, places and names', may.can_suggest, (on) => { may.can_suggest = on; }), check('Comment', may.can_comment, (on) => { may.can_comment = on; }), check('Make their own albums', may.can_make_albums, (on) => { may.can_make_albums = on; }), h('p.small.muted', {}, 'You still approve everything before it goes into a photo. Only you and they see the albums they make, until you share one with others.'))),
-    h('.row.access', {}, button('Set a new password', () => ask(`New password for ${user.username}`, 'Password, at least 8 characters', '', 'Save password', async (value) => { await api('PATCH', '/users/' + user.id, { password: value }); toast(`${user.username} has a new password.`); })),
-      button(user.active ? 'Remove access' : 'Give access back', () => attempt(async () => { await api('PATCH', '/users/' + user.id, { active: !user.active }); await redraw(); toast(user.active ? `${user.username} can no longer sign in.` : `${user.username} can sign in again.`); }), user.active ? 'button.danger' : 'button')));
+    h('.row.access', {}, button(user.active ? 'Remove access' : 'Give access back', () => attempt(async () => { await api('PATCH', '/users/' + user.id, { active: !user.active }); await redraw(); toast(user.active ? `${user.username} can no longer sign in.` : `${user.username} can sign in again.`); })),
+      button('Delete user', () => deleteUser(user), 'button.danger'),
+      h('p.small.muted', {}, user.active ? 'Removing access signs them out until you give it back. Deleting is for good.' : 'They cannot sign in until you give access back. Deleting is for good.')));
 }
 
 // Fills in the users, opening the one with this id.
@@ -2437,15 +2573,16 @@ async function showUsers(open) {
 }
 
 function usersSettings() {
-  const username = h('input.field', { id: 'new-username', autocomplete: 'off', autocapitalize: 'none', required: true, maxLength: 100 }), password = h('input.field', { id: 'new-password', autocomplete: 'off', required: true, minLength: 8, maxLength: 200 });
+  const username = h('input.field', { id: 'new-username', autocomplete: 'off', autocapitalize: 'none', required: true, maxLength: 100 }), password = newPasswordBox('First password, at least 8 characters', { id: 'new-password' });
   attempt(showUsers);
   return [h('p.muted', {}, 'Each user signs in with their own username and password, and sees all photos or only the albums you share.'), h('.stack', { id: 'users' }),
     h('section.card', {}, h('h3', {}, 'Add a user'), settingsForm(async (form) => {
-      const { id } = await api('POST', '/users', { username: username.value, password: password.value });
+      const { id } = await api('POST', '/users', { username: username.value, password: password.input.value });
       form.reset();
+      password.reset();
       await showUsers(id);
       return 'Added. Now choose above what they can see.';
-    }, 'Add user', labelled('Username', username), labelled('First password, at least 8 characters', password)))];
+    }, 'Add user', labelled('Username', username), password.node))];
 }
 
 // Whether the graphics card is used, in one line and an explanation.
@@ -2469,7 +2606,16 @@ function systemDetails() {
 
 function systemSettings() {
   wake?.();
-  return [h('section.card', { id: 'system' }, systemDetails()), guessesSection()];
+  return [h('section.card', { id: 'system' }, systemDetails()), mailSection(), guessesSection()];
+}
+
+// Whether links for forgotten passwords go by email.
+function mailSection() {
+  const missing = state.library.mail_missing, readme = h('a', { href: 'https://github.com/ferretfritter/photocollab/blob/main/README.md#forgotten-passwords', target: '_blank', rel: 'noopener' }, 'How to set up email');
+  return h('section.card', {}, h('.spread', {}, h('h3', {}, 'Email for forgotten passwords'), h('strong', {}, missing.length ? 'Not set up' : 'Set up')),
+    missing.length ? h('p', {}, `When someone forgets their password, you see it in the left pane and send them a link yourself. To let PhotoCollab email the link, add ${new Intl.ListFormat('en').format(missing)} to the settings of the app on your server.`)
+      : settingsForm(async () => `Sent to ${(await api('POST', '/mail/test')).to}.`, 'Send me a test email', h('p', {}, 'Users with an email address in their details get the link by email. For the others, you see it in the left pane and send them a link yourself.')),
+    h('p.small.muted', {}, readme));
 }
 
 // Clearing all suggested names, so that people can name faces by hand without them.

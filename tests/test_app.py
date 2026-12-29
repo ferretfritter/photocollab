@@ -1362,6 +1362,113 @@ def test_permissions(site):
     assert site.carol.patch(f"/api/users/{site.users['Ray']}", json={"can_comment": False}).status_code == 403
 
 
+def test_deleting_a_user(site):
+    carol, owner = site.users["Carol"], site.owner
+    owner.patch(f"/api/users/{carol}", json={"email": "c@example.com", "middle_name": "Q"})
+    suggest(site.carol, site.first, "date", SUMMER)
+    suggest(site.carol, site.first, "comment", "At the lake")
+    album = site.carol.post("/api/albums", json={"name": "Mine"}).json()["id"]
+    owner.post(f"/api/users/{carol}/reset")
+    assert site.ray.delete(f"/api/users/{carol}").status_code == 403
+    assert owner.delete("/api/users/1").status_code == 404  # the owner
+    assert owner.delete(f"/api/users/{carol}").status_code == 200
+
+    assert site.carol.get("/api/library").status_code == 401
+    assert site.client(None).post("/api/login", json={"username": "Carol", "password": "long enough"}).status_code == 401
+    assert [user["name"] for user in owner.get("/api/users").json()] == ["Ray"]
+    for method, path, body in (("patch", "", {"active": True, "password": "long enough"}), ("post", "/reset", None), ("delete", "", None)):
+        assert owner.request(method, f"/api/users/{carol}{path}", json=body).status_code == 404
+    waiting = detail(owner, site.first)["suggestions"]
+    assert {(s["by"], s["kind"]) for s in waiting} == {("Carol", "date"), ("Carol", "comment")}
+    assert decide(owner, next(s for s in waiting if s["kind"] == "date")).status_code == 200
+    albums = {a["id"]: a for a in owner.get("/api/library").json()["albums"]}
+    assert albums[album]["by"] == "Carol" and albums[site.album]["users"] == [site.users["Ray"]]
+    with site.app.state.db.read() as con:
+        kept = " ".join(f"{row['before']} {row['after']}" for row in con.execute("SELECT * FROM history WHERE item = 'users'"))
+        assert "c@example.com" not in kept and '"Q"' not in kept and "arol" in kept
+        assert not con.execute("SELECT 1 FROM reset_links").fetchone()
+    # Someone else can have the username, and is another person.
+    again = owner.post("/api/users", json={"username": "carol", "password": "long enough"}).json()["id"]
+    assert again != carol and site.client("carol").get("/api/library").json()["albums"] == []
+
+
+def token_in(text):
+    return text.split("#reset=")[1].split()[0]
+
+
+def test_forgotten_password_goes_through_the_owner(site):
+    carol, visitor = site.users["Carol"], site.client(None)
+    asked = lambda: {user["username"] for user in site.owner.get("/api/users").json() if user["asked"]}
+    known, unknown = (visitor.post("/api/forgot", json={"name": name}) for name in ("Carol", "Caro"))
+    assert (known.status_code, known.content) == (unknown.status_code, unknown.content) == (200, b"null")
+    assert asked() == {"Carol"} and site.owner.get("/api/library").json()["resets"] == 1
+    assert "resets" not in site.ray.get("/api/library").json()
+    assert site.ray.post(f"/api/users/{carol}/reset").status_code == 403
+    old, new = (token_in(site.owner.post(f"/api/users/{carol}/reset").json()["link"]) for _ in range(2))
+    assert asked() == set()
+
+    assert visitor.post("/api/reset/look", json={"token": new}).json() == {"username": "Carol"}
+    assert visitor.post("/api/reset", json={"token": new, "password": "short"}).status_code == 400
+    assert visitor.post("/api/reset", json={"token": new, "password": "brand new one"}).status_code == 200
+    assert visitor.get("/api/me").json()["user"]["username"] == "Carol"
+    assert site.carol.get("/api/library").status_code == 401  # signed out elsewhere
+    site.client("Carol", "brand new one")
+    for token in (old, new, "", "x"):  # each works once, and older ones not after a new password
+        assert visitor.post("/api/reset", json={"token": token, "password": "yet another"}).status_code == 404
+    with site.app.state.db.write() as con:
+        assert new not in str([tuple(row) for row in con.execute("SELECT * FROM history")])
+
+
+def test_reset_links_end(site):
+    carol = site.users["Carol"]
+    make = lambda: token_in(site.owner.post(f"/api/users/{carol}/reset").json()["link"])
+    look = lambda token: site.client(None).post("/api/reset/look", json={"token": token}).status_code
+    token = make()
+    assert look(token) == 200
+    with site.app.state.db.write() as con:
+        con.execute("UPDATE reset_links SET expires_at = ?", (time.time() - 1,))
+    assert look(token) == 404
+    for change in ({"password": "from the owner"}, {"active": False}):
+        token = make()
+        site.owner.patch(f"/api/users/{carol}", json=change)
+        assert look(token) == 404
+    assert site.owner.post(f"/api/users/{carol}/reset").status_code == 400  # has no access
+    site.client(None).post("/api/forgot", json={"name": "carol"})
+    assert site.owner.get("/api/library").json()["resets"] == 0
+
+
+def test_forgotten_password_by_email(site, monkeypatch):
+    mail, sent = site.app.state.mail, []
+    mail.host, mail.sender, mail.address = "smtp.example.com", "photos@example.com", "https://photos.example.com/"
+    monkeypatch.setattr(mail, "send", lambda *message: sent.append(message))
+    site.owner.patch(f"/api/users/{site.users['Carol']}", json={"email": "Carol@example.com"})
+    visitor = site.client(None)
+    for name in ("arol@example.com", "carol@example.co", "%", ""):
+        visitor.post("/api/forgot", json={"name": name})
+    assert not sent
+    # Where the link goes to does not come from the request.
+    assert visitor.post("/api/forgot", json={"name": " carol@example.com "}, headers={"Host": "evil.example"}).status_code == 200
+    ((to, _, text),) = sent
+    assert to == "Carol@example.com" and "https://photos.example.com/#reset=" in text and "evil" not in text
+    assert site.owner.get("/api/library").json()["resets"] == 0
+    assert visitor.post("/api/reset", json={"token": token_in(text), "password": "brand new one"}).status_code == 200
+
+    def broken(*_):
+        raise OSError("no connection")
+
+    monkeypatch.setattr(mail, "send", broken)
+    visitor.post("/api/forgot", json={"name": "Carol"})
+    assert site.owner.get("/api/library").json()["resets"] == 1  # so the owner is told instead
+    assert "no connection" not in visitor.post("/api/forgot", json={"name": "Carol"}).text
+    assert [visitor.post("/api/forgot", json={"name": name}).status_code for name in ("Carol", "carol", "nobody")] == [200, 429, 200]
+
+
+def test_the_owner_can_reset_through_the_log(site, caplog):
+    site.client(None).post("/api/forgot", json={"name": "owner"})
+    assert site.client(None).post("/api/reset", json={"token": token_in(caplog.text), "password": "brand new one"}).status_code == 200
+    site.client("Owner", "brand new one")
+
+
 def test_all_photos_can_be_shared(site):
     carol, hidden = f"/api/users/{site.users['Carol']}", site.ids["again.jpg"]
     site.owner.patch(f"/api/albums/{site.album}", json={"users": []})

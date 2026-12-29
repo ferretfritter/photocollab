@@ -116,8 +116,33 @@ photos, or below them with the fields side by side. Everyone chooses this for th
 
 The owner also gets **Users** there, to add people and choose for each one whether they see all photos or
 only some albums, and whether they can suggest dates, places and names, comment, and make their own albums. Others see someone's first and last
-name, or the username while those are empty. Only that person and the owner see the rest. PhotoCollab does not
-send any email.
+name, or the username while those are empty. Only that person and the owner see the rest.
+
+**Remove access** keeps someone out until you give it back. **Delete user** is for good: their password, email address,
+middle name and picture are deleted, and what they did stays under their name.
+
+### Forgotten passwords
+
+Passwords are kept in a scrambled form that cannot be turned back, so nobody can look one up. With **Forgot password?** on the
+sign-in page, someone enters their exact username or email address to get a link that sets a new password. PhotoCollab
+emails the link if it can. Otherwise the owner sees **Forgot their password** in the left pane, and passes a link on.
+A user who has no email address in their account always goes through the owner.
+
+To let PhotoCollab send the email, add these to the settings of the app on your server and restart it:
+
+| Setting | What it is |
+| --- | --- |
+| `SMTP_HOST` | The mail server, such as `smtp.gmail.com` for Gmail or `smtp.mail.me.com` for iCloud |
+| `SMTP_PORT` | 587 if you leave it out. 465 also works. |
+| `SMTP_USER` | The username for that mail server, usually your whole email address |
+| `SMTP_PASSWORD` | Its password. Gmail and iCloud need an app password, which you make in your Google or Apple account. |
+| `SMTP_FROM` | The address the email comes from. Only needed if it is not the same as `SMTP_USER`. |
+| `APP_ADDRESS` | The address where people open PhotoCollab, such as `https://photos.example.com` |
+
+**System** in the settings of PhotoCollab then has a button to send yourself a test. PhotoCollab sends no other email.
+
+If the owner forgets their own password and email is not set up, **Forgot password?** writes a link for the owner to the log
+of the app, which only someone who manages the server can read.
 
 ## Faces
 

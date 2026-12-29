@@ -2,6 +2,26 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.47 (2026-12-29)
+
+### New
+- **Delete user**, under **Users** in the settings, deletes someone for good. It asks first. They are signed out everywhere,
+  and their password, email address, middle name and picture are deleted. What you approved, their comments, their albums and
+  their changes that still wait for you stay, under their name. Their username can be used again.
+  **Remove access** is still there to keep someone out for a while.
+- **Forgot password?** on the sign-in page. Someone types their exact username or email address, and gets a link to choose a
+  new password. The link goes to the email address of the account if you [set up email](README.md#forgotten-passwords).
+  Otherwise you see **Forgot their password** in the left pane, and send them a link yourself. Links work once and for a
+  limited time, and the page never tells whether an account exists.
+- **Create reset link** in the settings of a user makes such a link at any time, so that you need not know their password.
+- The eye button beside a password shows what you type, wherever you enter one.
+- **Create and copy a strong password** makes a password for someone when you add them or set a new one.
+
+### Changed
+- The username that someone signs in with is now easy to find: it is shown for each user in the list, and at the top when
+  you open them, together with **Set a new password**. A password that is in use cannot be shown, because PhotoCollab only
+  keeps a scrambled form of it that cannot be turned back.
+
 ## 0.9.41 (2026-12-29)
 
 ### New

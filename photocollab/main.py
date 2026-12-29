@@ -4,13 +4,14 @@ import json
 import logging
 import re
 import secrets
+import smtplib
 import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
@@ -18,7 +19,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, dates, history, locate, maps, places, processor, profiles, relatives
+from . import __version__, addresses, auth, background, dates, history, locate, maps, places, processor, profiles, relatives, resets
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
@@ -63,6 +64,18 @@ class Profile(BaseModel):
 
 class OwnProfile(Profile):
     layout: Literal["right", "below"] | None = None
+
+
+class Forgotten(BaseModel):
+    name: str = Field(max_length=254)
+
+
+class ResetToken(BaseModel):
+    token: str = Field(max_length=100)
+
+
+class NewPassword(ResetToken):
+    password: str = Field(max_length=200)
 
 
 class UserChange(Profile):
@@ -265,6 +278,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     lookup = addresses.Lookup("" if config.address_lookup.lower() in ("off", "false", "no", "0") else config.address_lookup)
     locator = locate.Locator(config, db, library, lookup)
     by_address, by_name = auth.Throttle(10), auth.Throttle(50)
+    forgot_by_address, forgot_by_name = auth.Throttle(10), auth.Throttle(3)
+    mail = resets.Mail(config)
     stopping = threading.Event()
 
     def keep_scanning():
@@ -285,7 +300,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         stopping.set()
 
     app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, dependencies=[Depends(recorded)])
-    app.state.locator, app.state.pictures = locator, pictures
+    app.state.locator, app.state.pictures, app.state.mail = locator, pictures, mail
     app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.events, app.state.writer = db, library, finder, contents, events, writer
 
     @app.exception_handler(Refused)
@@ -429,6 +444,54 @@ def create_app(config: Config | None = None) -> FastAPI:
         with db.write() as con:
             sign_in(request, response, con, user["id"])
 
+    @app.post("/api/forgot")
+    def forgot_password(body: Forgotten, request: Request, later: BackgroundTasks):
+        """Start setting a new password. The answer does not tell whether there is such an account."""
+        name, address = body.name.strip().lower(), request.client.host if request.client else ""
+        if not name:
+            raise Refused("Enter your username or email address.")
+        if forgot_by_address.blocked(address) or forgot_by_name.blocked(name):
+            raise HTTPException(429, "Too many tries. Wait fifteen minutes and try again.")
+        forgot_by_address.failed(address)
+        forgot_by_name.failed(name)
+        later.add_task(resets.forgot, db, mail, name)
+
+    def reset_user(con, token: str):
+        user = resets.link_user(con, token)
+        if not user:
+            raise HTTPException(404, "This link does not work any more. Choose Forgot password to get a new one.")
+        return user
+
+    @app.post("/api/reset/look")
+    def look_at_reset(body: ResetToken):
+        with db.read() as con:
+            return {"username": reset_user(con, body.token)["username"]}
+
+    @app.post("/api/reset")
+    def reset_password(body: NewPassword, request: Request, response: Response):
+        with db.read() as con:
+            reset_user(con, body.token)
+        password = new_password(body.password)
+        with db.write() as con:
+            user = reset_user(con, body.token)  # again, because a link works once
+            history.by(user["id"])
+            con.execute("UPDATE users SET password = ? WHERE id = ?", (password, user["id"]))
+            con.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
+            resets.clear(con, user["id"])
+            sign_in(request, response, con, user["id"])
+
+    @app.post("/api/mail/test")
+    def test_mail(user=Depends(owner)):
+        if missing := mail.missing():
+            raise Refused(f"Email is not set up yet. Still needed: {', '.join(missing)}.")
+        if not user["email"]:
+            raise Refused("Enter your own email address under Your profile first.")
+        try:
+            mail.send(user["email"], "PhotoCollab can send email", "This is a test. Links to set a new password can now be sent by email.\n")
+        except (OSError, ValueError, smtplib.SMTPException) as error:
+            raise Refused(f"The email could not be sent: {error}") from error
+        return {"to": user["email"]}
+
     @app.post("/api/logout")
     def logout(request: Request, response: Response):
         with db.write() as con:
@@ -445,6 +508,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         with db.write() as con:
             con.execute("UPDATE users SET password = ? WHERE id = ?", (password, user["id"]))
             con.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
+            resets.clear(con, user["id"])
             sign_in(request, response, con, user["id"])
 
     # ---- profiles --------------------------------------------------------
@@ -490,8 +554,9 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.get("/api/users")
     def users(_=Depends(owner)):
         with db.read() as con:
-            return [{**profiles.details(row), "active": bool(row["active"]), "name": row["name"]} for row in con.execute(
-                f"SELECT *, {profiles.SHOWN_NAME} AS name FROM users WHERE role = 'relative' ORDER BY name COLLATE NOCASE")]
+            return [{**profiles.details(row), "active": bool(row["active"]), "name": row["name"], "asked": row["asked"]} for row in con.execute(
+                f"SELECT *, {profiles.SHOWN_NAME} AS name, (SELECT at FROM reset_asked WHERE user_id = users.id) AS asked FROM users WHERE role = 'relative'"
+                " AND deleted IS NULL ORDER BY name COLLATE NOCASE")]
 
     @app.post("/api/users")
     def add_user(body: Credentials, _=Depends(owner)):
@@ -502,20 +567,46 @@ def create_app(config: Config | None = None) -> FastAPI:
             return {"id": con.execute("INSERT INTO users (username, role, password, created_at)"
                                       " VALUES (?, 'relative', ?, ?)", (name, password, time.time())).lastrowid}
 
+    def find_user(con, user_id: int) -> None:
+        if not con.execute("SELECT 1 FROM users WHERE id = ? AND role = 'relative' AND deleted IS NULL", (user_id,)).fetchone():
+            raise HTTPException(404, "That person was not found.")
+
+    @app.delete("/api/users/{user_id}")
+    def delete_user(user_id: int, _=Depends(owner)):
+        with db.write() as con:
+            find_user(con, user_id)
+            profiles.delete(con, user_id)
+
+    @app.post("/api/users/{user_id}/reset")
+    def make_reset_link(user_id: int, _=Depends(owner)):
+        """A link for the owner to pass on. The page puts its own address in front if the settings have none."""
+        with db.write() as con:
+            find_user(con, user_id)
+            if not con.execute("SELECT active FROM users WHERE id = ?", (user_id,)).fetchone()["active"]:
+                raise Refused("Give them access back first.")
+            con.execute("DELETE FROM reset_asked WHERE user_id = ?", (user_id,))
+            return {"address": mail.address.rstrip("/"), "link": resets.make_link(con, user_id, resets.GIVEN_SECONDS)}
+
+    @app.delete("/api/users/{user_id}/reset")
+    def ignore_reset(user_id: int, _=Depends(owner)):
+        with db.write() as con:
+            find_user(con, user_id)
+            con.execute("DELETE FROM reset_asked WHERE user_id = ?", (user_id,))
+
     @app.patch("/api/users/{user_id}")
     def change_user(user_id: int, body: UserChange, _=Depends(owner)):
         password = new_password(body.password) if body.password is not None else None
         new = profiles.clean(body.model_dump())
         new |= {key: value for key in profiles.PERMISSIONS if (value := getattr(body, key)) is not None}
         with db.write() as con:
-            if not con.execute("SELECT 1 FROM users WHERE id = ? AND role = 'relative'", (user_id,)).fetchone():
-                raise HTTPException(404, "That person was not found.")
+            find_user(con, user_id)
             if password:
                 con.execute("UPDATE users SET password = ? WHERE id = ?", (password, user_id))
             if body.active is not None:
                 con.execute("UPDATE users SET active = ? WHERE id = ?", (body.active, user_id))
             if password or body.active is not None:
                 con.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+                resets.clear(con, user_id)
             profiles.save(con, user_id, new)
             if body.albums is not None:
                 con.execute("DELETE FROM album_users WHERE user_id = ? AND album_id NOT IN (SELECT value FROM json_each(?))",
@@ -575,6 +666,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                 result["deleted"] = con.execute("SELECT count(*) FROM deleted").fetchone()[0]
                 result["quiet"] = con.execute(f"SELECT count(*) FROM faces WHERE quiet AND {UNNAMED}").fetchone()[0]
                 result["scan"] = library.status
+                result["resets"] = con.execute("SELECT count(*) FROM reset_asked").fetchone()[0]
+                result["mail_missing"] = mail.missing()
                 result["claude"] = bool(locator.key)
                 result["failed"], result["version"] = library.failed(con), __version__
                 result["gpu_image"] = processor.made_for_gpu()

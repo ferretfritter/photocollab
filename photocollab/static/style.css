@@ -45,6 +45,12 @@ button { cursor: pointer; }
 .link:hover { text-decoration: underline; }
 a.link { text-decoration: none; }
 .field { width: 100%; min-height: 42px; padding: 8px 10px; border: 1px solid var(--edge); border-radius: 8px; background: var(--paper); font-size: 16px; }
+.secret { position: relative; }
+.secret .field { padding-right: 50px; }
+.eye { position: absolute; top: 1px; right: 1px; bottom: 1px; display: grid; place-items: center; width: 44px; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--muted); }
+.eye:hover { color: var(--ink); background: var(--soft); }
+.eye svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.login { overflow-wrap: anywhere; }
 textarea.field { resize: vertical; }
 label { font-size: 14px; }
 .error { color: var(--red); }
@@ -309,7 +315,9 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 dialog li, .check { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 44px; font-size: 15px; }
 dialog .steps { margin: 0; padding-left: 22px; }
 dialog .steps li { display: list-item; min-height: 0; margin-bottom: 8px; }
-dialog ul { margin: 0; padding: 0; list-style: none; }
+dialog .stays { padding-left: 22px; list-style: disc; }
+dialog .stays li { display: list-item; min-height: 0; margin-bottom: 6px; }
+dialog ul:not(.stays) { margin: 0; padding: 0; list-style: none; }
 .check input { width: 20px; height: 20px; accent-color: var(--link); }
 #toast:not(:empty) { position: fixed; left: 50%; bottom: 20px; z-index: 9; transform: translateX(-50%); display: flex; align-items: center; gap: 14px; width: max-content; max-width: calc(100vw - 32px); padding: 8px 12px 8px 18px; border-radius: 10px; background: var(--bubble); color: #fff; }
 #toast span { overflow-wrap: anywhere; }
@@ -357,6 +365,11 @@ dialog ul { margin: 0; padding: 0; list-style: none; }
 .settings details[open] summary::after { transform: rotate(-135deg); }
 .settings summary:hover { background: var(--tint); }
 .settings details form { padding: 6px 20px 20px; }
+.settings summary .login { display: block; }
+.settings summary .login strong { display: inline; }
+.settings .signs-in { padding: 6px 20px 18px; }
+.signs-in .login { font-size: 17px; line-height: 1.2; }
+.asked-reset { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: 8px; background: var(--peach); }
 .settings .access { padding: 14px 20px; border-top: 1px solid var(--line); }
 fieldset { margin: 0; padding: 0; border: 0; }
 legend { padding: 0; font-size: 17px; font-weight: 600; }
