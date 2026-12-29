@@ -714,7 +714,7 @@ def test_problems_do_not_stop_the_search(site, monkeypatch):
 
 def test_a_database_from_before_faces_still_opens(site, tmp_path):
     site.owner.post("/api/photos/change", json={"ids": [site.ids[1]], "add_person": "Mary"})
-    suggest(site.carol, site.ids[1], "comment", "hello")
+    suggest(site.carol, site.ids[1], "description", "hello")
     with sqlite3.connect(tmp_path / "data/photocollab.db") as con:
         con.execute("ALTER TABLE suggestions RENAME TO old")
         con.execute("CREATE TABLE suggestions AS SELECT id, photo_id, user_id, kind, value, status, created_at FROM old")

@@ -748,6 +748,28 @@ class Library:
                 "details": metadata.person_entries(self.details_of(con, photo_id), known["people_found"]),
                 "faces": self.named_faces(con, photo_id), "size": (photo["width"], photo["height"]), "regions": known["regions_found"]}
 
+    def file_to_give(self, photo_id: int, path: str) -> Path:
+        """The photo's file for someone who is not the owner: without the notes about people, which only the owner sees.
+        All else is the same, and the photo itself is not touched."""
+        file = self.config.library / path
+        with self.db.read() as con:
+            noted = any(person["description"] or person["links"] for person in self.details_of(con, photo_id))
+            written = con.execute("SELECT NOT unwritten FROM photos WHERE id = ?", (photo_id,)).fetchone()
+        if not noted and written and written[0]:
+            return file
+        times = file.stat()
+        target = self._cache_path(photo_id, "given").with_suffix(file.suffix)
+        if not target.exists() or target.stat().st_mtime_ns != times.st_mtime_ns:
+            partial = target.with_name(f"{target.stem}-{threading.get_ident()}.tmp")
+            try:
+                shutil.copyfile(file, partial)
+                metadata.without_notes(partial)
+                os.utime(partial, ns=(times.st_atime_ns, times.st_mtime_ns))  # also lets a download go on after a break
+                os.replace(partial, target)
+            finally:
+                partial.unlink(missing_ok=True)
+        return target
+
     def write_file(self, photo_id: int) -> None:
         """Bring the file of a photo marked `unwritten` up to date. The slow part is done without keeping others from
         making changes. If this photo is changed meanwhile, it stays marked, to be written again."""
@@ -824,7 +846,9 @@ class Library:
         history.about(change["action_id"])
         before = json.loads(change["before"])
         for suggestion_id, (status, value) in before["suggestions"].items():
-            con.execute("UPDATE suggestions SET status = ?, value = ? WHERE id = ?", (status, value, suggestion_id))
+            # A later suggestion can have the number of one that was withdrawn, or of an old comment.
+            con.execute("UPDATE suggestions SET status = ?, value = ? WHERE id = ? AND photo_id = ? AND created_at <= ?",
+                        (status, value, suggestion_id, change["photo_id"], change["created_at"]))
         keys = ("date", "source", "description", "people", "location", "found", "regions", "faces")  # older changes do not have the last ones
         self.update(con, change["photo_id"], **{key: before[key] for key in keys if key in before})
         was, now = [tuple(reject) for reject in before.get("rejects", [])], [tuple(row) for row in con.execute(

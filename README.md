@@ -1,7 +1,7 @@
 # PhotoCollab
 
-Label and date old family photos together. The people you invite sign in, add comments, dates
-("summer 1978" is fine), places and names. The owner approves, edits or disapproves each
+Label and date old family photos together. The people you invite sign in, add dates
+("summer 1978" is fine), places, names and descriptions, and talk about the photos. The owner approves, edits or disapproves each
 suggestion, and approved ones are written into the photo files.
 
 The originals are never changed. PhotoCollab reads them from a read-only folder and
@@ -57,8 +57,12 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
 
 - New photos are copied in at startup, every hour, and with **Check for new photos**.
   Exact duplicates are skipped.
-- Users other than the owner see only albums shared with them. Use **Select** to put photos into an album,
-  then **Album settings** to choose who sees it.
+- Users other than the owner see only what is shared with them. Use **Select** to put photos into an album,
+  then **Album settings** to choose who sees it. To share every photo with someone, also the ones added later, tick
+  **All photos** for them under **Users** in the settings.
+- Users can make their own albums from photos they can see: **Select**, then **New album**. The owner sees these too, and
+  can show them to others. An album that a user made never gives anyone a photo that is not shared with them. When
+  its maker changes it, the others do not see it until the owner saves its **Album settings** again.
 - To choose several photos, hold Command on a Mac, or Ctrl on Windows and Linux, and click them. With Shift, a click
   chooses everything in between. **Select** does the same without a key.
 - While photos are selected, the details show what can be changed in all of them together: date, place, people, album
@@ -69,6 +73,8 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
   photo. Each browser remembers it.
 - The owner can drag a photo out of the browser to the desktop or a folder, which saves the full-size file. In Safari and
   Firefox, let the pointer rest on the photo for a moment first. An enlarged photo has to be zoomed out with **Fit**. **Download photo** in the details does the same.
+- Everyone can use **Download photo**, for the photos they may see. It always gives the full-quality file. For other users
+  the notes about people are left out of it.
 - Below an enlarged photo is a bar to zoom in. **100%** shows every pixel, and **Fit** the whole photo. While the photo is
   larger than its room, drag it with the mouse to move around. A double click or a pinch on a trackpad also zooms.
 - **Changes to review** holds every photo with a suggestion. Each change can be undone
@@ -108,10 +114,20 @@ square, and nothing else in the uploaded file is kept.
 **Photo details** there chooses where the date, place, people and comments of a photo are shown: to the right of the
 photos, or below them with the fields side by side. Everyone chooses this for themselves.
 
-The owner also gets **Users** there, to add people and choose for each one which albums they see, whether
-they can suggest dates, places and names, and whether they can comment. Others see someone's first and last
+The owner also gets **Users** there, to add people and choose for each one whether they see all photos or
+only some albums, and whether they can suggest dates, places, names and descriptions, comment, and make their own albums. Others see someone's first and last
 name, or the username while those are empty. Only that person and the owner see the rest. PhotoCollab does not
 send any email.
+
+## Descriptions and comments
+
+The **description** of a photo is written into its file. The owner edits it, and users can suggest one, which replaces it
+once the owner approves.
+
+**Comments** are a conversation about one photo, like text messages. Everyone who can see the photo can read them. They
+show at once and are never written into a file. An album has comments too, and **details** that describe it: open the album
+and press **Details and comments**. The number on the account button says how many comments are new, and the
+**Comments** page has every photo that people talked about.
 
 ## Faces
 

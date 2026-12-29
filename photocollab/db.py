@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS users (
   password TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL,
   first_name TEXT NOT NULL DEFAULT '', middle_name TEXT NOT NULL DEFAULT '', last_name TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL DEFAULT '', picture TEXT,
-  can_suggest INTEGER NOT NULL DEFAULT 1, can_comment INTEGER NOT NULL DEFAULT 1);
+  can_suggest INTEGER NOT NULL DEFAULT 1, can_comment INTEGER NOT NULL DEFAULT 1,
+  can_make_albums INTEGER NOT NULL DEFAULT 1, all_photos INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS user_pictures (
   user_id INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE, image BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
@@ -47,8 +48,11 @@ CREATE TABLE IF NOT EXISTS family (
   person_id INTEGER NOT NULL REFERENCES people ON DELETE CASCADE, other_id INTEGER NOT NULL REFERENCES people ON DELETE CASCADE,
   kind TEXT NOT NULL, PRIMARY KEY (person_id, other_id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS family_other ON family (other_id);
+-- An album with a `user_id` was made by that user. It never gives anyone a photo that is not shared with them. When its
+-- maker changes it, it is not `approved` until the owner saves its settings, and others do not see it meanwhile.
 CREATE TABLE IF NOT EXISTS albums (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, created_at REAL NOT NULL);
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE, created_at REAL NOT NULL, details TEXT NOT NULL DEFAULT '',
+  user_id INTEGER REFERENCES users, approved INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS album_photos (
   album_id INTEGER NOT NULL REFERENCES albums ON DELETE CASCADE,
   photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE, PRIMARY KEY (album_id, photo_id));
@@ -62,6 +66,19 @@ CREATE TABLE IF NOT EXISTS suggestions (
   value TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'declined', 'note')),
   created_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS suggestions_photo ON suggestions (photo_id, status);
+-- What people say to each other about a photo or an album; see comments.py. No number is used twice, so that `last` in
+-- `comment_reads`, the newest comment that a user has seen there, stays right after one is deleted.
+CREATE TABLE IF NOT EXISTS comments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, photo_id INTEGER REFERENCES photos ON DELETE CASCADE,
+  album_id INTEGER REFERENCES albums ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users, text TEXT NOT NULL,
+  created_at REAL NOT NULL, reply_to INTEGER REFERENCES comments ON DELETE SET NULL,
+  CHECK ((photo_id IS NULL) != (album_id IS NULL)));
+CREATE INDEX IF NOT EXISTS comments_photo ON comments (photo_id);
+CREATE INDEX IF NOT EXISTS comments_album ON comments (album_id);
+CREATE INDEX IF NOT EXISTS comments_reply ON comments (reply_to);
+CREATE TABLE IF NOT EXISTS comment_reads (
+  user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, place TEXT NOT NULL, place_id INTEGER NOT NULL,
+  last INTEGER NOT NULL, PRIMARY KEY (user_id, place, place_id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS changes (
   id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
   before TEXT NOT NULL, created_at REAL NOT NULL);
@@ -105,10 +122,12 @@ CREATE INDEX IF NOT EXISTS faces_person ON faces (person_id);
 # Columns added to tables that older versions already made.
 ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "email"), "TEXT NOT NULL DEFAULT ''"),
                    "picture": "TEXT",  # changes with each new picture, so that browsers fetch it
-                   **dict.fromkeys(("can_suggest", "can_comment"), "INTEGER NOT NULL DEFAULT 1"),
+                   **dict.fromkeys(("can_suggest", "can_comment", "can_make_albums"), "INTEGER NOT NULL DEFAULT 1"),
+                   "all_photos": "INTEGER NOT NULL DEFAULT 0",  # sees every photo, not only those in shared albums
                    "layout": "TEXT NOT NULL DEFAULT 'right'"},  # where a photo's details are: right or below
          "suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL",
                          "everywhere": "INTEGER NOT NULL DEFAULT 0"},
+         "albums": {"details": "TEXT NOT NULL DEFAULT ''"},
          "faces": dict.fromkeys(("unseen", "quiet"), "INTEGER NOT NULL DEFAULT 0"),
          **dict.fromkeys(("changes", "tasks"), {"action_id": "INTEGER"}),  # see history.py
          "task_items": {"details": "TEXT", "failed_at": "REAL"},  # the error itself, and when it happened
@@ -132,6 +151,7 @@ class Database:
     @staticmethod
     def _migrate(con) -> None:
         """Bring a database made by an earlier version up to date."""
+        con.execute("PRAGMA foreign_keys = OFF")  # or replacing the table of albums would empty them
         con.execute("BEGIN IMMEDIATE")
         try:
             boxes = False
@@ -150,6 +170,22 @@ class Database:
                 con.execute("DROP TABLE suggestions")
                 con.execute("ALTER TABLE suggestions_new RENAME TO suggestions")
                 con.execute("CREATE INDEX suggestions_photo ON suggestions (photo_id, status)")
+            # Comments used to be suggestions. What the owner had not seen yet is still new, and everything else was read.
+            con.execute("INSERT INTO comments (photo_id, user_id, text, created_at) SELECT photo_id, user_id, json_extract(value, '$'),"
+                        " created_at FROM suggestions WHERE kind = 'comment' ORDER BY id")
+            con.execute("INSERT OR IGNORE INTO comment_reads SELECT users.id, 'photo', photo_id, max(comments.id) FROM comments, users"
+                        " WHERE photo_id IN (SELECT photo_id FROM suggestions WHERE kind = 'comment') AND (role != 'owner' OR photo_id"
+                        " NOT IN (SELECT photo_id FROM suggestions WHERE kind = 'comment' AND status = 'pending'))"
+                        " GROUP BY users.id, photo_id")
+            con.execute("DELETE FROM suggestions WHERE kind = 'comment'")
+            made = con.execute("SELECT sql FROM sqlite_master WHERE name = 'albums'").fetchone()["sql"]
+            if "UNIQUE" in made:  # two users may each have an album with the same name
+                con.execute("CREATE TABLE albums_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE,"
+                            " created_at REAL NOT NULL, details TEXT NOT NULL DEFAULT '', user_id INTEGER REFERENCES users, approved INTEGER NOT NULL DEFAULT 1)")
+                con.execute("INSERT INTO albums_new (id, name, created_at, details) SELECT id, name, created_at, details FROM albums")
+                con.execute("DROP TABLE albums")
+                con.execute("ALTER TABLE albums_new RENAME TO albums")
+            con.execute("CREATE UNIQUE INDEX IF NOT EXISTS albums_name ON albums (ifnull(user_id, 0), name)")
             if boxes:
                 con.execute("UPDATE photos SET unwritten = 1 WHERE id IN"
                             " (SELECT photo_id FROM faces WHERE person_id IS NOT NULL AND NOT hidden)")
