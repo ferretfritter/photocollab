@@ -111,6 +111,10 @@ class Comment(BaseModel):
     reply_to: int | None = None
 
 
+class NewText(BaseModel):
+    text: str
+
+
 class Seen(BaseModel):
     last: int
 
@@ -1518,11 +1522,22 @@ def create_app(config: Config | None = None) -> FastAPI:
             talk_about(con, user, place, place_id)
             comments.seen(con, place, place_id, user["id"], body.last)
 
+    @app.patch("/api/comments/{comment_id}")
+    def edit_comment(comment_id: int, body: NewText, user=Depends(signed_in)):
+        """Only the person who wrote it can change what it says. The owner can only remove it."""
+        may_comment(user)
+        with db.write() as con:
+            said = con.execute("SELECT photo_id, album_id FROM comments WHERE id = ? AND user_id = ?", (comment_id, user["id"])).fetchone()
+            if not said:
+                raise HTTPException(404, "That comment was deleted.")
+            talk_about(con, user, "photo" if said["photo_id"] else "album", said["photo_id"] or said["album_id"])
+            comments.edit(con, comment_id, body.text)
+
     @app.delete("/api/comments/{comment_id}")
     def delete_comment(comment_id: int, user=Depends(signed_in)):
-        """People can take back what they said themselves."""
+        """People can take back what they said themselves, and the owner can remove what anyone said."""
         with db.write() as con:
-            if not con.execute("DELETE FROM comments WHERE id = ? AND user_id = ?", (comment_id, user["id"])).rowcount:
+            if not con.execute("DELETE FROM comments WHERE id = ? AND (user_id = ? OR ?)", (comment_id, user["id"], user["role"] == "owner")).rowcount:
                 raise HTTPException(404, "That comment was already deleted.")
 
     # ---- the owner's own changes -----------------------------------------

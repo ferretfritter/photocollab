@@ -2,6 +2,18 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.53 (2026-12-29)
+
+### New
+- You can **edit** your own comments on photos and albums. An edited comment says so.
+- The owner can **delete** anyone's comments. Everyone can still delete their own.
+- The **comments section can be closed** to save space, with a click on its heading. Closed, it still shows how many comments
+  there are and how many are new. The browser remembers it.
+
+### Changed
+- Deleting a comment asks for confirmation first.
+- **Download** under a photo is now called **Download Full Quality**.
+
 ## 0.9.52 (2026-12-29)
 
 ### Changed

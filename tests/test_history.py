@@ -92,7 +92,11 @@ def steps(site):
     yield "withdraw", carol, lambda: do(site, carol, "delete", f"suggestions/{last(site, 'suggestions')}")
     yield "add_comment", carol, lambda: do(site, carol, "post", f"photos/{two}/comments", {"text": "Who is this?"})
     yield "add_comment", owner, lambda: do(site, owner, "post", f"photos/{two}/comments", {"text": "Jun", "reply_to": last(site, "comments")})
-    yield "delete_comment", carol, lambda: do(site, carol, "delete", f"comments/{last(site, 'comments') - 1}")
+    yield "edit_comment", owner, lambda: do(site, owner, "patch", f"comments/{last(site, 'comments')}", {"text": "June"})
+    yield "edit_comment", carol, lambda: do(site, carol, "patch", f"comments/{last(site, 'comments') - 1}", {"text": "Who are they?"})
+    yield "delete_comment", owner, lambda: do(site, owner, "delete", f"comments/{last(site, 'comments') - 1}")
+    yield "add_comment", carol, lambda: do(site, carol, "post", f"photos/{two}/comments", {"text": "Thanks"})
+    yield "delete_comment", carol, lambda: do(site, carol, "delete", f"comments/{last(site, 'comments')}")
     yield "download", carol, lambda: carol.get(f"/api/photos/{one}/file").raise_for_status()
     face = lambda photo, at=0: faces(owner, photo)[at]["id"]
     yield "suggest", carol, lambda: do(site, carol, "post", f"photos/{two}/suggestions/person", {"value": "Jun", "face": face(two, 1)})

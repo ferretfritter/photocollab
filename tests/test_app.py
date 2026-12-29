@@ -1694,6 +1694,28 @@ def test_comments_are_a_conversation_that_never_goes_into_the_file(site):
     assert site.owner.get("/api/users/1/comments").status_code == 404
 
 
+def test_people_edit_their_own_comments_and_the_owner_removes_any(site):
+    said, reply = comment(site.carol, site.first, "At the lkae").json()["id"], comment(site.owner, site.first, "Yes").json()["id"]
+    site.owner.post(f"/api/photos/{site.first}/comments/seen", json={"last": reply})
+    edit = lambda client, number, text: client.patch(f"/api/comments/{number}", json={"text": text}).status_code
+    assert edit(site.carol, said, " At the lake ") == 200
+    first, second = detail(site.owner, site.first)["comments"]
+    assert first["text"] == "At the lake" and first["edited"] and not first["new"] and not second["edited"]
+    assert edit(site.owner, said, "x") == edit(site.carol, reply, "x") == 404  # not theirs, also not for the owner
+    assert edit(site.carol, said, "  ") == 400
+    assert edit(site.owner, reply, "Yes") == 200 and not detail(site.owner, site.first)["comments"][1]["edited"]  # the same
+
+    carol = next(user["id"] for user in site.owner.get("/api/users").json() if user["username"].lower() == "carol")
+    site.owner.patch(f"/api/users/{carol}", json={"can_comment": False})
+    assert edit(site.carol, said, "x") == 403
+    site.owner.patch(f"/api/users/{carol}", json={"can_comment": True, "albums": []})
+    assert edit(site.carol, said, "x") == 404  # they no longer see the photo
+
+    assert site.carol.delete(f"/api/comments/{reply}").status_code == 404
+    assert site.owner.delete(f"/api/comments/{said}").status_code == 200
+    assert [c["text"] for c in detail(site.owner, site.first)["comments"]] == ["Yes"]
+
+
 def test_undo_leaves_comments_alone(site):
     change = site.owner.post("/api/photos/change", json={"ids": [site.first], "description": "Dock"}).json()["changes"][0]
     comment(site.carol, site.first, "Nice")

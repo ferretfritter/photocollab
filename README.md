@@ -72,8 +72,8 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
   photo or let go of it. Drag the line between them to change the size, or double-click it to fit the details to the
   photo. Each browser remembers it.
 - The owner can drag a photo out of the browser to the desktop or a folder, which saves the full-size file. In Safari and
-  Firefox, let the pointer rest on the photo for a moment first. An enlarged photo has to be zoomed out with **Fit**. **Download photo** in the details does the same.
-- Everyone can use **Download photo**, for the photos they may see. It always gives the full-quality file. For other users
+  Firefox, let the pointer rest on the photo for a moment first. An enlarged photo has to be zoomed out with **Fit**. **Download Full Quality** in the details does the same.
+- Everyone can use **Download Full Quality**, for the photos they may see. It always gives the full-quality file. For other users
   the notes about people are left out of it.
 - Below an enlarged photo is a bar to zoom in. **100%** shows every pixel, and **Fit** the whole photo. While the photo is
   larger than its room, drag it with the mouse to move around. A double click or a pinch on a trackpad also zooms.
@@ -178,7 +178,8 @@ once the owner approves.
 **Comments** are a conversation about one photo, like text messages. Everyone who can see the photo can read them. They
 show at once and are never written into a file. An album has comments too, and **details** that describe it: open the album
 and press **Details and comments**. The number on the account button says how many comments are new, and the
-**Comments** page has every photo that people talked about.
+**Comments** page has every photo that people talked about. You can edit or delete your own comments, and the owner can
+delete anyone's. Click the heading **Comments** to close the section and save space.
 
 ## Faces
 
