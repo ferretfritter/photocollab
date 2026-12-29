@@ -17,7 +17,7 @@ from photocollab import metadata, models
 from photocollab.config import Config
 from photocollab.faces import SURE, Engine, Face, FaceFinder
 from photocollab.main import create_app
-from tests.test_app import HEADERS, decide, detail, make_photo, suggest, tags
+from tests.test_app import HEADERS, decide, detail, make_photo, suggest, tag, tags
 
 MODELS = Path(__file__).parent.parent / "models"
 SAMPLES = Path(__file__).parent / "faces"  # official NASA and White House portraits, both in the public domain
@@ -87,7 +87,7 @@ def undo_task(site, task):
 
 
 def test_naming_a_face_names_it_everywhere_and_can_be_undone(site):
-    site.owner.post("/api/photos/change", json={"ids": [site.ids[2]], "add_person": "Mary"})  # tagged before faces existed
+    tag(site.app.state, site.ids[2], "Mary")  # tagged before faces existed
     site.finder.look()
     assert detail(site.owner, site.ids[2])["people"] == ["Mary"]
     listed = site.owner.get("/api/faces").json()
@@ -326,7 +326,7 @@ def test_clearing_all_suggested_names(site):
     site.finder.look()
     ids = site.ids
     name(site, faces(site.owner, ids[1])[0], "Mary")  # also names her in photo 2 by itself
-    site.owner.post("/api/photos/change", json={"ids": [ids[5]], "add_person": "Bob"})  # the only face there may be Bob
+    tag(site.app.state, ids[5], "Bob")  # the only face there may be Bob
     face = lambda shade: faces(site.owner, ids[shade])[0]
     guessed = lambda: set(site.owner.get("/api/faces/photos", params={"guesses": True}).json()["ids"])
     listed = lambda: {f["guess"] for f in site.owner.get("/api/faces").json()["faces"]} - {None}
@@ -713,7 +713,7 @@ def test_problems_do_not_stop_the_search(site, monkeypatch):
 
 
 def test_a_database_from_before_faces_still_opens(site, tmp_path):
-    site.owner.post("/api/photos/change", json={"ids": [site.ids[1]], "add_person": "Mary"})
+    tag(site.app.state, site.ids[1], "Mary")
     suggest(site.carol, site.ids[1], "description", "hello")
     with sqlite3.connect(tmp_path / "data/photocollab.db") as con:
         con.execute("ALTER TABLE suggestions RENAME TO old")
@@ -863,7 +863,7 @@ def test_boxes_follow_the_names_of_faces(site):
     only = lambda face, who: site.owner.post(f"/api/faces/{face['id']}/name", json={"name": who, "only": True}).json()["changes"]
     undo = lambda changes: site.owner.post("/api/undo", json={"ids": changes})
     assert regions(two) is None
-    site.owner.post("/api/photos/change", json={"ids": [site.ids[2]], "add_person": "Mary"})
+    tag(site.app.state, site.ids[2], "Mary")
     assert regions(two) is None  # it is not known which of the faces is Mary
     change = only(first, "Mary")  # who was tagged already
     write_waiting(site)

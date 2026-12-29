@@ -28,7 +28,7 @@ ACTIONS = {
     "forgot_password": "Asked for a new password without signing in", "make_reset_link": "Made a link to set a new password",
     "ignore_reset": "Ignored that someone asked for a new password", "reset_password": "Set a new password with a link",
     "suggest": "Changed something about a photo", "withdraw": "Took back a change to a photo",
-    "add_comment": "Wrote a comment", "delete_comment": "Deleted their comment",
+    "add_comment": "Wrote a comment", "edit_comment": "Edited their comment", "delete_comment": "Deleted a comment",
     "decide": "Approved or ignored a change", "approve_all": "Approved the changes to a photo",
     "change_photos": "Changed photos", "change_many": "Changed many photos", "undo": "Undid a change",
     "tend_task": "Undid, stopped, tried again or closed a change of many photos",
@@ -54,7 +54,7 @@ BY_ITSELF = {"import": "Copied in photos and read their files", "faces": "Found 
 
 # The tables whose changes are kept, with the columns that are not: those that follow from others, and technical ones.
 KEPT = {"users": {"created_at"}, "people": set(), "photo_people": set(), "family": set(), "albums": {"created_at"},
-        "album_photos": set(), "album_users": set(), "suggestions": set(), "album_changes": set(), "comments": set(), "deleted": set(),
+        "album_photos": set(), "album_users": set(), "suggestions": set(), "album_changes": set(), "comments": {"edited_at"}, "deleted": set(),
         "face_rejects": set(), "event_answers": set(),
         "chats": {"created_at"}, "chat_users": {"read_id"}, "chat_messages": {"at"},
         "photos": {"sha256", "name", "width", "height", "date_label", "taken", "year", "added_at", "modified_at", "location_label",
@@ -218,6 +218,13 @@ def forget_user(con, user_id: int) -> None:
     """After a user was deleted, keep who did what and when, but not the details that only they and the owner saw."""
     con.execute("UPDATE history SET before = json_remove(before, '$.email', '$.middle_name'),"
                 " after = json_remove(after, '$.email', '$.middle_name') WHERE item = 'users' AND row_id = ?", (user_id,))
+
+
+def forget_comments(con, user_id: int) -> None:
+    """After all comments of a user were deleted for good, keep where and when they wrote, but not the words."""
+    con.execute("UPDATE history SET before = json_remove(before, '$.text'), after = json_remove(after, '$.text')"
+                " WHERE item = 'comments' AND row_id IN (SELECT row_id FROM history WHERE item = 'comments'"
+                " AND ? IN (json_extract(before, '$.user_id'), json_extract(after, '$.user_id')))", (user_id,))
 
 
 def forget_photo(con, photo_id: int) -> None:

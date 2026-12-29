@@ -427,7 +427,7 @@ function buildShell() {
 // ---- dragging a photo to the computer --------------------------------------
 
 // Dragging a picture out of the page saves the photo's own file, not the small copy that is shown. Some browsers have to
-// load that file first, which is a lot for the internet connection, so other users have Download photo for it.
+// load that file first, which is a lot for the internet connection, so other users have Download Full Quality for it.
 const asFile = (photo) => isOwner() && !onDeleted() && !photo.deleted && { 'data-file': `/api/photos/${photo.id}/file/${encodeURIComponent(photo.name)}`, 'data-filename': photo.name };
 
 // Chrome and browsers made from it fetch the file when it is dropped. Safari and Firefox can only save the picture that
@@ -475,7 +475,7 @@ document.addEventListener('dragstart', (event) => {
     event.dataTransfer.effectAllowed = 'copy';
   } else if (resting?.image !== image || resting.state !== 'ready') { // better than saving the small copy
     event.preventDefault();
-    toast(resting?.image === image && resting.state === 'failed' ? 'This browser cannot drag this photo. Use Download photo in its details.' : 'The full photo is still loading. Try again in a moment.');
+    toast(resting?.image === image && resting.state === 'failed' ? 'This browser cannot drag this photo. Use Download Full Quality in its details.' : 'The full photo is still loading. Try again in a moment.');
   }
 });
 
@@ -1552,7 +1552,6 @@ function selectedDetails() {
   if (!isOwner()) return [top, h('.fields', {}, albumPart)];
   return [top, h('.fields', {},
     section('Date taken', button('Set date', () => bulkDate(ids, given, start))),
-    section('People', button('Tag person', () => bulkPerson(ids, given))),
     section('Place', button('Set place', () => bulkPlace(ids, given)), button('Remove place', (e) => removePlaces(ids, given, e.target))),
     albumPart,
     section('Delete', button(`Delete ${many}`, () => deleteDialog(count, async () => done(...await deletePhotos(ids))), 'button.danger')))];
@@ -2219,7 +2218,7 @@ function renderDetails() {
     h('.photo', {}, button('Back to photos', () => pane.classList.remove('open'), 'button.phone'),
       withFaces(photo, h('img', { src: `/api/photos/${photo.id}/image`, ...asFile(photo), width: photo.width, height: photo.height, style: 'width: auto; height: auto', alt: photo.description || photo.name })),
       h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), photo.deleted && button('Enlarge', () => showBig(photo.id), 'link')),
-      !photo.deleted && h('.row', { style: 'gap: 0 18px' }, button('Enlarge', () => showBig(photo.id), 'link'), !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'), boxesButton(photo, 'link'), h('a.link', { href: `/api/photos/${photo.id}/file`, download: photo.name }, 'Download'))),
+      !photo.deleted && h('.row', { style: 'gap: 0 18px' }, button('Enlarge', () => showBig(photo.id), 'link'), !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'), boxesButton(photo, 'link'), h('a.link', { href: `/api/photos/${photo.id}/file`, download: photo.name }, 'Download Full Quality'))),
     ...(photo.deleted ? [problems, deletedSection(photo)].filter(Boolean) : [
     h('.fields', {}, fileSection(photo), problems, isOwner() && pending.length > 0 && reviewSection(photo, pending), h('.column', {}, dateSection(photo, pending), peopleSection(photo, pending)), placeSection(photo, pending), h('.column', {}, descriptionSection(photo, pending), talkSection('photo', photo)), isOwner() && h('.column', {}, sourceSection(photo), deleteSection(photo)))])]);
   // A map of the same spot moves along, where the browser can do that, so that it does not load again after every change.
@@ -2246,7 +2245,7 @@ const wouldFile = (photo) => async (value) => 'Files as ' + (await api('POST', `
 function reviewSection(photo, pending) {
   const others = (s) => (photo.faces.find((f) => f.id === s.face && !f.name)?.photos ?? 1) - 1;
   const decide = (s, approve, value) => act(() => api('POST', `/suggestions/${s.id}/decide`, { approve, value }), (r) => (approve
-    ? s.kind === 'date' || s.kind === 'age' ? `Approved. Saved as ${r.path}.` : s.kind === 'location' ? (value ?? s.value ? 'Approved. The place is saved to the photo.' : 'Approved. The place was removed.') : s.kind === 'person' ? 'Approved. The person is tagged in the photo.' : 'Approved. The description is saved to the photo.'
+    ? s.kind === 'date' || s.kind === 'age' ? `Approved. Saved as ${r.path}.` : s.kind === 'location' ? (value ?? s.value ? 'Approved. The place is saved to the photo.' : 'Approved. The place was removed.') : s.kind === 'person' ? 'Approved. The name is saved to the photo.' : 'Approved. The description is saved to the photo.'
     : 'Ignored. The photo was not changed.'));
   const card = (s) => {
     const head = h('p.small.muted.row', {}, s.face && faceImage(s.face), `${s.by} ${{ date: 'set the date', age: 'said how old someone is', location: s.value ? 'set the place' : 'removed the place', person: 'tagged a person', description: 'wrote a description' }[s.kind]}`);
@@ -2416,19 +2415,20 @@ function personCard(photo, name) {
     button(`See all photos of ${name} (${person.count.toLocaleString()})`, () => go('person', person.id), 'link', { style: 'align-self: flex-start' }));
 }
 
+// People are only named by their faces, so for a face that was not found this opens the photo to draw a frame there.
+const drawInBig = async () => { await showBig(state.photo.id); $('.big .missing button')?.click(); };
+
 function peopleSection(photo, pending) {
-  const input = state.edit?.person && nameInput({ id: 'person', required: true });
-  const save = (event) => { event.preventDefault(); return isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], add_person: input.value }), 'Saved to the photo.') : act(() => api('POST', `/photos/${photo.id}/suggestions/person`, { value: input.value }), SAVED); };
   const faceOf = (name) => photo.faces.find((f) => f.name === name), facesOf = (name) => photo.faces.filter((f) => f.name === name).map((f) => f.id).join(' '), unnamed = photo.faces.filter((f) => !f.name && maySuggest()), chosen = unnamed.find((f) => f.id === state.edit?.face);
-  if (input || chosen) setTimeout(() => (input || $('#face-name'))?.focus());
+  if (chosen) setTimeout(() => $('#face-name')?.focus());
   return h('section', {}, h('h3', {}, 'People'),
     h('.row', {}, photo.people.map((name) => h('span.person', { 'data-face': facesOf(name) || null }, faceOf(name) && faceImage(faceOf(name).id), button([name, photo.ages?.[name] && h('span.small.muted', {}, `, ${photo.ages[name]}`), h('span.open', { 'aria-hidden': 'true' })], () => edit(state.edit?.who === name ? null : { who: name }), '', { 'aria-expanded': String(state.edit?.who === name) }),
       isOwner() && button('✕', () => act(() => api('POST', '/photos/change', { ids: [photo.id], remove_person: name }), `${name} was removed from this photo.`), '', { 'aria-label': `Remove ${name}` }))),
       unnamed.filter((f) => f !== chosen).map((f) => h('span.person.unnamed', { 'data-face': f.id }, faceImage(f.id), button(f.guess ? `${f.guess}?` : 'Who is this?', () => edit({ face: f.id }), ''), f.guess && yesOrNo(f, false)))),
-    photo.people.includes(state.edit?.who) && personCard(photo, state.edit.who), isOwner() && !state.edit?.who && !chosen && !input && moreAboutThem(photo), chosen && faceForm(chosen, { cancel: () => edit(null) }),
+    photo.people.includes(state.edit?.who) && personCard(photo, state.edit.who), isOwner() && !state.edit?.who && !chosen && moreAboutThem(photo), chosen && faceForm(chosen, { cancel: () => edit(null) }),
     waitingFor(photo, pending, 'person', (s) => s.label, true), waitingFor(photo, pending, 'age', (s) => s.label, true),
-    input ? h('form.stack', { onsubmit: save }, labelled('Who is in this photo?', input), h('.row', {}, h('button.button.primary', { type: 'submit' }, 'Save name'), button('Cancel', () => edit(null))))
-      : maySuggest() && button(photo.people.length ? 'Add someone else' : 'Add a person', () => edit({ person: true }), 'link', { style: 'align-self: flex-start' }));
+    !photo.people.length && !photo.faces.length && h('p.muted', {}, 'No faces found in this photo.'),
+    isOwner() && state.library.finder && !photo.deleted && button('Draw a frame around a missing face', drawInBig, 'link', { style: 'align-self: flex-start' }));
 }
 
 function descriptionSection(photo, pending) {
@@ -2453,11 +2453,12 @@ const timeOf = (seconds) => {
 };
 
 // Draws a conversation. `messages` have id, by, mine, text, at and reply_to, and `key` names it, to keep what is being
-// written. `send(text, replyTo)` and `remove(message)` change it. Without `send` it can only be read.
+// written. `send(text, replyTo)`, `change(message, text)` and `remove(message)` change it. Without `send` it can only be read.
+// People change and remove their own messages, and with `removeAny` also remove those of others.
 // The node has a function `show(messages)` to draw other messages without touching what is being written.
-function conversation({ key, messages, send, remove, empty = 'No comments yet', label = 'Write a comment' }) {
-  const draft = drafts.get(key) ?? { text: '', to: null }, list = h('.said', { role: 'log', tabIndex: 0, 'aria-label': 'Messages' }), answering = h('.answering');
-  const keep = () => { if (draft.text || draft.to) drafts.set(key, draft); else drafts.delete(key); };
+function conversation({ key, messages, send, change, remove, removeAny, empty = 'No comments yet', label = 'Write a comment' }) {
+  const draft = drafts.get(key) ?? { text: '', to: null, edit: null }, list = h('.said', { role: 'log', tabIndex: 0, 'aria-label': 'Messages' }), answering = h('.answering');
+  const keep = () => { if (draft.text || draft.to || draft.edit) drafts.set(key, draft); else drafts.delete(key); };
   const short = (text) => (text.length > 90 ? text.slice(0, 90).trimEnd() + '...' : text);
   const reply = (message) => { draft.to = message; keep(); answer(); input.focus(); };
   const answer = () => answering.replaceChildren(...(draft.to ? [h('span.wrap', {}, h('strong', {}, `Reply to ${draft.to.mine ? 'yourself' : draft.to.by}`), h('br'), short(draft.to.text)), button('Cancel', () => reply(null), 'link')] : []));
@@ -2477,15 +2478,34 @@ function conversation({ key, messages, send, remove, empty = 'No comments yet', 
     keep();
     answer();
   }), 'button.primary', { disabled: !draft.text.trim() });
+  // The box to change a message in. It is made once, so that it stays while other messages come in.
+  let editor = null, shown = messages;
+  const stopEditing = () => { draft.edit = editor = null; keep(); show(shown); };
+  const startEditing = (message) => { draft.edit = { id: message.id, text: message.text }; editor = null; keep(); show(shown); const box = $('textarea', editor); box.focus(); box.setSelectionRange(box.value.length, box.value.length); editor.scrollIntoView({ block: 'nearest' }); };
+  const makeEditor = (message) => {
+    const box = h('textarea.field', { rows: 1, maxLength: 5000, value: draft.edit.text, 'aria-label': 'Edit your comment',
+      oninput: () => { draft.edit.text = box.value; keep(); save.disabled = !box.value.trim(); },
+      onkeydown: (event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); stopEditing(); } } });
+    const save = button('Save', () => attempt(async () => {
+      save.disabled = true;
+      try { if (box.value.trim() !== message.text) await change(message, box.value); } catch (error) { save.disabled = false; throw error; }
+      stopEditing();
+    }), 'button.primary', { disabled: !draft.edit.text.trim() });
+    return h('.message.mine.editing', {}, box, h('.row', {}, save, button('Cancel', stopEditing)));
+  };
   const bubble = (message, all) => {
+    if (draft.edit?.id === message.id) return editor ??= makeEditor(message);
     const to = message.reply_to && all.find((one) => one.id === message.reply_to);
-    return h('.message' + (message.mine ? '.mine' : ''), {}, h('p.small.muted', {}, h('strong', {}, message.mine ? 'You' : message.by), ' ', h('time', { dateTime: new Date(message.at * 1000).toISOString() }, timeOf(message.at)), message.new && h('span.fresh', {}, 'New')),
+    return h('.message' + (message.mine ? '.mine' : ''), {}, h('p.small.muted', {}, h('strong', {}, message.mine ? 'You' : message.by), ' ', h('time', { dateTime: new Date(message.at * 1000).toISOString() }, timeOf(message.at)), message.edited && ' (edited)', message.new && h('span.fresh', {}, 'New')),
       h('.bubble.wrap', {}, to && h('.quote', {}, h('strong', {}, to.mine ? 'You' : to.by), h('br'), short(to.text)), message.text),
-      h('.row', {}, send && button('Reply', () => reply(message), 'link'), message.mine && remove && button('Delete', () => attempt(() => remove(message)), 'link')));
+      h('.row', {}, send && button('Reply', () => reply(message), 'link'), message.mine && change && button('Edit', () => startEditing(message), 'link'), (message.mine || removeAny) && remove && button('Delete', () => attempt(() => remove(message)), 'link')));
   };
   const show = (all) => {
-    const atEnd = !list.isConnected || list.scrollHeight - list.scrollTop - list.clientHeight < 30, before = list.scrollTop;
+    const atEnd = !list.isConnected || list.scrollHeight - list.scrollTop - list.clientHeight < 30, before = list.scrollTop, focused = editor?.contains(document.activeElement) && document.activeElement;
+    shown = all;
+    if (draft.edit && !all.some((one) => one.id === draft.edit.id)) { draft.edit = editor = null; keep(); }
     list.replaceChildren(...(all.length ? all.map((message) => bubble(message, all)) : [h('p.muted', {}, empty)]));
+    if (focused && editor) focused.focus({ preventScroll: true });
     if (draft.to && !all.some((one) => one.id === draft.to.id)) { draft.to = null; keep(); answer(); }
     const settle = () => { list.scrollTop = atEnd ? list.scrollHeight : before; };
     if (list.isConnected) settle(); else queueMicrotask(settle);
@@ -2503,6 +2523,7 @@ function talkSection(place, about) {
     if (plain(now) === plain(about.comments)) return;
     about.comments = now;
     talk.show(now);
+    count();
     look();
   };
   const talk = conversation({ key: `${place} ${about.id}`, messages: about.comments,
@@ -2512,21 +2533,40 @@ function talkSection(place, about) {
       $('.said', node).scrollTop = $('.said', node).scrollHeight;
       await countNew();
     }),
-    remove: async (message) => { await api('DELETE', '/comments/' + message.id); await load(); await countNew(); toast('Your comment was deleted.'); } });
+    change: mayComment() && (async (message, text) => { await api('PATCH', '/comments/' + message.id, { text }); await load(); }),
+    removeAny: isOwner(),
+    remove: (message) => {
+      const box = dialog('Delete this comment?', h('p', {}, h('strong', {}, message.mine ? 'You' : message.by), ': ', message.text.length > 200 ? message.text.slice(0, 200).trimEnd() + '...' : message.text),
+        h('.row', {}, button('Delete', () => { box.close(); return attempt(async () => { await api('DELETE', '/comments/' + message.id); await load(); await countNew(); toast('The comment was deleted.'); }); }, 'button.danger'), button('Cancel', () => box.close())));
+    } });
+  // The section opens and closes, which this browser remembers. Closed, it still says how many comments there are.
+  const name = h('span.name'), fold = h('button.fold', { type: 'button', 'aria-controls': 'talk', onclick: () => { localStorage.setItem('open comments', open() ? 'no' : 'yes'); toggle(); if (open()) $('.said', node).scrollTop = $('.said', node).scrollHeight; } }, name);
+  const open = () => isOpen('comments', 'yes');
+  let read = 0; // the newest one that was on the screen
+  const count = () => {
+    const all = about.comments.length, fresh = about.comments.filter((one) => one.new && one.id > read).length;
+    name.textContent = 'Comments' + (all ? ` (${all.toLocaleString()})` : '');
+    fold.replaceChildren(name, ...(fresh && !open() ? [' ', h('span.fresh', {}, `${fresh.toLocaleString()} new`)] : []));
+  };
+  const toggle = () => { inside.hidden = !open(); fold.setAttribute('aria-expanded', String(open())); count(); };
   // Comments count as read once they were on the screen.
   const look = () => { watcher.disconnect(); if (about.comments.some((one) => one.new)) watcher.observe(talk); };
   const watcher = new IntersectionObserver(async (seen) => {
     if (!seen.some((one) => one.isIntersecting) || document.hidden) return;
     watcher.disconnect();
     try {
-      await api('POST', path + '/seen', { last: last() });
+      const newest = last();
+      await api('POST', path + '/seen', { last: newest });
+      read = newest;
       const tile = place === 'photo' && state.photos.find((one) => one.id === about.id);
       if (tile?.new) { tile.new = 0; if (!state.big) renderMain(); }
       await countNew();
     } catch { /* they stay new */ }
   });
-  const node = h('section.talk', {}, h('div', {}, h('h3', {}, 'Comments'), h('p.small.muted', {}, `Everyone who can see this ${place} can read them. They are not written into ${place === 'photo' ? 'the photo' : 'photos'}.`)), talk);
+  const inside = h('div', { id: 'talk' }, h('p.small.muted', {}, `Everyone who can see this ${place} can read them. They are not written into ${place === 'photo' ? 'the photo' : 'photos'}.`), talk);
+  const node = h('section.talk', {}, h('h3', {}, fold), inside);
   node.load = load;
+  toggle();
   look();
   return node;
 }
@@ -2650,8 +2690,6 @@ function removePlaces(ids, given, pressed) {
   pressed.disabled = true;
   return attempt(async () => { await startTask('change', { ids, clear_location: true }); given(); }).finally(() => { pressed.disabled = false; });
 }
-
-const bulkPerson = (ids, given) => ask(`Tag someone in ${plural(ids.length, 'photo')}`, 'Name', '', 'Save to photos', async (name) => { await startTask('change', { ids, add_person: name }); given(); }, nameInput);
 
 async function loadNames() {
   const users = await api('GET', '/users');
@@ -2800,13 +2838,19 @@ function newPasswordDialog(user, redraw) {
 
 function deleteUser(user) {
   const error = h('p.error', { role: 'alert' });
+  const also = { comments: false, messages: false }, stays = h('ul.stays');
+  const show = () => stays.replaceChildren(...['Everything you approved, and the record of what they did.', 'Their changes that still wait for you. You can approve, modify or ignore them as usual.',
+    !also.comments && 'Their comments and replies.', !also.messages && 'Their messages to others.', 'The albums they made. You can change or delete those albums.'].filter(Boolean).map((text) => h('li', {}, text)));
+  const choice = (key, text) => h('label.check', {}, h('input', { type: 'checkbox', onchange: (event) => { also[key] = event.target.checked; show(); } }), text);
+  show();
   const sure = button(`Delete ${user.username}`, async () => {
     sure.disabled = true;
-    try { await api('DELETE', '/users/' + user.id); box.close(); state.library = await api('GET', '/library'); renderNav(); await showUsers(); toast(`${user.username} is deleted.`); } catch (x) { error.textContent = x.message; sure.disabled = false; }
+    try { await api('DELETE', `/users/${user.id}?comments=${also.comments}&messages=${also.messages}`); box.close(); state.library = await api('GET', '/library'); renderNav(); await showUsers(); toast(`${user.username} is deleted.`); } catch (x) { error.textContent = x.message; sure.disabled = false; }
   }, 'button.danger');
   const box = dialog(`Delete ${user.name}?`, h('p', {}, 'They are signed out everywhere and can never sign in with this account again. Their password, email address, middle name and picture are deleted. This cannot be undone.'),
+    h('p', {}, 'Do you also want to delete what they wrote?'), choice('comments', 'Delete their comments and replies'), choice('messages', 'Delete their messages to others'),
     h('p', {}, `This stays, under the name ${user.name}:`),
-    h('ul.stays', {}, h('li', {}, 'Everything you approved, and the record of what they did.'), h('li', {}, 'Their changes that still wait for you. You can approve, modify or ignore them as usual.'), h('li', {}, 'Their comments, their messages to others, and the albums they made. You can change or delete those albums.')),
+    stays,
     user.active && h('p.muted', {}, 'To keep them out only for a while, choose Remove access instead.'), error, h('.row', {}, sure, button('Cancel', () => box.close())));
 }
 

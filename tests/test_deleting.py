@@ -10,7 +10,7 @@ from photocollab.config import Config
 from photocollab.faces import Face
 from photocollab.main import create_app
 
-from .test_app import HEADERS, make_photo
+from .test_app import HEADERS, make_photo, tag
 from .test_restarts import Contents, Faces
 
 
@@ -44,7 +44,9 @@ def erase(site, ids):
 
 def test_deleted_photos_are_left_out_and_restored_whole(site):
     state, owner, carol, album, _ = site
-    owner.post("/api/photos/change", json={"ids": [1, 2], "add_person": "Mary", "location": {"name": "Lake", "lat": 1, "lon": 2}})
+    owner.post("/api/photos/change", json={"ids": [1, 2], "location": {"name": "Lake", "lat": 1, "lon": 2}})
+    tag(state, 1, "Mary")
+    tag(state, 2, "Mary")
     carol.post("/api/photos/1/comments", json={"text": "The old boat"})
     before = owner.get("/api/photos/1").json()
     overview = owner.get("/api/library").json()
@@ -79,7 +81,7 @@ def test_only_the_owner_deletes(site):
 
 def test_deleting_for_good(site):
     state, owner, _, _, folder = site
-    owner.post("/api/photos/change", json={"ids": [3], "add_person": "Mary"})
+    tag(state, 3, "Mary")
     last_face = max(f["id"] for f in owner.get("/api/photos/3").json()["faces"])
     path = folder / "data/library" / owner.get("/api/photos/3").json()["folder"] / owner.get("/api/photos/3").json()["name"]
     assert path.exists() and erase(site, [3]).status_code == 404  # not deleted before

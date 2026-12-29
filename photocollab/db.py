@@ -157,6 +157,7 @@ ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "e
          "albums": {"details": "TEXT NOT NULL DEFAULT ''"},
          "faces": dict.fromkeys(("unseen", "quiet"), "INTEGER NOT NULL DEFAULT 0"),
          **dict.fromkeys(("changes", "tasks"), {"action_id": "INTEGER"}),  # see history.py
+         "comments": {"edited_at": "REAL"},
          "task_items": {"details": "TEXT", "failed_at": "REAL"},  # the error itself, and when it happened
          "people": {"born": "TEXT", "died": "TEXT", "description": "TEXT NOT NULL DEFAULT ''", "links": "TEXT NOT NULL DEFAULT '[]'"},
          "photos": {"location": "TEXT", "location_label": "TEXT NOT NULL DEFAULT ''",

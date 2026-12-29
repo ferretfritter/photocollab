@@ -212,6 +212,9 @@ body:has(.app:not(.below) .big) #toast { bottom: 66px; } /* above the buttons */
 .results button:focus-visible { outline-offset: -3px; }
 .results span { display: block; }
 .satellite .fold { align-self: flex-start; }
+.talk .fold { padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+.talk .fold .fresh { display: inline-block; margin-left: 10px; }
+#talk { display: flex; flex-direction: column; gap: 10px; }
 .satellite iframe { display: block; width: 100%; height: 260px; margin-top: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--sea); }
 .written { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
 .conversation { display: flex; flex-direction: column; gap: 10px; }
@@ -222,6 +225,8 @@ body:has(.app:not(.below) .big) #toast { bottom: 66px; } /* above the buttons */
 .bubble { padding: 8px 12px; border-radius: 16px 16px 16px 4px; background: var(--soft); }
 .mine .bubble { border-radius: 16px 16px 4px; background: var(--tint); }
 .message .row { gap: 0 12px; }
+.message.editing { width: 88%; align-items: stretch; gap: 8px; }
+.editing .field { outline-offset: -2px; field-sizing: content; max-height: 200px; resize: none; }
 .message .link { padding: 3px 0; font-size: 13px; }
 .quote { margin-bottom: 6px; padding-left: 8px; border-left: 3px solid var(--edge); color: var(--caption); font-size: 13px; }
 .fresh { margin-left: 6px; padding: 0 7px; border-radius: 10px; background: var(--rust); color: #fff; font-size: 12px; font-weight: 600; }

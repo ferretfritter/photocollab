@@ -111,6 +111,10 @@ class Comment(BaseModel):
     reply_to: int | None = None
 
 
+class NewText(BaseModel):
+    text: str
+
+
 class Seen(BaseModel):
     last: int
 
@@ -120,13 +124,12 @@ class Decision(BaseModel):
     value: dict | str | None = None
 
 
-class NewValues(BaseModel):
+class NewValues(BaseModel, extra="forbid"):  # so that a page from an older version hears that something is no longer possible
     date: dict | None = None
     clear_date: bool = False
     keep_time: bool = False  # a new day without a time leaves each photo the time it has
     source: str | None = None
     description: str | None = None
-    add_person: str | None = None
     remove_person: str | None = None
     location: dict | None = None
     clear_location: bool = False
@@ -623,10 +626,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise HTTPException(404, "That person was not found.")
 
     @app.delete("/api/users/{user_id}")
-    def delete_user(user_id: int, _=Depends(owner)):
+    def delete_user(user_id: int, comments: bool = False, messages: bool = False, _=Depends(owner)):
         with db.write() as con:
             find_user(con, user_id)
-            profiles.delete(con, user_id)
+            profiles.delete(con, user_id, comments, messages)
 
     @app.post("/api/users/{user_id}/reset")
     def make_reset_link(user_id: int, _=Depends(owner)):
@@ -1125,7 +1128,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         """Say who each unnamed face of one photo may be: someone it looks like and who is not in the photo already."""
         unnamed = [face for face in faces if not face["name"]]
         taken = {face["name"] for face in faces}
-        loose = [name for name in people if name not in taken]  # tagged by typing, without choosing a face
+        loose = [name for name in people if name not in taken]  # from the photo's file, or typed before 0.9.55
         for face in faces:
             if face["name"] or face["id"] in silent:  # after one wrong name, or after clearing all, no more are suggested
                 face["guess"] = None
@@ -1354,7 +1357,9 @@ def create_app(config: Config | None = None) -> FastAPI:
         value = clean_value(kind, body.value)
         with db.write() as con:
             photo = find(con, user, photo_id)
-            face = find_face(con, user, body.face) if kind == "person" and body.face else None
+            if kind == "person" and not body.face:
+                raise Refused("Click a face in the photo to say who it is.")
+            face = find_face(con, user, body.face) if kind == "person" else None
             if face and (face["photo_id"] != photo_id or face["name"]):
                 raise Refused("That face already has a name.")
             if kind in (*ONE_ANSWER, "description"):  # a new one replaces this person's earlier one
@@ -1371,19 +1376,17 @@ def create_app(config: Config | None = None) -> FastAPI:
                 if photo["date"]:
                     raise Refused("This photo already has a date.")
                 if value["person"].lower() not in (name.lower() for name in library.people_of(con, photo_id)):
-                    raise Refused(f"{value['person']} is not tagged in this photo.")
+                    raise Refused(f"{value['person']} is not in this photo.")
                 con.execute("DELETE FROM suggestions WHERE photo_id = ? AND user_id = ? AND kind = 'age' AND status = 'pending'"
                             " AND json_extract(value, '$.person') = ? COLLATE NOCASE", (photo_id, user["id"], value["person"]))
             if kind == "person":
-                if not face and value.lower() in (name.lower() for name in library.people_of(con, photo_id)):
-                    raise Refused(f"{value} is already tagged in this photo.")
                 if con.execute("SELECT 1 FROM suggestions WHERE photo_id = ? AND kind = 'person' AND status = 'pending'"
                                " AND value = ? COLLATE NOCASE AND user_id = ? AND face_id IS ?",
-                               (photo_id, json.dumps(value, ensure_ascii=False), user["id"], face["id"] if face else None)).fetchone():
-                    raise Refused(f"{value} is already tagged in this photo.")
-                if face:  # another name for the same face replaces the one before
-                    con.execute("DELETE FROM suggestions WHERE face_id = ? AND user_id = ? AND kind = 'person' AND status = 'pending'",
-                                (face["id"], user["id"]))
+                               (photo_id, json.dumps(value, ensure_ascii=False), user["id"], face["id"])).fetchone():
+                    raise Refused(f"You already said that this is {value}.")
+                # Another name for the same face replaces the one before.
+                con.execute("DELETE FROM suggestions WHERE face_id = ? AND user_id = ? AND kind = 'person' AND status = 'pending'",
+                            (face["id"], user["id"]))
             con.execute("INSERT INTO suggestions (photo_id, user_id, kind, value, status, created_at, face_id, everywhere, asked)"
                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (photo_id, user["id"], kind, json.dumps(value, ensure_ascii=False),
@@ -1518,11 +1521,22 @@ def create_app(config: Config | None = None) -> FastAPI:
             talk_about(con, user, place, place_id)
             comments.seen(con, place, place_id, user["id"], body.last)
 
+    @app.patch("/api/comments/{comment_id}")
+    def edit_comment(comment_id: int, body: NewText, user=Depends(signed_in)):
+        """Only the person who wrote it can change what it says. The owner can only remove it."""
+        may_comment(user)
+        with db.write() as con:
+            said = con.execute("SELECT photo_id, album_id FROM comments WHERE id = ? AND user_id = ?", (comment_id, user["id"])).fetchone()
+            if not said:
+                raise HTTPException(404, "That comment was deleted.")
+            talk_about(con, user, "photo" if said["photo_id"] else "album", said["photo_id"] or said["album_id"])
+            comments.edit(con, comment_id, body.text)
+
     @app.delete("/api/comments/{comment_id}")
     def delete_comment(comment_id: int, user=Depends(signed_in)):
-        """People can take back what they said themselves."""
+        """People can take back what they said themselves, and the owner can remove what anyone said."""
         with db.write() as con:
-            if not con.execute("DELETE FROM comments WHERE id = ? AND user_id = ?", (comment_id, user["id"])).rowcount:
+            if not con.execute("DELETE FROM comments WHERE id = ? AND (user_id = ? OR ?)", (comment_id, user["id"], user["role"] == "owner")).rowcount:
                 raise HTTPException(404, "That comment was already deleted.")
 
     # ---- the owner's own changes -----------------------------------------
@@ -1542,8 +1556,6 @@ def create_app(config: Config | None = None) -> FastAPI:
             new["source"] = clean_source(body.source)
         if body.description is not None:
             new["description"] = clean_text(body.description, 5000, "description")
-        if body.add_person is not None:
-            new["add"] = clean_name(body.add_person)
         if body.remove_person:
             new["remove"] = body.remove_person
         return new
@@ -1558,7 +1570,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             if not photo["location"]:
                 return None
             each["location"] = places.clean({**json.loads(photo["location"]), "name": new["place_name"]})
-        if "add" in new or "remove" in new:
+        if "add" in new or "remove" in new:  # only tasks from before 0.9.55 add a name, as people are now named by their faces
             gone = new.get("remove", "").lower()
             each["people"] = [n for n in people if n.lower() != gone] + ([new["add"]] if "add" in new else [])
         if each == {"location": None} and photo["location_checked"] and not photo["location"]:

@@ -18,7 +18,8 @@ FREE = {"login": "their own account", "logout": "their own account", "change_pas
         "forgot_password": "only asks for a link, which goes to the account's own email address or to the owner",
         "reset_password": "their own account, with a link that only they or the owner got",
         "add_album": "a new album is final at once, and only changing it later waits",
-        "add_comment": "a comment never changes a photo, and the owner gets an alert", "delete_comment": "their own comment",
+        "add_comment": "a comment never changes a photo, and the owner gets an alert", "edit_comment": "their own comment",
+        "delete_comment": "their own comment",
         **dict.fromkeys(("start_chat", "send_message", "delete_message", "change_chat", "leave_chat"), "messages never change a photo"),
         "withdraw": "takes back what still waits", "withdraw_album": "takes back what still waits"}
 ANSWER_SHOWN = 30 * 24 * 3600  # how long a user is told that the owner decided something else

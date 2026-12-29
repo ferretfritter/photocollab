@@ -2,6 +2,34 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.55 (2026-12-29)
+
+### Changed
+- People are now named only by their faces. **Tag person** for selected photos and **Add a person** in the details are gone.
+  Click a face to say who it is. For a face that was not found, the owner can choose **Draw a frame around a missing face** in
+  the details.
+- Names that are already on photos stay, also those without a face, and the owner can still take them off with **✕**. Names
+  without a face that users suggested before this version can still be approved or ignored.
+
+## 0.9.54 (2026-12-29)
+
+### New
+- **Delete user** now asks whether to delete the comments and replies of that user as well, and their messages. Both are off
+  until you tick them, and then these stay under the user's name as before. Deleted messages are also gone for the people who
+  got them. What other people answered stays. This cannot be undone.
+
+## 0.9.53 (2026-12-29)
+
+### New
+- You can **edit** your own comments on photos and albums. An edited comment says so.
+- The owner can **delete** anyone's comments. Everyone can still delete their own.
+- The **comments section can be closed** to save space, with a click on its heading. Closed, it still shows how many comments
+  there are and how many are new. The browser remembers it.
+
+### Changed
+- Deleting a comment asks for confirmation first.
+- **Download** under a photo is now called **Download Full Quality**.
+
 ## 0.9.52 (2026-12-29)
 
 ### Changed

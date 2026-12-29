@@ -5,7 +5,7 @@ import time
 import numpy as np
 
 from photocollab import history, locate, review
-from tests.test_app import comment, detail, suggest
+from tests.test_app import comment, detail, suggest, tag
 from tests.test_faces import JUN, MARY, faces, like, site  # noqa: F401
 
 BOX = {"x": .7, "y": .6, "w": .2, "h": .3}
@@ -92,7 +92,11 @@ def steps(site):
     yield "withdraw", carol, lambda: do(site, carol, "delete", f"suggestions/{last(site, 'suggestions')}")
     yield "add_comment", carol, lambda: do(site, carol, "post", f"photos/{two}/comments", {"text": "Who is this?"})
     yield "add_comment", owner, lambda: do(site, owner, "post", f"photos/{two}/comments", {"text": "Jun", "reply_to": last(site, "comments")})
-    yield "delete_comment", carol, lambda: do(site, carol, "delete", f"comments/{last(site, 'comments') - 1}")
+    yield "edit_comment", owner, lambda: do(site, owner, "patch", f"comments/{last(site, 'comments')}", {"text": "June"})
+    yield "edit_comment", carol, lambda: do(site, carol, "patch", f"comments/{last(site, 'comments') - 1}", {"text": "Who are they?"})
+    yield "delete_comment", owner, lambda: do(site, owner, "delete", f"comments/{last(site, 'comments') - 1}")
+    yield "add_comment", carol, lambda: do(site, carol, "post", f"photos/{two}/comments", {"text": "Thanks"})
+    yield "delete_comment", carol, lambda: do(site, carol, "delete", f"comments/{last(site, 'comments')}")
     yield "download", carol, lambda: carol.get(f"/api/photos/{one}/file").raise_for_status()
     face = lambda photo, at=0: faces(owner, photo)[at]["id"]
     yield "suggest", carol, lambda: do(site, carol, "post", f"photos/{two}/suggestions/person", {"value": "Jun", "face": face(two, 1)})
@@ -114,9 +118,9 @@ def steps(site):
     yield "show_faces", owner, lambda: do(site, owner, "post", "faces/show", {"ids": [last(site, "faces") - 1]})
     yield "remove_face", owner, lambda: do(site, owner, "post", f"faces/{face(two)}/remove")
     yield "find_more_faces", owner, lambda: do(site, owner, "post", f"photos/{ids[4]}/faces/search")
-    yield "change_photos", owner, lambda: do(site, owner, "post", "photos/change", {"ids": [one, two], "add_person": "Zoe", "description": "x",
+    yield "change_photos", owner, lambda: do(site, owner, "post", "photos/change", {"ids": [one, two], "description": "x",
                                                                                    "date": {"k": "month", "y": 1970, "m": 5}, "source": "box"})
-    yield "change_photos", owner, lambda: do(site, owner, "post", "photos/change", {"ids": [one], "remove_person": "Zoe"})
+    yield "change_photos", owner, lambda: do(site, owner, "post", "photos/change", {"ids": [two], "remove_person": "Jun"})
     yield "change_many", owner, lambda: do(site, owner, "post", "tasks/change", {"ids": [one, two, three], "location": {"name": "Lake", "lat": 1, "lon": 2}})
     yield "tend_task", owner, lambda: do(site, owner, "post", f"tasks/{last(site, 'tasks')}/undo")
     yield "set_birth_date", owner, lambda: do(site, owner, "put", f"people/{person('Mary')}/born", {"born": {"k": "year", "y": 1950}})
@@ -276,7 +280,8 @@ def test_undoing_says_what_it_undid(site):
 
 def test_no_secrets_and_nothing_about_photos_deleted_for_good(site):
     photo = site.ids[1]
-    site.owner.post("/api/photos/change", json={"ids": [photo], "description": "Very private", "add_person": "Zoe"})
+    site.owner.post("/api/photos/change", json={"ids": [photo], "description": "Very private"})
+    tag(site.app.state, photo, "Zoe")
     comment(site.carol, photo, "Also private")
     site.owner.post("/api/photos/delete", json={"ids": [photo]})
     site.owner.post("/api/tasks/erase", json={"ids": [photo]})

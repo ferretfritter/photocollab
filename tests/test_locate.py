@@ -11,7 +11,7 @@ from anthropic import DefaultHttpxClient
 from PIL import Image
 
 from photocollab import addresses, locate
-from tests.test_app import detail, site  # noqa: F401
+from tests.test_app import detail, site, tag  # noqa: F401
 
 PIER = {"found": True, "summary": "The sign says Santa Monica Pier.", "name": "Santa Monica Pier", "address": "Santa Monica Pier, Santa Monica, California",
         "lat": 34.01, "lon": -118.5, "certainty": "sure", "within_km": .2,
@@ -54,7 +54,8 @@ def claude(site, monkeypatch):  # noqa: F811
 
 
 def test_claude_says_where_a_photo_was_taken(site, claude):  # noqa: F811
-    site.owner.post("/api/photos/change", json={"ids": [site.first], "date": {"k": "year", "y": 1978}, "add_person": "Somebody", "description": "private words"})
+    site.owner.post("/api/photos/change", json={"ids": [site.first], "date": {"k": "year", "y": 1978}, "description": "private words"})
+    tag(site.app.state, site.first, "Somebody")
     state = claude.ask(site.first, "our trip")
     assert state["problem"] is None and state["answer"]["summary"] == PIER["summary"] and state["answer"]["certainty"] == "sure"
     place = state["answer"]["place"]
