@@ -13,6 +13,7 @@ from .processor import THREADS
 log = logging.getLogger("photocollab")
 
 
+WORKERS = min(16, THREADS)  # how many photos to copy or make pictures of together, which is work for the processor
 PATIENCE = 60  # seconds that the jobs wait at most for something a person asked for
 
 
