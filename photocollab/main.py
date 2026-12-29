@@ -21,7 +21,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, chats, comments, dates, history, locate, maps, metadata, places, problems, processor, profiles, relatives, resets, review
+from . import __version__, addresses, auth, background, backup, chats, comments, dates, history, locate, maps, metadata, places, problems, processor, profiles, relatives, resets, review
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
@@ -274,6 +274,7 @@ async def recorded(request: Request) -> None:
 def create_app(config: Config | None = None) -> FastAPI:
     config = config or Config()
     config.data.mkdir(parents=True, exist_ok=True)
+    backup.check_whole(config)
     db = Database(config.database)
     library = Library(config, db)
     finder = FaceFinder(config, db, library)
@@ -286,6 +287,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         jobs.append(events)  # after the others, because it compares what they found
     jobs.append(enlarged)  # last, since all photos together can take a while
     writer = DetailsWriter(db, library)
+    copies = backup.Backup(config, db)
     tiles = "" if config.map_tiles.lower() in ("off", "false", "no", "0") else config.map_tiles
     tile_site = re.match(r"https?://[\w.:-]+", tiles)  # the only other site that the pages may show pictures from
     if tiles and not tile_site:
@@ -317,6 +319,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         threading.Thread(target=background.run, args=(jobs, stopping), daemon=True).start()
         threading.Thread(target=background.run, args=([writer], stopping), daemon=True).start()
         threading.Thread(target=background.run, args=([tasks], stopping), daemon=True).start()
+        threading.Thread(target=background.run, args=([copies], stopping), daemon=True).start()
         yield
         stopping.set()
 
@@ -719,6 +722,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 result["scan"] = library.status
                 result["resets"] = con.execute("SELECT count(*) FROM reset_asked").fetchone()[0]
                 result["mail_missing"] = mail.missing()
+                result["backup"] = {**copies.status, "last": copies.last()}
                 result["claude"] = bool(locator.key)
                 result["failed"], result["version"] = library.failed(con), __version__
                 result["gpu_image"] = processor.made_for_gpu()
