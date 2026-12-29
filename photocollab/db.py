@@ -101,6 +101,19 @@ CREATE TABLE IF NOT EXISTS face_rejects (
 CREATE INDEX IF NOT EXISTS faces_photo ON faces (photo_id);
 CREATE INDEX IF NOT EXISTS faces_group ON faces (group_id);
 CREATE INDEX IF NOT EXISTS faces_person ON faces (person_id);
+-- A conversation between users; see chats.py. `pair` has the numbers of the two people if it is not a group, so that they have only one.
+CREATE TABLE IF NOT EXISTS chats (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL DEFAULT '', pair TEXT UNIQUE, created_at REAL NOT NULL);
+-- Who is in it. They see the messages after `since_id`, and have read those up to `read_id`.
+CREATE TABLE IF NOT EXISTS chat_users (
+  chat_id INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+  since_id INTEGER NOT NULL DEFAULT 0, read_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (chat_id, user_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS chat_users_user ON chat_users (user_id);
+-- No number is used twice, because what someone has read is kept by number.
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users, text TEXT NOT NULL, at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS chat_messages_chat ON chat_messages (chat_id, id);
 """
 # Columns added to tables that older versions already made.
 ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "email"), "TEXT NOT NULL DEFAULT ''"),

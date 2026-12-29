@@ -37,7 +37,7 @@ async function api(method, path, body) {
   const data = await response.json().catch(() => null);
   if (response.ok) return data;
   if (response.status === 401 && state.user) { state.user = null; await boot(); }
-  throw new Error(typeof data?.detail === 'string' ? data.detail : 'Something went wrong. Try again.');
+  throw Object.assign(new Error(typeof data?.detail === 'string' ? data.detail : 'Something went wrong. Try again.'), { status: response.status });
 }
 
 // Runs an action, showing why it failed if it does.
@@ -77,12 +77,14 @@ const state = {
   loading: '', // 'wait' while a page is being fetched, 'failed' if that did not work
   find: '', // what is typed in the search box of the People or Places page
   size: 1, // how large the thumbnails are, set with the slider
+  alerts: { messages: 0 }, // what is new, for the badge on the user icon
 };
 const sortedBy = () => (state.q ? state.searchSort : state.sort); // a search starts with the best matches
 const isOwner = () => state.user.role === 'owner';
 const maySuggest = () => isOwner() || state.user.can_suggest;
 const mayComment = () => isOwner() || state.user.can_comment;
 const onSettings = () => state.view === 'settings' && !state.q;
+const onMessages = () => state.view === 'messages' && !state.q;
 const onPeople = () => state.view === 'people' && !state.q;
 const onUnnamed = () => state.view === 'unnamed' && !state.q;
 const onDeleted = () => state.view === 'deleted' && !state.q;
@@ -98,7 +100,7 @@ async function loadPhotos({ more, until, all } = {}) {
   if (onPeople()) return loadFaces();
   if (onPlaces()) return loadUnplaced();
   if (onEvents()) return loadEvents();
-  if (onSettings()) { Object.assign(state, { photos: [], total: 0, loading: '' }); return true; }
+  if (onSettings() || onMessages()) { Object.assign(state, { photos: [], total: 0, loading: '' }); return true; }
   const request = ++listRequest, want = all ? Infinity : more ? state.photos.length + 500 : Math.max(200, state.photos.length);
   let photos = more ? state.photos : [], total, guessed, before;
   do {
@@ -252,11 +254,12 @@ async function boot() {
   if (isOwner()) await go(state.library.review ? 'review' : 'all');
   else await go(first ? 'album' : 'all', first?.id);
   watchScan();
+  watchAlerts();
 }
 
 // ---- layout ---------------------------------------------------------------
 
-const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', unnamed: 'Faces to confirm', deleted: 'Recently deleted', people: 'People', places: 'Places', placeless: 'Photos without a place', events: 'Events', event: 'Same event?', similar: 'Similar photos', settings: 'Settings', face: state.face?.name ?? 'Who is this?' });
+const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', unnamed: 'Faces to confirm', deleted: 'Recently deleted', people: 'People', places: 'Places', placeless: 'Photos without a place', events: 'Events', event: 'Same event?', similar: 'Similar photos', settings: 'Settings', messages: 'Messages', face: state.face?.name ?? 'Who is this?' });
 
 function title() {
   if (state.q) return `Results for "${state.q}"`;
@@ -269,7 +272,7 @@ function title() {
 
 function render() {
   if (!$('.app')) buildShell();
-  $('.app').classList.toggle('wide', onSettings());
+  $('.app').classList.toggle('wide', onSettings() || onMessages());
   $('.app').classList.toggle('below', state.user.layout === 'below');
   renderNav();
   renderMain();
@@ -472,6 +475,7 @@ function renderMain() {
   }
   if (state.big && state.photo) return main.replaceChildren(bigView());
   if (onSettings()) return main.replaceChildren(settingsView());
+  if (onMessages()) { if ($('.messages')?.dataset.chat !== state.value) main.replaceChildren(messagesView()); return; } // it keeps itself up to date
   if (onEvents()) { main.replaceChildren(eventsView()); main.scrollTop = top; return; }
   if (onPeople() || onPlaces()) {
     const typing = document.activeElement?.id === 'find';
@@ -2295,8 +2299,9 @@ function accountMenu() {
   const user = state.user, close = () => menu.hidePopover();
   const menu = h('.menu', { id: 'account-menu', popover: 'auto' },
     h('button.link.who', { type: 'button', onclick: () => { close(); openSettings(); } }, profilePicture(user), h('span', {}, h('strong', {}, user.username), h('span.small.muted', {}, 'Settings'))),
+    h('button.link.to-messages', { type: 'button', onclick: () => { close(); openMessages(); } }, h('span.grow', {}, 'Messages'), h('span.count.hot')),
     button('', switchTheme, 'link.theme'), button('Sign out', () => attempt(async () => { close(); await api('POST', '/logout'); await boot(); }), 'link'));
-  const open = h('button.account', { type: 'button', popovertarget: 'account-menu', 'aria-label': `Account menu for ${user.username}`, title: user.username }, profilePicture(user));
+  const open = h('button.account', { type: 'button', popovertarget: 'account-menu', title: user.username }, profilePicture(user), h('span.alerts', { hidden: true }));
   menu.addEventListener('beforetoggle', () => { const box = open.getBoundingClientRect(); menu.style.top = box.bottom + 6 + 'px'; menu.style.right = document.documentElement.clientWidth - box.right + 'px'; });
   return [open, menu];
 }
@@ -2304,6 +2309,7 @@ function accountMenu() {
 function drawAccount() {
   $('#account').replaceChildren(...accountMenu());
   applyTheme();
+  showAlerts();
 }
 
 function openSettings(tab = 'profile') {
@@ -2484,7 +2490,7 @@ async function follow(id, then = {}) {
 }
 
 // Whether the screen can be drawn again without taking away something half done.
-const free = () => !state.edit && !state.selecting && !onSettings() && !$('#dialog').open && !(document.activeElement?.matches('input, textarea, select') && !['search', 'find', 'sort'].includes(document.activeElement.id))
+const free = () => !state.edit && !state.selecting && !onSettings() && !onMessages() && !$('#dialog').open && !(document.activeElement?.matches('input, textarea, select') && !['search', 'find', 'sort'].includes(document.activeElement.id))
   && ![...document.querySelectorAll('.right textarea, .right input.field')].some((field) => field.value !== field.defaultValue);
 
 const undoTask = (id, then) => async () => { const { task } = await api('POST', `/tasks/${id}/undo`); await follow(task, { after: then?.undone }); return LATER; };
@@ -2587,7 +2593,7 @@ let watching = false, wake;
 async function watchScan() {
   if (watching || !isOwner()) return;
   watching = true;
-  loadNames().then(() => { if (!onSettings()) renderMain(); }).catch(() => {});
+  loadNames().then(() => { if (!onSettings() && !onMessages()) renderMain(); }).catch(() => {});
   const lists = () => JSON.stringify({ ...state.library, scan: 0, finder: 0, contents: 0, pictures: 0, writer: 0, tasks: 0 });
   while (state.user) {
     const busy = tasks().some((task) => task.state === 'Working' || task.state === 'Waiting');
@@ -2599,10 +2605,140 @@ async function watchScan() {
       state.library = await api('GET', '/library');
       if (lists() === old) renderTasks(); else renderNav();
       await endTasks();
-      if (state.library.all !== before && state.photos.length < 200 && !state.edit && !state.big && !state.selecting && !state.q && !onSettings()) { await loadPhotos(); renderMain(); }
+      if (state.library.all !== before && state.photos.length < 200 && !state.edit && !state.big && !state.selecting && !state.q && !onSettings() && !onMessages()) { await loadPhotos(); renderMain(); }
     } catch { /* the next action reports a lost connection */ }
   }
   watching = false;
+}
+
+// ---- messages between users ------------------------------------------------
+
+// Keeps the badge on the user icon up to date, and the messages while they are open.
+let alerting = false, alertsWake;
+async function watchAlerts() {
+  if (alerting) return alertsWake?.();
+  alerting = true;
+  while (state.user) {
+    if (!document.hidden) {
+      try {
+        state.alerts = await api('GET', '/alerts');
+        showAlerts();
+        if (onMessages()) await $('.messages')?.update();
+      } catch { /* the next action reports a lost connection */ }
+    }
+    await new Promise((resolve) => { alertsWake = resolve; setTimeout(resolve, onMessages() ? 3000 : 10000); });
+  }
+  alerting = false;
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) alertsWake?.(); });
+
+function showAlerts() {
+  const count = state.alerts.messages, open = $('.account'), badge = $('.account .alerts'), line = $('.to-messages .count');
+  if (!open) return;
+  for (const node of [badge, line]) { node.textContent = count > 99 ? '99+' : count; node.hidden = !count; }
+  open.setAttribute('aria-label', `Account menu for ${state.user.username}${count ? `, ${plural(count, 'new message')}` : ''}`);
+}
+
+function openMessages(id = '') {
+  if (onMessages() && String(id) === state.value) return;
+  const opened = go('messages', id);
+  alertsWake?.(); // from now on it looks more often
+  return opened;
+}
+
+const chatName = (chat) => chat.name || (chat.people.length ? new Intl.ListFormat('en').format(chat.people.map((one) => one.name)) : 'Only you');
+const chatPicture = (chat) => (chat.group ? h('span.portrait.group', { 'aria-hidden': 'true' }, String(chat.people.length + 1)) : profilePicture({ ...chat.people[0], username: chat.people[0].name }));
+// The time if it was today, and otherwise the day.
+const whenShort = (at) => { const then = new Date(at * 1000); return then.toDateString() === new Date().toDateString() ? then.toLocaleTimeString(undefined, { timeStyle: 'short' }) : then.toLocaleDateString(undefined, { dateStyle: 'medium' }); };
+
+/*STUB*/ const unsentTo = new Map();
+function conversation({ key, messages, send, remove, empty }) {
+  const input = h('textarea.field', { id: 'comment', rows: 2, value: unsentTo.get(key) ?? '', oninput: () => { unsentTo.set(key, input.value); post.disabled = !input.value.trim(); } });
+  const post = button('Send', () => attempt(async () => { await send(input.value, null); input.value = ''; unsentTo.delete(key); }), 'button.primary', { disabled: !input.value.trim() });
+  const said = h('.said'), node = h('.conversation', {}, said, send && h('.writing', {}, input, post));
+  node.show = (list) => said.replaceChildren(...(list.length ? list.map((m) => h('.message' + (m.mine ? '.mine' : ''), {}, h('p.small.muted', {}, m.mine ? 'You' : m.by), h('p.bubble.wrap', {}, m.text), m.mine && remove && button('Delete', () => attempt(() => remove(m)), 'link'))) : [h('p.muted', {}, empty)]));
+  node.show(messages);
+  return node;
+} /*END*/
+
+// Boxes to choose people with. `chosen` is the set of their numbers.
+const peopleBoxes = (people, chosen, changed) => h('.people-boxes', {}, people.map((one) => h('label.check', {}, h('input', { type: 'checkbox', checked: chosen.has(one.id), onchange: (event) => { if (event.target.checked) chosen.add(one.id); else chosen.delete(one.id); changed?.(); } }), profilePicture({ ...one, username: one.name }), one.name)));
+
+function messagesView() {
+  const list = h('.chats'), pane = h('section.chat', { 'aria-label': 'Conversation' }), id = +state.value || null;
+  const page = h('.messages' + (state.value ? '.opened' : ''), { 'data-chat': state.value }, h('.chat-list', {}, h('.spread', {}, h('h2', {}, 'Messages'), button('New message', () => openMessages('new'))), list), pane);
+  const back = () => button('Back', () => openMessages(), 'button.phone'), nothing = (text) => h('p.muted.nothing', {}, text);
+  let seen = '', limit = 100, request = 0, talk = null, open = null;
+
+  const drawList = (chats) => list.replaceChildren(...(chats.length ? chats.map((chat) => h('button.nav', { type: 'button', 'aria-current': String(chat.id === id), onclick: () => openMessages(chat.id) }, chatPicture(chat),
+    h('span.name', {}, h('strong', {}, chatName(chat)), h('span.small.muted', {}, chat.last ? `${chat.last.mine ? 'You: ' : chat.group ? chat.last.by + ': ' : ''}${chat.last.text}` : 'No messages yet')),
+    h('span.when', {}, chat.last && h('span.small.muted', {}, whenShort(chat.last.at)), chat.unread > 0 && h('span.count.hot', { 'aria-label': plural(chat.unread, 'new message') }, String(chat.unread))))) : [h('p.muted', {}, 'No messages yet.')]));
+
+  const earlier = button('Show earlier messages', () => attempt(async () => {
+    limit += 200;
+    const from = talk.scrollHeight - talk.scrollTop;
+    await page.update();
+    talk.scrollTop = talk.scrollHeight - from;
+  }), 'link.earlier');
+
+  const drawChat = (chat) => {
+    const reach = chat.people.some((one) => one.active), atEnd = !talk || talk.scrollHeight - talk.scrollTop - talk.clientHeight < 60;
+    if (!talk || reach !== open) { // what is being written stays when only the messages change
+      open = reach;
+      const node = conversation({ key: 'chat ' + id, messages: chat.messages, label: 'Message', empty: 'No messages yet.', remove: async (message) => { await api('DELETE', `/chats/${id}/messages/${message.id}`); await page.update(); },
+        ...(reach && { send: async (text) => { await api('POST', `/chats/${id}/messages`, { text }); talk.scrollTop = talk.scrollHeight; await page.update(); } }) });
+      pane.replaceChildren(h('.chat-head'), node, reach ? '' : h('p.muted.closed', {}, chat.group ? 'There is no one else in this group now.' : `${chat.people[0].name} can no longer sign in.`));
+      talk = node.querySelector('.said');
+      talk.before(earlier);
+      if (matchMedia('(pointer: fine)').matches) node.querySelector('textarea')?.focus();
+    } else talk.parentNode.show(chat.messages);
+    earlier.hidden = !chat.more;
+    pane.querySelector('.chat-head').replaceChildren(back(), chatPicture(chat), h('.grow', {}, h('h3', {}, chatName(chat)), chat.group && chat.name && h('p.small.muted', {}, ['You', ...chat.people.map((one) => one.name)].join(', '))),
+      chat.group ? button('Group settings', () => groupDialog(chat)) : '');
+    if (atEnd) talk.scrollTop = talk.scrollHeight;
+  };
+
+  const groupDialog = (chat) => attempt(async () => {
+    const people = (await api('GET', '/chats/people')).filter((one) => !chat.people.some((other) => other.id === one.id)), add = new Set();
+    const name = h('input.field', { value: chat.name, maxLength: 100, placeholder: chatName({ ...chat, name: '' }) }), error = h('p.error', { role: 'alert' });
+    const save = async (event) => {
+      event.preventDefault();
+      try { await api('PATCH', '/chats/' + id, { ...(name.value !== chat.name && { name: name.value }), add: [...add] }); box.close(); await page.update(); } catch (e) { error.textContent = e.message; }
+    };
+    const box = dialog('Group settings', h('form.stack', { onsubmit: save }, labelled('Name of the group', name), h('p.small.muted', {}, `In this group: ${['you', ...chat.people.map((one) => one.name)].join(', ')}`),
+      people.length > 0 && h('fieldset', {}, h('legend', {}, 'Add people'), h('p.small.muted', {}, 'They see what is written from now on.'), peopleBoxes(people, add)), error,
+      h('.row', {}, h('button.button.primary', { type: 'submit' }, 'Save'), h('span.grow'), button('Leave this group', () => attempt(async () => { await api('POST', `/chats/${id}/leave`); box.close(); await openMessages(); toast('You left the group.'); }), 'button.danger'))));
+  });
+
+  const drawNew = async () => {
+    const people = await api('GET', '/chats/people'), chosen = new Set(), name = h('input.field', { maxLength: 100 }), named = h('label', { hidden: true }, 'Name of the group, if you like', name);
+    const node = conversation({ key: 'new chat', messages: [], label: 'Message', empty: '', send: async (text) => {
+      if (!chosen.size) throw new Error('Choose who to write to.');
+      openMessages((await api('POST', '/chats', { users: [...chosen], name: chosen.size > 1 ? name.value : '', text })).id);
+    } });
+    pane.replaceChildren(h('.chat-head', {}, back(), h('h3', {}, 'New message')), ...(people.length ? [node] : [nothing(isOwner() ? 'There is no one to write to yet. Add users in the settings.' : 'There is no one to write to yet.')]));
+    node.querySelector('.said').replaceChildren(h('fieldset', {}, h('legend', {}, 'To'), h('p.small.muted', {}, 'Choose one person, or more to make a group.'), peopleBoxes(people, chosen, () => { named.hidden = chosen.size < 2; })), named);
+  };
+
+  page.update = async () => {
+    const mine = ++request, [chats, chat] = await Promise.all([api('GET', '/chats'), id && api('GET', `/chats/${id}?limit=${limit}`).catch((error) => { if (error.status === 404) return null; throw error; })]);
+    if (mine !== request || !page.isConnected) return;
+    if (id && !chat) return openMessages();
+    const now = JSON.stringify([chats, chat, new Date().toDateString()]);
+    if (now !== seen) { // drawing the same again would take away what is selected
+      seen = now;
+      drawList(chats);
+      if (chat) drawChat(chat);
+    }
+    if (chat?.unread && chat.messages.length && !document.hidden) {
+      state.alerts.messages = (await api('POST', `/chats/${id}/read`, { id: chat.messages.at(-1).id })).unread;
+      showAlerts();
+      await page.update();
+    }
+  };
+  if (state.value === 'new') attempt(drawNew); else if (!id) pane.append(nothing('Choose a conversation, or start a new one. Only the people in a conversation can read it.'));
+  queueMicrotask(() => attempt(page.update));
+  return page;
 }
 
 attempt(boot);

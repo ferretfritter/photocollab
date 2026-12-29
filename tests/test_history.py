@@ -123,6 +123,13 @@ def steps(site):
     yield "change_user", owner, lambda: do(site, owner, "patch", f"users/{user}", {"albums": [album], "can_comment": False, "password": "another one"})
     yield "delete_album", owner, lambda: do(site, owner, "delete", f"albums/{album}")
     yield "add_user", owner, lambda: do(site, owner, "post", "users", {"username": "Ray", "password": "long enough"})
+    group = lambda: last(site, "chats")
+    others = [row["id"] for row in rows(site, "SELECT id FROM users WHERE role = 'relative'")]
+    yield "start_chat", owner, lambda: do(site, owner, "post", "chats", {"users": others, "name": "Reunion", "text": "Hello"})
+    yield "send_message", owner, lambda: do(site, owner, "post", f"chats/{group()}/messages", {"text": "Who comes?"})
+    yield "delete_message", owner, lambda: do(site, owner, "delete", f"chats/{group()}/messages/{last(site, 'chat_messages')}")
+    yield "change_chat", owner, lambda: do(site, owner, "patch", f"chats/{group()}", {"name": "Summer reunion"})
+    yield "leave_chat", owner, lambda: do(site, owner, "post", f"chats/{group()}/leave")
     yield "event_done", owner, lambda: do(site, owner, "post", "events/done", {"ids": [one, two]})
     yield "event_again", owner, lambda: do(site, owner, "post", "events/again", {"ids": [one, two]})
     yield "delete_photos", owner, lambda: do(site, owner, "post", "photos/delete", {"ids": [one, two]})

@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, dates, history, locate, maps, places, processor, profiles, relatives
+from . import __version__, addresses, auth, background, chats, dates, history, locate, maps, places, processor, profiles, relatives
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
@@ -1531,6 +1531,16 @@ def create_app(config: Config | None = None) -> FastAPI:
     def delete_album(album_id: int, _=Depends(owner)):
         with db.write() as con:
             con.execute("DELETE FROM albums WHERE id = ?", (album_id,))
+
+    # ---- messages between users -------------------------------------------
+
+    chats.add_routes(app, db, signed_in)
+
+    @app.get("/api/alerts")
+    def alerts(user=Depends(signed_in)):
+        """What is new for this user. Every open page asks for it all the time, so it is kept small."""
+        with db.read() as con:
+            return {"messages": chats.unread(con, user["id"])}
 
     @app.post("/api/scan")
     def scan(_=Depends(owner)):
