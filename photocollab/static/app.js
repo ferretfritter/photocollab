@@ -37,23 +37,26 @@ async function api(method, path, body) {
   const data = await response.json().catch(() => null);
   if (response.ok) return data;
   if (response.status === 401 && state.user) { state.user = null; await boot(); }
-  throw Object.assign(new Error(typeof data?.detail === 'string' ? data.detail : 'Something went wrong. Try again.'), { status: response.status });
+  throw Object.assign(new Error(typeof data?.detail === 'string' ? data.detail : 'Something went wrong. Try again.'), { status: response.status, problem: data?.problem });
 }
 
 // Runs an action, showing why it failed if it does.
 async function attempt(action) {
-  try { return await action(); } catch (error) { toast(error.message); }
+  try { return await action(); } catch (error) { toast(error); }
 }
 
+// What an error says. If it is about a file, the owner can click it to see exactly what went wrong.
+const errorText = (error) => [error.message, error.problem && button('See details', () => showProblem(error.problem), 'link')].filter(Boolean);
+
 let toastTimer;
-// `undo` is the list of changes to take back, or a function that does it.
+// `text` can be an error too. `undo` is the list of changes to take back, or a function that does it.
 function toast(text, undo) {
   clearTimeout(toastTimer);
   const clear = () => $('#toast').replaceChildren();
-  $('#toast').replaceChildren(h('span', {}, text),
+  $('#toast').replaceChildren(h('span', {}, text instanceof Error ? errorText(text) : text),
     undo ? button('Undo', () => attempt(async () => { clear(); if (await (typeof undo === 'function' ? undo() : undoAll(undo)) === LATER) return; toast('Undone.'); await refresh(); }), 'undo') : '',
     button('Close', clear, 'close'));
-  toastTimer = setTimeout(clear, undo ? 20000 : 8000);
+  toastTimer = setTimeout(clear, undo || text.problem ? 20000 : 8000);
 }
 
 const undoAll = (ids) => api('POST', '/undo', { ids });
@@ -217,7 +220,7 @@ async function reload() {
     $('main').scrollTop = 0;
     maybeMore();
   } catch (error) {
-    toast(error.message);
+    toast(error);
     if (one !== reloads || !state.user) return;
     state.loading = 'failed';
     render();
@@ -239,7 +242,7 @@ function signIn(setup) {
   const submit = async (event) => {
     event.preventDefault();
     error.textContent = '';
-    try { await api('POST', setup ? '/setup' : '/login', { username: username.value, password: password.value }); await boot(); } catch (e) { error.textContent = e.message; }
+    try { await api('POST', setup ? '/setup' : '/login', { username: username.value, password: password.value }); await boot(); } catch (e) { error.replaceChildren(...errorText(e)); }
   };
   $('#root').replaceChildren(h('.signin', {}, h('form.stack', { onsubmit: submit }, h('h1', {}, 'PhotoCollab'),
     h('p.muted', {}, setup ? 'Create the owner account. The owner approves every change and decides who sees what.' : 'Sign in to see the family photos.'),
@@ -656,7 +659,7 @@ function editPlace() {
       const move = (from, to) => async () => { if (!here(from) || !free()) return false; await (to ? go('place', to) : go('places')); return true; };
       await startTask('change', { place: place.name, ...change }, { also: editor.said(), after: move(state.value, name), undone: name && move(name, place.name) });
       box.close();
-    } catch (x) { error.textContent = x.message; submit.disabled = false; }
+    } catch (x) { error.replaceChildren(...errorText(x)); submit.disabled = false; }
   };
   const submit = h('button.button.primary', { type: 'submit', style: 'align-self: flex-start' }, 'Save');
   const box = dialog('Edit place', h('form.stack', { onsubmit: save }, editor.node, h('p.small.muted', {}, `This is saved in ${place.count === 1 ? 'the photo' : `all ${plural(place.count, 'photo')}`} of this place. A new location moves the pin in ${place.count === 1 ? 'it' : 'each of them'}.`), error, submit));
@@ -839,7 +842,7 @@ function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
   let face, saving, busy = false, cancelled = false, left = false;
   // The face is saved first, which is quick, so that a name never has to wait for the recognition.
   const add = () => { saving = api('POST', `/photos/${photo.id}/faces`, drawn); saving.then(added, failed); return saving; };
-  const failed = (error) => { saving = null; if (cancelled) return; if (open()) hint.replaceChildren(error.message); else toast(error.message); };
+  const failed = (error) => { saving = null; if (cancelled) return; if (open()) hint.replaceChildren(...errorText(error)); else toast(error); };
   const added = async ({ id }) => {
     face = { id, photo: photo.id };
     if (cancelled) return attempt(() => api('DELETE', `/faces/${id}`));
@@ -860,7 +863,7 @@ function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
     } catch (error) {
       busy = save.disabled = false;
       save.textContent = 'Save';
-      if (open()) hint.replaceChildren(error.message); else toast(`${name} was not saved. ${error.message}`);
+      if (open()) hint.replaceChildren(...errorText(error)); else toast(`${name} was not saved. ${error.message}`);
     }
   };
   const close = () => { node.remove(); stop(); document.removeEventListener('pointerdown', press, true); document.removeEventListener('click', click, true); };
@@ -884,7 +887,7 @@ function nameDrawn(photo, drawn, { framed, sheet, row, stop }) {
       close();
       show(now);
       toast('The face was saved without a name.', () => api('DELETE', `/faces/${face.id}`));
-    } catch (error) { busy = left = false; if (!open()) toast(error.message); } // otherwise the hint says what went wrong
+    } catch (error) { busy = left = false; if (!open()) toast(error); } // otherwise the hint says what went wrong
   };
   // Only a click that also began outside, so not the end of drawing the frame or of selecting text in the name box.
   let outside = false;
@@ -927,7 +930,7 @@ async function lookAgain(photo) {
   } catch (error) {
     drop();
     if (here()) renderMain();
-    toast(error.message);
+    toast(error);
   }
 }
 
@@ -1328,7 +1331,7 @@ function eraseDialog(ids, given) {
       await startTask('erase', { ids });
       box.close();
       given?.();
-    } catch (x) { error.textContent = x.message; sure.disabled = false; }
+    } catch (x) { error.replaceChildren(...errorText(x)); sure.disabled = false; }
   }, 'button.danger');
   const box = dialog('Delete for good?', h('p', {}, `${many ? `These ${plural(ids.length, 'photo')}` : 'This photo'} and all names, dates and comments on ${many ? 'them' : 'it'} will be removed from PhotoCollab. This cannot be undone.`),
     h('p.muted', {}, `The original${many ? 's stay' : ' stays'} in your photo folder, and will not be copied in again.`), error, h('.row', {}, sure, button('Cancel', () => box.close())));
@@ -1414,6 +1417,8 @@ function zoomable(photo) {
   const small = partOf(photo, 'large');
   const file = asFile(photo), image = h('img', { src: zoom.size && copyOf(photo, zoom.size), ...file, alt: photo.description || photo.name, style: `aspect-ratio: ${photo.width} / ${photo.height}; background: center / 100% 100% url(/api/photos/${photo.id}/image)`, onload: () => preload(photo, stage) }); // the thumbnail shows until the photo is there
   const framed = withFaces(photo, image, true), stage = h('.stage', {}, framed);
+  image.addEventListener('error', () => stage.replaceChildren(h('.stack.unshown', { role: 'alert' }, h('p', {}, 'This photo could not be shown.'),
+    isOwner() && button('See what went wrong', () => openProblem({ kind: 'picture', ref: photo.id })))));
   let fit = 1, low = 1, high = 3, at = { x: 0, y: 0, w: 0, h: 0 }, loose = false;
 
   const sharpen = () => { // a larger copy is only loaded when it shows more
@@ -1695,7 +1700,7 @@ function placeEditor(start) {
     (place.used ? node.closest('section, .card, dialog').querySelector('.primary') : where).focus();
   };
   const look = async (mine, q) => {
-    const found = await api('GET', '/places?' + new URLSearchParams({ q })).catch((e) => { note.textContent = e.message; });
+    const found = await api('GET', '/places?' + new URLSearchParams({ q })).catch((e) => { note.replaceChildren(...errorText(e)); });
     if (mine !== turn || !found) return;
     const used = found.filter((p) => p.used && (q || p.name !== start?.name || p.pin !== start?.pin)), towns = found.filter((p) => !p.used);
     if (q) shown = { q, used, towns };
@@ -1726,7 +1731,7 @@ function placeEditor(start) {
     clearTimeout(timer);
     results.replaceChildren();
     note.textContent = online ? 'Looking up the address…' : '';
-    const { choices, problem } = await api('POST', '/places/address', { text: q, online }).catch((e) => { if (mine === turn) note.textContent = e.message; throw e; });
+    const { choices, problem } = await api('POST', '/places/address', { text: q, online }).catch((e) => { if (mine === turn) note.replaceChildren(...errorText(e)); throw e; });
     if (mine !== turn) throw new Error('The place was changed meanwhile. Save again.');
     if (choices.length === 1) { take(choices[0], problem); return true; }
     note.textContent = [problem, 'Choose which one you mean.'].filter(Boolean).join(' ');
@@ -1999,12 +2004,12 @@ function findLocation(photo) {
       if (now.problem) error.textContent = now.problem;
       told.replaceChildren();
       if (now.answer) await show(now.answer);
-    } catch (problem) { told.replaceChildren(); error.textContent = problem.message; }
+    } catch (problem) { told.replaceChildren(); error.replaceChildren(...errorText(problem)); }
     rest.hidden = settle.hidden = false;
     again.disabled = false;
     draw();
   };
-  const ask = async () => { again.disabled = true; try { await wait(await api('POST', path, { hint: hint.value })); } catch (problem) { error.textContent = problem.message; again.disabled = false; } };
+  const ask = async () => { again.disabled = true; try { await wait(await api('POST', path, { hint: hint.value })); } catch (problem) { error.replaceChildren(...errorText(problem)); again.disabled = false; } };
   const rest = h('.stack', { hidden: true }, h('.above', {}, kinds, search.node), view,
     h('form.stack', { onsubmit: (event) => { event.preventDefault(); return ask(); } }, labelled('Something you know that can help Claude', hint), h('.row', {}, again)));
   const settle = h('.stack', { hidden: true }, beside, where, labelled('Name, if you want one', name), h('.row', {}, use, back));
@@ -2042,6 +2047,7 @@ function renderDetails() {
       withFaces(photo, h('img', { src: `/api/photos/${photo.id}/image`, ...asFile(photo), width: photo.width, height: photo.height, style: 'width: auto; height: auto', alt: photo.description || photo.name })),
       h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), button('Enlarge', () => showBig(photo.id), 'link')),
       !photo.deleted && h('.row', { style: 'gap: 0 18px' }, !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'), boxesButton(photo, 'link'))),
+    ...(!photo.problems?.length ? [] : [h('section.stack', { style: 'gap: 8px' }, h('h3', {}, 'Problems with this file'), photo.problems.map((one) => problemLine({ ...one, file: null })))]),
     ...(photo.deleted ? [deletedSection(photo)] : [
     h('.fields', {}, isOwner() && pending.length > 0 && reviewSection(photo, pending), h('.column', {}, dateSection(photo, pending), placeSection(photo, pending)), peopleSection(photo, pending), h('.column', {}, descriptionSection(photo, pending), talkSection('photo', photo), fileSection(photo)))])]);
   // A map of the same spot moves along, where the browser can do that, so that it does not load again after every change.
@@ -2117,7 +2123,7 @@ async function savePerson(box, error, put, text, undo) {
     await refresh();
     if (open?.who && photo === state.photo?.id) edit(open);
     toast(typeof text === 'function' ? text() : text, undo);
-  } catch (x) { error.textContent = x.message; }
+  } catch (x) { error.replaceChildren(...errorText(x)); }
 }
 
 // Asks for the day someone was `born` or `died`.
@@ -2424,7 +2430,7 @@ function dialog(heading, ...content) {
 // Asks for one line of text, keeping the dialog open while the answer is refused. `field` makes another kind of box for it.
 function ask(heading, text, start, label, action, field = (props) => h('input.field', { maxLength: 100, ...props })) {
   const input = field({ id: 'answer', value: start, required: true }), error = h('p.error', { role: 'alert' });
-  const box = dialog(heading, h('form.stack', { onsubmit: async (e) => { e.preventDefault(); try { await action(input.value); box.close(); } catch (x) { error.textContent = x.message; } } }, labelled(text, input), error, h('button.button.primary', { type: 'submit', style: 'align-self: flex-start' }, label)));
+  const box = dialog(heading, h('form.stack', { onsubmit: async (e) => { e.preventDefault(); try { await action(input.value); box.close(); } catch (x) { error.replaceChildren(...errorText(x)); } } }, labelled(text, input), error, h('button.button.primary', { type: 'submit', style: 'align-self: flex-start' }, label)));
   input.focus();
 }
 
@@ -2440,7 +2446,7 @@ function bulkDate(ids, given, start) {
   const box = dialog(`Set the date of ${plural(ids.length, 'photo')}`, editor.node, best && h('p.small.muted', {}, `This starts with ${best.label}, the most exact date among these photos.`), h('p.small.muted', {}, 'With an exact day, each photo keeps the time it has, unless you enter a new one. Photos with the same date and time are filed a second apart, in the order shown.'), error, button('Save to photos', async (e) => {
     e.target.disabled = true;
     const order = [...new Set([...state.photos.map((p) => p.id).filter((id) => ids.includes(id)), ...ids])]; // some may not be shown now
-    try { await startTask('change', { ids: order, date: editor.value(), keep_time: true }); box.close(); given(); } catch (x) { error.textContent = x.message; e.target.disabled = false; }
+    try { await startTask('change', { ids: order, date: editor.value(), keep_time: true }); box.close(); given(); } catch (x) { error.replaceChildren(...errorText(x)); e.target.disabled = false; }
   }, 'button.primary', { style: 'align-self: flex-start' }));
 }
 
@@ -2448,7 +2454,7 @@ function bulkPlace(ids, given, after) {
   const editor = placeEditor(null), error = h('p.error', { role: 'alert' });
   const box = dialog(`Set the place of ${plural(ids.length, 'photo')}`, editor.node, h('p.small.muted', {}, 'This replaces any place these photos already have.'), error, button('Save to photos', async (e) => {
     e.target.disabled = true;
-    try { await startTask('change', { ids, location: await editor.value() }, { also: editor.said(), after }); box.close(); given(); } catch (x) { error.textContent = x.message; e.target.disabled = false; }
+    try { await startTask('change', { ids, location: await editor.value() }, { also: editor.said(), after }); box.close(); given(); } catch (x) { error.replaceChildren(...errorText(x)); e.target.disabled = false; }
   }, 'button.primary', { style: 'align-self: flex-start' }));
 }
 
@@ -2477,7 +2483,7 @@ const albumDialog = (album) => attempt(async () => {
     isOwner() && album.by && album.users.length > 0 && !album.approved && h('p', { role: 'status' }, `${album.by} changed this album after you shared it. The others see it again once you save.`),
     album.by && h('p.small.muted', {}, isOwner() ? `${album.by} made this album. Others you choose see only the photos in it that you also share with them in another way.` : 'The owner also sees this album, and can show it to others. If you change it, they see it again after the owner approves.'),
     !isOwner() ? null : users.length ? h('ul', {}, users.map((u) => h('li', {}, h('label.check', {}, h('input', { type: 'checkbox', checked: chosen.has(u.id), onchange: (e) => (e.target.checked ? chosen.add(u.id) : chosen.delete(u.id)) }), u.name, !u.active && h('span.muted', {}, 'no access'))))) : h('p.muted', {}, 'Add users in Settings first. Open it from your picture at the top.'),
-    error, h('.row', {}, button('Save', async () => { try { await api('PATCH', '/albums/' + album.id, { name: name.value, ...(isOwner() && { users: [...chosen] }) }); box.close(); await refresh(); } catch (e) { error.textContent = e.message; } }, 'button.primary'), h('span.grow'), remove));
+    error, h('.row', {}, button('Save', async () => { try { await api('PATCH', '/albums/' + album.id, { name: name.value, ...(isOwner() && { users: [...chosen] }) }); box.close(); await refresh(); } catch (e) { error.replaceChildren(...errorText(e)); } }, 'button.primary'), h('span.grow'), remove));
 });
 
 // ---- account menu and settings ---------------------------------------------
@@ -2515,7 +2521,7 @@ function settingsForm(action, label, ...content) {
     event.preventDefault();
     submit.disabled = true;
     said.textContent = '';
-    try { said.textContent = await action(event.target) ?? 'Saved.'; said.className = 'muted'; } catch (error) { said.textContent = error.message; said.className = 'error'; }
+    try { said.textContent = await action(event.target) ?? 'Saved.'; said.className = 'muted'; } catch (error) { said.replaceChildren(...errorText(error)); said.className = 'error'; }
     submit.disabled = false;
   } }, content, h('.row', {}, submit, said));
 }
@@ -2696,10 +2702,10 @@ async function endTasks() {
   if (state.stale && free()) { state.stale = false; await refresh(); }
   if (!ended.length) return;
   const last = ended.at(-1);
-  toast([last.said, last.failed && `${plural(last.failed, 'photo')} could not be changed. See the lower left for why.`, then.get(last.id)?.also].filter(Boolean).join(' '), last.can_undo && undoTask(last.id, then.get(last.id)));
+  toast([last.said, last.failed && `${plural(last.failed, 'photo')} could not be changed. Click it at the lower left to see why.`, then.get(last.id)?.also].filter(Boolean).join(' '), last.can_undo && undoTask(last.id, then.get(last.id)));
 }
 
-const givenTasks = (full) => [state.library.tasks_error && h('p.error', {}, state.library.tasks_error), ...state.library.tasks.map((task) => givenTask(task, full))].filter(Boolean);
+const givenTasks = (full) => [state.library.tasks_error && stopped('Your changes', state.library.tasks_error), ...state.library.tasks.map((task) => givenTask(task, full))].filter(Boolean);
 
 // One task with its progress, or with what it did. With `full` also which photos something went wrong with.
 function givenTask(task, full) {
@@ -2709,8 +2715,8 @@ function givenTask(task, full) {
     !task.said && [h('span.muted', {}, task.done ? `${task.done.toLocaleString()} of ${task.total.toLocaleString()}` : 'Waiting'), bar({ part: task.done / task.total, name: task.doing })]),
   full && task.file && h('p.small.wrap', {}, h('strong', {}, 'Now: '), task.file),
   task.failed > 0 && h('p.small.error', {}, `${plural(task.failed, 'photo')} could not be changed.`),
-  full && task.problems.map((one) => h('p.small.wrap', {}, h('strong', {}, one.file), h('br'), one.why)),
-  full && task.failed > task.problems.length && h('p.small.muted', {}, `And ${(task.failed - task.problems.length).toLocaleString()} more.`),
+  full && task.problems.map(problemLine),
+  full && moreProblems(task.failed - task.problems.length, task.id),
   h('.row', {}, task.can_stop && tend('stop', 'Stop'), task.can_undo && press('undo', 'Undo', undoTask(task.id)),
     task.said && task.failed > 0 && [tend('retry', 'Try again'), !full && button('Why?', tasksDialog, 'link', { id: 'task-why-' + task.id })], task.said && tend('close', 'Close')));
 }
@@ -2765,17 +2771,57 @@ function renderTasks() {
 const checkForPhotos = () => attempt(async () => { await api('POST', '/scan'); Object.assign(state.library.scan, { running: true, step: 'Looking for new photos', done: 0, total: 0, added: 0, problems: 0, note: null, error: null }); renderTasks(); wake?.(); });
 const tasksDialog = () => { dialog('What PhotoCollab is doing', h('.stack', { id: 'task-details' }, taskDetails(tasks()))); wake?.(); };
 
+// One file that something went wrong with. A click shows everything about it.
+const problemLine = (one) => h('button.problem', { type: 'button', id: `problem-${one.kind}-${one.ref}`, 'aria-haspopup': 'dialog', onclick: () => openProblem(one) },
+  one.file && h('strong', {}, one.file), h('span.error', {}, [one.what, one.why].filter(Boolean).join('. ')), h('span.see', {}, 'See details'));
+const openProblem = (one) => attempt(async () => showProblem(await api('GET', '/problem?' + new URLSearchParams({ kind: one.kind, ref: one.ref }))));
+const moreProblems = (count, task) => count > 0 && button(`Show all, ${count.toLocaleString()} more`, () => attempt(async () => {
+  const { files } = await api('GET', '/problems' + (task ? `?task=${task}` : ''));
+  problemBox(plural(files.length, 'problem') + ' with files', files.map(problemLine));
+}), 'link', { id: `problems-all-${task ?? ''}` });
+// A job that stopped, with the reason for it.
+const stopped = (name, job) => h('button.problem', { type: 'button', id: `stopped-${name}`, 'aria-haspopup': 'dialog', onclick: () => showProblem({ what: name, why: job.error, at: job.failed_at, details: job.details }) },
+  h('span.error', {}, job.error), h('span.see', {}, 'See details'));
+
+// A window of its own, so that what is half done in another one stays.
+function problemBox(heading, ...content) {
+  const box = h('dialog.what-happened', { 'aria-label': heading });
+  box.append(h('.stack', {}, h('.spread', {}, h('h2', {}, heading), button('Close', () => box.close(), 'link')), content));
+  box.addEventListener('close', () => box.remove());
+  document.body.append(box);
+  box.showModal();
+  return box;
+}
+
+// Exactly what went wrong with one file, or with a job.
+function showProblem(one) {
+  const row = (name, value) => value && h('.fact', {}, h('strong', {}, name), h('span.wrap', {}, value));
+  const again = async () => {
+    await api('POST', one.kind === 'task' ? `/tasks/${one.ref.split(':')[0]}/retry` : '/retry');
+    document.querySelectorAll('dialog.what-happened').forEach((other) => other.close());
+    state.library = await api('GET', '/library');
+    renderTasks();
+    wake?.();
+    toast('Trying again. If it does not work, the problem is shown again.');
+  };
+  const box = problemBox('What went wrong', row('File', one.file), row('Original', one.original !== one.file && one.original), row('Copy', one.path !== one.file && one.path),
+    row('What', one.what), row('Why', one.why), row('When', one.at && new Date(one.at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'medium' })), row('What to do', one.tip),
+    one.details ? [h('strong', {}, 'The exact error'), h('pre.exact', { tabIndex: 0 }, one.details)] : h('p.small.muted', {}, 'The exact error was not kept. Try again to see it.'),
+    h('.row', {}, one.kind && one.kind !== 'change' && button('Try again', () => attempt(again), 'button.primary'),
+      one.photo && button('Open photo', () => { box.close(); $('#dialog').close(); return attempt(() => showBig(one.photo)); }),
+      one.details && navigator.clipboard && button('Copy the error', () => attempt(async () => { await navigator.clipboard.writeText([one.file, one.what, one.why, one.details].filter(Boolean).join('\n')); toast('Copied.'); }))));
+}
+
 // The files that something went wrong with. They are also tried again at every start.
 function failedDetails() {
   const { count, files } = state.library.failed;
   return !count ? [] : [h('section.card', {}, h('.spread', {}, h('strong', {}, `${plural(count, 'problem')} with files`), button('Try again', () => attempt(async () => { await api('POST', '/retry'); state.library.failed = { count: 0, files: [] }; renderTasks(); wake?.(); }), 'button', { id: 'tasks-retry' })),
-    files.map((one) => h('p.small.wrap', {}, h('strong', {}, one.file), h('br'), [one.what, one.why].filter(Boolean).join('. '))),
-    count > files.length && h('p.small.muted', {}, `And ${(count - files.length).toLocaleString()} more.`))];
+    files.map(problemLine), moreProblems(count - files.length))];
 }
 
 function taskDetails(list) {
   return [...givenTasks(true), ...failedDetails(), ...list.map((task) => h('section.card', {}, h('.spread', {}, h('strong', {}, task.name), h('span', {}, task.state === 'Working' ? percent(task) || 'Working' : task.state === 'Waiting' ? `Waiting, ${percent(task)}` : task.state)),
-    task.state === 'Done' ? '' : bar(task), task.job.error && h('p.error', {}, task.job.error),
+    task.state === 'Done' ? '' : bar(task), task.job.error && stopped(task.name, task.job),
     task.job.running && h('p.small.wrap', {}, h('strong', {}, task.now === task.name ? 'Now: ' : `${task.now}: `), task.job.file || 'starting'),
     task.detail.filter(Boolean).map((line) => h('p.small.muted', {}, line))))];
 }
@@ -2861,7 +2907,7 @@ function messagesView() {
     const name = h('input.field', { value: chat.name, maxLength: 100, placeholder: chatName({ ...chat, name: '' }) }), error = h('p.error', { role: 'alert' });
     const save = async (event) => {
       event.preventDefault();
-      try { await api('PATCH', '/chats/' + id, { ...(name.value !== chat.name && { name: name.value }), add: [...add] }); box.close(); await page.update(); } catch (e) { error.textContent = e.message; }
+      try { await api('PATCH', '/chats/' + id, { ...(name.value !== chat.name && { name: name.value }), add: [...add] }); box.close(); await page.update(); } catch (e) { error.replaceChildren(...errorText(e)); }
     };
     const box = dialog('Group settings', h('form.stack', { onsubmit: save }, labelled('Name of the group', name), h('p.small.muted', {}, `In this group: ${['you', ...chat.people.map((one) => one.name)].join(', ')}`),
       people.length > 0 && h('fieldset', {}, h('legend', {}, 'Add people'), h('p.small.muted', {}, 'They see what is written from now on.'), peopleBoxes(people, add)), error,

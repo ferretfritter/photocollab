@@ -326,6 +326,13 @@ dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px);
 .map-pin path { fill: var(--pin); stroke: #fff; stroke-width: 1.5; }
 .map-pin circle { fill: #fff; }
 dialog::backdrop { background: rgb(0 0 0 / .45); }
+.problem { display: grid; gap: 2px; width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: none; color: inherit; font-size: 14px; font-weight: 400; text-align: left; overflow-wrap: anywhere; }
+.problem:hover { background: var(--well); }
+.problem .see { color: var(--link); font-weight: 600; }
+.what-happened { width: min(640px, calc(100vw - 32px)); }
+.what-happened .fact { grid-template-columns: 116px minmax(0, 1fr); }
+.exact { max-height: 40vh; margin: 0; padding: 11px 13px; overflow: auto; border-radius: 8px; background: var(--well); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.unshown { place-items: center; padding: 40px 20px; text-align: center; }
 dialog li, .check { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 44px; font-size: 15px; }
 dialog .steps { margin: 0; padding-left: 22px; }
 dialog .steps li { display: list-item; min-height: 0; margin-bottom: 8px; }
@@ -334,7 +341,7 @@ dialog ul { margin: 0; padding: 0; list-style: none; }
 #toast:not(:empty) { position: fixed; left: 50%; bottom: 20px; z-index: 9; transform: translateX(-50%); display: flex; align-items: center; gap: 14px; width: max-content; max-width: calc(100vw - 32px); padding: 8px 12px 8px 18px; border-radius: 10px; background: var(--bubble); color: #fff; }
 #toast span { overflow-wrap: anywhere; }
 #toast button { min-height: 40px; padding: 0 6px; border: 0; background: none; font-weight: 600; }
-#toast button.undo { color: #a9bdff; }
+#toast button:is(.undo, .link) { color: #a9bdff; }
 .phone { display: none; }
 
 @media (max-width: 1080px) { .app { --lists: 200px; --usual: 320px; } }

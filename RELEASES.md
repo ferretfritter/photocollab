@@ -2,6 +2,25 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.44 (2026-12-29)
+
+### New
+- **See exactly what went wrong with a file.** Click a problem to see which file it is about, what was not done, why, when
+  it happened, what you can do about it, and the exact error. **Try again** and **Open photo** are there too. This works for
+  the problems at the lower left, for photos that a change did not work for, and for messages about a change that could
+  not be saved.
+- The details of a photo now show the problems with its file, and an enlarged photo that cannot be shown says so.
+- These are now listed as problems too: folders and files that PhotoCollab may not open, photos of which no picture can
+  be made, and files whose date, place and people could not be read.
+- If work in the background stops, you can click that message to see the error. You no longer need the container log.
+- Only you see file names, folders and errors. Other users only read that something did not work, and why if it is known.
+
+### Fixed
+- If the date, place and people in new photos could not be read, the photos were copied without them and nobody was told.
+  Now each photo is tried again by itself. One that still cannot be read is not copied, and is listed as a problem.
+- A full disk, or a photo that is missing, now gives a clear message when you save a change, instead of "Something went
+  wrong".
+
 ## 0.9.43 (2026-12-29)
 
 ### New
