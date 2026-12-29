@@ -1,8 +1,11 @@
 """The web server: sign-in, the photo library, suggestions and review."""
+import hashlib
 import json
 import logging
 import re
 import secrets
+import sqlite3
+import subprocess
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -10,21 +13,26 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, dates, locate, maps, places, processor, profiles, relatives
+from . import __version__, addresses, auth, background, chats, comments, dates, history, locate, maps, metadata, places, problems, processor, profiles, relatives
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
 from .events import LARGEST, EventFinder, box
 from .faces import FaceFinder, guesses
-from .library import SIZES, DetailsWriter, Library, Refused, clean_name, clean_source, clean_text
+from .library import SIZES, DetailsWriter, Library, PictureMaker, Refused, clean_name, clean_source, clean_text
 from .tasks import Item, Tasks
 
+log = logging.getLogger("photocollab")
 COOKIE = "photocollab"
+FOREVER = "public, max-age=31536000, immutable"
+KEEP = "private, max-age=2592000, immutable"  # for pictures that never change, as no number is used twice
 STATIC = Path(__file__).parent / "static"
 # What Google says its map needs: https://developers.google.com/maps/documentation/javascript/content-security-policy
 # Only the page with that map in it gets this.
@@ -65,6 +73,8 @@ class UserChange(Profile):
     active: bool | None = None
     can_suggest: bool | None = None
     can_comment: bool | None = None
+    can_make_albums: bool | None = None
+    all_photos: bool | None = None
     albums: list[int] | None = Field(None, max_length=10_000)
 
 
@@ -81,6 +91,15 @@ class Address(BaseModel):
 
 class Hint(BaseModel):
     hint: str = Field("", max_length=1000)
+
+
+class Comment(BaseModel):
+    text: str
+    reply_to: int | None = None
+
+
+class Seen(BaseModel):
+    last: int
 
 
 class Decision(BaseModel):
@@ -113,6 +132,7 @@ class ChangeTask(NewValues):
 
 class AlbumChange(BaseModel):
     name: str | None = None
+    details: str | None = None
     users: list[int] | None = None
     add: list[int] = Field([], max_length=100_000)
     remove: list[int] = Field([], max_length=100_000)
@@ -120,6 +140,10 @@ class AlbumChange(BaseModel):
 
 class Name(BaseModel):
     name: str
+
+
+class NewAlbum(Name):
+    add: list[int] = Field([], max_length=100_000)
 
 
 class Birth(BaseModel):
@@ -210,7 +234,7 @@ def clean_value(kind: str, value):
         raise Refused("That suggestion is not valid.")
     if kind == "person":
         return clean_name(value)
-    text = clean_text(value, 5000, "comment")
+    text = clean_text(value, 5000, "description")
     if not text:
         raise Refused("Write something first.")
     return text
@@ -218,6 +242,13 @@ def clean_value(kind: str, value):
 
 def age_text(value: dict) -> str:
     return f"{value['person']} is {value['age'] or 'under 1'} here"
+
+
+async def recorded(request: Request) -> None:
+    """Every request that can change something is an action of whoever is signed in; see history.py."""
+    kind = request.scope["endpoint"].__name__
+    asked = request.method not in ("GET", "HEAD") and kind not in history.QUESTIONS
+    history.start(history.Action(kind, request.path_params) if asked else None)
 
 
 def create_app(config: Config | None = None) -> FastAPI:
@@ -228,9 +259,12 @@ def create_app(config: Config | None = None) -> FastAPI:
     finder = FaceFinder(config, db, library)
     contents = ContentFinder(config, db, library)
     jobs = [job for job, wanted in ((contents, config.find_contents), (finder, config.find_faces)) if wanted]
+    pictures, enlarged = PictureMaker(db, library, "medium"), PictureMaker(db, library, "large")
+    jobs.insert(0, pictures)  # it is quick, and what everyone sees
     events = EventFinder(db, contents)
     if config.find_contents:
         jobs.append(events)  # after the others, because it compares what they found
+    jobs.append(enlarged)  # last, since all photos together can take a while
     writer = DetailsWriter(db, library)
     tiles = "" if config.map_tiles.lower() in ("off", "false", "no", "0") else config.map_tiles
     tile_site = re.match(r"https?://[\w.:-]+", tiles)  # the only other site that the pages may show pictures from
@@ -239,7 +273,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     if not re.fullmatch(r"[\w-]*", config.google_maps_key):
         raise ValueError("GOOGLE_MAPS_KEY is not a key.")
     pin_map = {"google": config.google_maps_key} if tiles and config.google_maps_key else {"tiles": tiles} if tiles else None
-    pictures = f"img-src 'self' blob: data:{' ' + tile_site[0] if pin_map and 'tiles' in pin_map else ''}"
+    pictures_from = f"img-src 'self' blob: data:{' ' + tile_site[0] if pin_map and 'tiles' in pin_map else ''}"
     # The satellite map in the details is a page of Google in a frame.
     frames = "frame-src 'self' https://www.google.com; " if pin_map and "google" in pin_map else ""
     lookup = addresses.Lookup("" if config.address_lookup.lower() in ("off", "false", "no", "0") else config.address_lookup)
@@ -256,6 +290,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_):
         logging.basicConfig(level=logging.INFO)
+        threading.Thread(target=maps.get_ready, daemon=True).start()
         threading.Thread(target=keep_scanning, daemon=True).start()
         threading.Thread(target=background.run, args=(jobs, stopping), daemon=True).start()
         threading.Thread(target=background.run, args=([writer], stopping), daemon=True).start()
@@ -263,44 +298,84 @@ def create_app(config: Config | None = None) -> FastAPI:
         yield
         stopping.set()
 
-    app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    app.state.locator = locator
+    app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, dependencies=[Depends(recorded)])
+    app.state.locator, app.state.pictures, app.state.enlarged = locator, pictures, enlarged
     app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.events, app.state.writer = db, library, finder, contents, events, writer
 
     @app.exception_handler(Refused)
     @app.exception_handler(dates.BadDate)
     @app.exception_handler(places.BadPlace)
-    async def refused(_, error):
-        return JSONResponse({"detail": str(error)}, 400)
+    def refused(request: Request, error):
+        """If a file is the reason, the owner can see exactly what went wrong with it."""
+        with_file = error.__cause__ and asked_by_owner(request)
+        return JSONResponse({"detail": str(error)} | ({"problem": problems.now(error, getattr(error, "photo", None))} if with_file else {}), 400)
 
-    @app.middleware("http")
-    async def protect(request: Request, call_next):
-        # Another site can make a browser send the cookie, but not this header.
-        if request.method not in ("GET", "HEAD") and request.headers.get("x-photocollab") != "1":
-            return JSONResponse({"detail": "This request did not come from PhotoCollab."}, 403)
-        response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Referrer-Policy"] = "same-origin"
-        response.headers["Content-Security-Policy"] = f"default-src 'self'; {pictures}; {frames}frame-ancestors 'none'"
-        if request.url.path == "/google-map.html" and pin_map and "google" in pin_map:
-            response.headers["X-Frame-Options"] = "SAMEORIGIN"
-            response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"  # Google checks which site uses the key
-            response.headers["Content-Security-Policy"] = GOOGLE_MAP
-        if request.url.path.startswith("/api/") and "cache-control" not in response.headers:
-            response.headers["Cache-Control"] = "no-store"
-        elif "cache-control" not in response.headers:
-            response.headers["Cache-Control"] = "no-cache"  # ask whether it changed, so that an update is seen at once
-        return response
+    @app.exception_handler(OSError)
+    @app.exception_handler(metadata.MetadataError)
+    @app.exception_handler(subprocess.SubprocessError)
+    @app.exception_handler(sqlite3.OperationalError)
+    def went_wrong(request: Request, error):
+        log.error("%s failed", request.url.path, exc_info=error)
+        text = f"That did not work. {problems.cause(error)}".strip()
+        return JSONResponse({"detail": text} | ({"problem": problems.now(error)} if asked_by_owner(request) else {}), 500)
+
+    def asked_by_owner(request: Request) -> bool:
+        try:
+            with db.read() as con:
+                user = auth.session_user(con, request.cookies.get(COOKIE))
+        except sqlite3.OperationalError:
+            return False
+        return bool(user) and user["role"] == "owner"
+
+    # The page asks for its files with what is in them as a version, so that a browser keeps them until an update.
+    versions = {f"/{file}": "v=" + hashlib.sha256((STATIC / file).read_bytes()).hexdigest()[:12] for file in ("app.js", "theme.js", "style.css")}
+
+    def protected(app):
+        """What every request and answer goes through. It is plain ASGI, as the middleware of FastAPI takes as long as
+        looking up a thumbnail does."""
+        common = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin",
+                  "Content-Security-Policy": f"default-src 'self'; {pictures_from}; {frames}frame-ancestors 'none'"}
+
+        async def protect(scope, receive, send):
+            if scope["type"] != "http":
+                return await app(scope, receive, send)
+
+            async def answer(message):
+                if message["type"] == "http.response.start":
+                    headers = MutableHeaders(scope=message)
+                    headers.update(common)
+                    if scope["path"] == "/google-map.html" and pin_map and "google" in pin_map:
+                        headers["X-Frame-Options"] = "SAMEORIGIN"
+                        headers["Referrer-Policy"] = "strict-origin-when-cross-origin"  # Google checks which site uses the key
+                        headers["Content-Security-Policy"] = GOOGLE_MAP
+                    # The pages ask each time whether they changed, so that an update is seen at once.
+                    headers.setdefault("Cache-Control", "no-store" if scope["path"].startswith("/api/")
+                                       else FOREVER if scope["query_string"].decode("latin-1") == versions.get(scope["path"]) else "no-cache")
+                await send(message)
+
+            # Another site can make a browser send the cookie, but not this header.
+            if scope["method"] not in ("GET", "HEAD") and Headers(scope=scope).get("x-photocollab") != "1":
+                return await JSONResponse({"detail": "This request did not come from PhotoCollab."}, 403)(scope, receive, send)
+            await app(scope, receive, answer)
+
+        return protect
+
+    app.add_middleware(protected)
+    # Text gets three to ten times smaller. Pictures would not, and downloads have to be able to go on after a break.
+    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5, exclude_content_types=("image/*", "application/octet-stream"))
 
     # ---- who is asking ---------------------------------------------------
 
-    def signed_in(request: Request) -> dict:
-        with db.read() as con:
-            user = auth.session_user(con, request.cookies.get(COOKIE))
+    def who(con, request: Request) -> dict:
+        user = auth.session_user(con, request.cookies.get(COOKIE))
         if not user:
             raise HTTPException(401, "Please sign in.")
+        history.by(user["id"])
         return dict(user)
+
+    def signed_in(request: Request) -> dict:
+        with db.read() as con:
+            return who(con, request)
 
     def owner(user: dict = Depends(signed_in)) -> dict:
         if user["role"] != "owner":
@@ -310,10 +385,17 @@ def create_app(config: Config | None = None) -> FastAPI:
     def visible(user: dict, photo: str = "p.id") -> tuple[str, list]:
         """SQL that limits photos to those the user may see. Nobody sees deleted ones, except on the page for them."""
         kept = f"{photo} NOT IN (SELECT photo_id FROM deleted)"
-        if user["role"] == "owner":
+        if user["role"] == "owner" or user["all_photos"]:
             return kept, []
-        return (f"{kept} AND {photo} IN (SELECT photo_id FROM album_photos JOIN album_users USING (album_id) WHERE user_id = ?)",
-                [user["id"]])
+        # Only the owner's albums share photos. Those that users make can get any photo they see, also after sharing.
+        return (f"{kept} AND {photo} IN (SELECT photo_id FROM album_photos JOIN album_users USING (album_id)"
+                " JOIN albums ON albums.id = album_id WHERE albums.user_id IS NULL AND album_users.user_id = ?)", [user["id"]])
+
+    def listed(user: dict) -> str:
+        """SQL for the albums a user may open: their own and those shared with them. The owner sees all."""
+        return "1" if user["role"] == "owner" else (
+            f"(albums.user_id = {int(user['id'])} OR albums.approved AND albums.id IN"
+            f" (SELECT album_id FROM album_users WHERE user_id = {int(user['id'])}))")
 
     def find(con, user: dict, photo_id: int, deleted: bool = False):
         """A photo the user may see. With `deleted` the owner also finds deleted ones."""
@@ -360,6 +442,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 raise HTTPException(403, "PhotoCollab is already set up.")
             user_id = con.execute("INSERT INTO users (username, role, password, created_at) VALUES (?, 'owner', ?, ?)",
                                   (name, password, time.time())).lastrowid
+            history.by(user_id)
             sign_in(request, response, con, user_id)
 
     @app.post("/api/login")
@@ -375,12 +458,15 @@ def create_app(config: Config | None = None) -> FastAPI:
             by_name.failed(name)
             raise HTTPException(401, "That username and password do not match.")
         by_address.clear(address)
+        history.by(user["id"])
         with db.write() as con:
             sign_in(request, response, con, user["id"])
 
     @app.post("/api/logout")
     def logout(request: Request, response: Response):
         with db.write() as con:
+            if user := auth.session_user(con, request.cookies.get(COOKIE)):
+                history.by(user["id"])
             con.execute("DELETE FROM sessions WHERE token = ?", (auth.token_hash(request.cookies.get(COOKIE, "")),))
         response.delete_cookie(COOKIE)
 
@@ -465,9 +551,10 @@ def create_app(config: Config | None = None) -> FastAPI:
                 con.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
             profiles.save(con, user_id, new)
             if body.albums is not None:
-                con.execute("DELETE FROM album_users WHERE user_id = ?", (user_id,))
-                con.executemany("INSERT INTO album_users SELECT id, ? FROM albums WHERE id = ?",
-                                [(user_id, album_id) for album_id in set(body.albums)])
+                con.execute("DELETE FROM album_users WHERE user_id = ? AND album_id NOT IN (SELECT value FROM json_each(?))",
+                            (user_id, json.dumps(body.albums)))
+                con.executemany("INSERT OR IGNORE INTO album_users SELECT id, ? FROM albums WHERE id = ? AND user_id IS NOT ?",
+                                [(user_id, album_id, user_id) for album_id in set(body.albums)])
 
     # ---- browsing --------------------------------------------------------
 
@@ -481,11 +568,16 @@ def create_app(config: Config | None = None) -> FastAPI:
                 return con.execute(f"SELECT count(*) FROM photos p WHERE {where} AND {extra}", args).fetchone()[0]
 
             albums = [dict(row) for row in con.execute(
-                "SELECT a.id, a.name, (SELECT count(*) FROM album_photos WHERE album_id = a.id"
-                " AND photo_id NOT IN (SELECT photo_id FROM deleted)) AS count FROM albums a"
-                + ("" if is_owner else " JOIN album_users ON album_id = a.id AND user_id = ?") + " ORDER BY a.name", args)]
-            if is_owner:
-                for album in albums:
+                "SELECT id, name, user_id AS maker, approved, (SELECT count(*) FROM album_photos a WHERE a.album_id = albums.id"
+                f" AND {visible(user, 'a.photo_id')[0]}) AS count, (SELECT count(*) FROM comments c WHERE c.album_id = albums.id"
+                f" AND {comments.new('album', user['id'])}) AS new,"
+                f" (SELECT {profiles.SHOWN_NAME} FROM users WHERE users.id = albums.user_id) AS by"
+                f" FROM albums WHERE {listed(user)} ORDER BY albums.name, albums.id", args)]
+            for album in albums:
+                album["mine"] = album["maker"] == (None if is_owner else user["id"])
+                if not is_owner:
+                    del album["maker"], album["approved"]
+                else:
                     album["users"] = [row[0] for row in con.execute(
                         "SELECT user_id FROM album_users WHERE album_id = ?", (album["id"],))]
             people = [dict(row) for row in con.execute(
@@ -511,6 +603,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                       "lookup": bool(lookup.service), "map": pin_map,
                       "undated": count("p.date IS NULL"), "similar": config.find_contents,
                       "unnamed": count(f"p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"), "review": count(PENDING),
+                      "comments": count(TALKED), "new": new_comments(con, user),
                       "faces": con.execute(f"SELECT count(DISTINCT group_id) FROM faces WHERE {UNNAMED} AND "
                                            + visible(user, "photo_id")[0], args).fetchone()[0]}
             if is_owner:
@@ -520,14 +613,15 @@ def create_app(config: Config | None = None) -> FastAPI:
                 result["claude"] = bool(locator.key)
                 result["failed"], result["version"] = library.failed(con), __version__
                 result["gpu_image"] = processor.made_for_gpu()
-                result["tasks"], result["tasks_error"] = tasks.shown(con), tasks.status["error"]
+                result["tasks"], result["tasks_error"] = tasks.shown(con), tasks.status if tasks.status["error"] else None
                 result["writer"] = {**writer.status, "left": writer.left(con)}
                 result["events"] = len(events.waiting(con)) if events in jobs else None
-                for name, job in (("finder", finder), ("contents", contents)):
+                for name, job in (("pictures", pictures), ("enlarged", enlarged), ("finder", finder), ("contents", contents)):
                     result[name] = {**job.status, "left": job.left(con)} if job in jobs else None
         return result
 
     UNNAMED = "person_id IS NULL AND NOT hidden"
+    TALKED = "p.id IN (SELECT photo_id FROM comments)"
     PENDING = "p.id IN (SELECT photo_id FROM suggestions WHERE status = 'pending')"
 
     def shown(q: str, where: str, args: list) -> dict[int, float]:
@@ -554,7 +648,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             tests = [f"{column} LIKE ? ESCAPE '\\'" for column in columns]
             tests.append("p.id IN (SELECT photo_id FROM photo_people JOIN people ON person_id = people.id"
                          " WHERE name LIKE ? ESCAPE '\\')")
-            tests.append("p.id IN (SELECT photo_id FROM suggestions WHERE kind = 'comment' AND value LIKE ? ESCAPE '\\')")
+            tests.append("p.id IN (SELECT photo_id FROM comments WHERE text LIKE ? ESCAPE '\\')")
             texts, words = f"({' OR '.join(tests)})", [like] * len(tests)
             looks = shown(q, where, args) if config.find_contents else {}
         elif view == "place":
@@ -583,8 +677,9 @@ def create_app(config: Config | None = None) -> FastAPI:
         elif view == "unnamed":  # photos with faces to name, or with `guesses` only those with a suggested name
             where = f"{where} AND p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"
         else:
-            extra = {"all": "1", "review": PENDING, "undated": "p.date IS NULL", "placeless": "p.location IS NULL",
-                     "album": "p.id IN (SELECT photo_id FROM album_photos WHERE album_id = ?)", "year": "p.year = ?",
+            extra = {"all": "1", "review": PENDING, "comments": TALKED, "undated": "p.date IS NULL", "placeless": "p.location IS NULL",
+                     "album": f"p.id IN (SELECT photo_id FROM album_photos JOIN albums ON albums.id = album_id WHERE album_id = ? AND {listed(user)})",
+                     "year": "p.year = ?",
                      "person": "p.id IN (SELECT photo_id FROM photo_people WHERE person_id = ?)",
                      "face": "p.id IN (SELECT photo_id FROM faces WHERE NOT hidden AND group_id ="
                              " (SELECT group_id FROM faces WHERE id = ?))"}.get(view)
@@ -606,6 +701,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                 con.execute("CREATE TEMP TABLE ranked (photo_id INTEGER PRIMARY KEY, fit REAL NOT NULL)")
                 con.executemany("INSERT INTO ranked VALUES (?, ?)", ranked.items())
                 where, order = f"{where} AND p.id IN (SELECT photo_id FROM ranked)", "(SELECT fit FROM ranked WHERE photo_id = p.id) DESC, p.id"
+            if view == "comments" and not q.strip():  # the newest comment first
+                order = "(SELECT max(id) FROM comments WHERE photo_id = p.id) DESC"
             hinted = set()
             if view == "unnamed" and not q.strip():
                 hinted = with_guess(con, user)
@@ -617,7 +714,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             total = con.execute(f"SELECT count(*) FROM photos p WHERE {where}", args).fetchone()[0]
             rows = con.execute(
                 "SELECT p.id, p.name, p.original, p.width, p.height, p.date, p.date_label, p.year, (SELECT count(*) FROM suggestions s"
-                f" WHERE s.photo_id = p.id AND s.status = 'pending') AS pending FROM photos p WHERE {where}"
+                f" WHERE s.photo_id = p.id AND s.status = 'pending') AS pending, (SELECT count(*) FROM comments c WHERE c.photo_id = p.id AND {comments.new('photo', user['id'])})"
+                f" AS new FROM photos p WHERE {where}"
                 f" ORDER BY {order} LIMIT ? OFFSET ?", [*args, *order_args, max(1, min(limit, 500)), max(0, offset)])
             found = [dict(row) for row in rows]
             born = None
@@ -726,7 +824,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise Refused("Claude is not connected yet. Set ANTHROPIC_API_KEY for the app on your server.")
         with db.read() as con:
             photo = find(con, user, photo_id)
-        locator.start(photo, clean_text(body.hint, 1000, "hint"))
+        hint = clean_text(body.hint, 1000, "hint")
+        with db.write():  # only for the history
+            pass
+        locator.start(photo, hint)
         return locator.state(photo_id)
 
     @app.get("/api/places/photos")
@@ -775,6 +876,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             result["folder"] = row["path"].rsplit("/", 1)[0]
             result["deleted"] = bool(con.execute("SELECT 1 FROM deleted WHERE photo_id = ?", (photo_id,)).fetchone())
             result["faces"] = [] if result["deleted"] else faces_in(con, user, photo_id, result["people"])
+            result["comments"] = comments.listed(con, "photo", photo_id, user["id"])
             result["suggestions"] = []
             for s in con.execute(f"SELECT s.*, {profiles.SHOWN_NAME} AS name FROM suggestions s JOIN users ON users.id = user_id"
                                  " WHERE photo_id = ? ORDER BY s.id", (photo_id,)):
@@ -794,6 +896,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                         item["problem"] = str(error)
                 result["suggestions"].append(item)
             if is_owner:
+                result["problems"] = problems.listed(con, photo_id)
                 result["ages"] = library.ages_in(con, photo_id, result["date"])
                 result["original"] = row["original"]
                 result["albums"] = [r[0] for r in con.execute(
@@ -826,24 +929,38 @@ def create_app(config: Config | None = None) -> FastAPI:
             return {"path": library.choose_path(con, dates.clean(body.value), row["source"], row["original"], photo_id)}
 
     @app.get("/api/photos/{photo_id}/image")
-    def image(photo_id: int, size: str = "thumb", user=Depends(signed_in)):
-        if size not in SIZES:
-            raise HTTPException(404)
+    def image(photo_id: int, request: Request, size: str = "thumb"):
+        """Pages ask for hundreds of these, so this does everything in one go."""
         with db.read() as con:
+            user = who(con, request)
+            if size not in SIZES:
+                raise HTTPException(404)
             row = find(con, user, photo_id, deleted=True)
-        return FileResponse(library.picture(photo_id, row["path"], size), media_type="image/webp",
-                            headers={"Cache-Control": "private, max-age=86400"})
+        try:
+            picture, headers = library.picture(photo_id, row["path"], size, waiting=True), {"Cache-Control": KEEP}
+        except Exception as error:
+            library.not_shown(photo_id, error)
+            raise HTTPException(500, problems.cause(error) or "The photo's file could not be shown.") from error
+        if size == "full":  # these can be very large
+            return FileResponse(picture, media_type="image/webp", headers=headers)
+        return Response(picture.read_bytes(), media_type="image/webp", headers=headers)
 
     @app.get("/api/photos/{photo_id}/file")
     @app.get("/api/photos/{photo_id}/file/{name}")  # some browsers name a dragged photo after its address
-    def download(photo_id: int, name: str = "", v: str = "", user=Depends(owner)):
-        """The photo's own file. With `v`, which is new each time, a browser may use what it loaded a moment ago."""
+    def download(request: Request, photo_id: int, name: str = "", v: str = "", user=Depends(signed_in)):
+        """The photo's own file, for everyone who may see the photo. It is never made smaller, and a download that was
+        broken off can go on. With `v`, which is new each time, a browser may use what it loaded a moment ago."""
         with db.read() as con:
             row = find(con, user, photo_id)
         if row["unwritten"] == 1:  # someone was named a moment ago
             library.write_file(photo_id)
-        return FileResponse(config.library / row["path"], filename=row["name"],
-                            headers={"Cache-Control": "private, max-age=600" if v else "no-store"})
+        file = config.library / row["path"] if user["role"] == "owner" else library.file_to_give(photo_id, row["path"])
+        if not v and request.headers.get("range", "bytes=0-").startswith("bytes=0-"):  # not to get ready for a drag, nor to go on
+            history.start(history.Action("download", {"photo_id": photo_id}))
+            history.by(user["id"])
+            with db.write():  # only for the history
+                pass
+        return FileResponse(file, filename=row["name"], headers={"Cache-Control": "private, max-age=600" if v else "private, no-cache"})
 
     # ---- faces -----------------------------------------------------------
 
@@ -939,7 +1056,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             face = find_face(con, user, face_id)
             path = find(con, user, face["photo_id"])["path"]
         return FileResponse(library.face_picture(face, path), media_type="image/webp",
-                            headers={"Cache-Control": "private, max-age=86400"})
+                            headers={"Cache-Control": KEEP})
 
     def others_like(con, face, name: str) -> list[Item]:
         """The unnamed faces in other photos that get this name when a face is named everywhere."""
@@ -1085,18 +1202,19 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.post("/api/photos/{photo_id}/suggestions/{kind}")
     def suggest(photo_id: int, kind: str, body: Value, user=Depends(signed_in)):
-        is_owner = user["role"] == "owner"
-        if kind not in ("date", "age", "location", "person", "comment") or (is_owner and kind != "comment"):
+        if kind not in ("date", "age", "location", "person", "description") or user["role"] == "owner":
             raise HTTPException(404)
-        if not is_owner and not user["can_comment" if kind == "comment" else "can_suggest"]:
-            raise HTTPException(403, f"The owner has turned off {'comments' if kind == 'comment' else 'suggestions'} for you.")
+        if not user["can_suggest"]:
+            raise HTTPException(403, "The owner has turned off suggestions for you.")
         value = clean_value(kind, body.value)
         with db.write() as con:
             photo = find(con, user, photo_id)
             face = find_face(con, user, body.face) if kind == "person" and body.face else None
             if face and (face["photo_id"] != photo_id or face["name"]):
                 raise Refused("That face already has a name.")
-            if kind in ONE_ANSWER:  # a new date or place replaces this person's earlier one
+            if kind == "description" and value == photo["description"]:
+                raise Refused("That is already the description.")
+            if kind in (*ONE_ANSWER, "description"):  # a new one replaces this person's earlier one
                 con.execute("DELETE FROM suggestions WHERE photo_id = ? AND user_id = ? AND kind = ?"
                             " AND status = 'pending'", (photo_id, user["id"], kind))
             if kind == "location" and not value and not photo["location"]:
@@ -1117,13 +1235,13 @@ def create_app(config: Config | None = None) -> FastAPI:
             con.execute("INSERT INTO suggestions (photo_id, user_id, kind, value, status, created_at, face_id, everywhere)"
                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                         (photo_id, user["id"], kind, json.dumps(value, ensure_ascii=False),
-                         "note" if is_owner else "pending", time.time(), face["id"] if face else None,
+                         "pending", time.time(), face["id"] if face else None,
                          bool(face and body.everywhere)))
 
     @app.delete("/api/suggestions/{suggestion_id}")
     def withdraw(suggestion_id: int, user=Depends(signed_in)):
         with db.write() as con:
-            done = con.execute("DELETE FROM suggestions WHERE id = ? AND user_id = ? AND status IN ('pending', 'note')",
+            done = con.execute("DELETE FROM suggestions WHERE id = ? AND user_id = ? AND status = 'pending'",
                                (suggestion_id, user["id"]))
             if not done.rowcount:
                 raise HTTPException(404, "That suggestion can no longer be withdrawn.")
@@ -1141,9 +1259,8 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     def approve(con, photo_id: int, chosen: list) -> dict:
         """Accept (suggestion, value) pairs for one photo and write them into its file."""
-        row = con.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
         change, new = library.snapshot(con, photo_id), {}
-        people, description = library.people_of(con, photo_id), row["description"]
+        people = library.people_of(con, photo_id)
         others, names = [], []  # the faces in other photos that get a name too
         for suggestion, value in chosen:
             answer = next((answer for answer, kinds in ONE_ANSWER.items() if suggestion["kind"] in kinds), None)
@@ -1162,9 +1279,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                     else:
                         library.keep_apart(con, suggestion["face_id"])
             else:
-                description = f"{description}\n{value}".strip()
-                new["description"] = description
-            kept = suggestion["value"] if suggestion["kind"] in ("comment", "age") else json.dumps(value, ensure_ascii=False)
+                new["description"] = value
+            kept = suggestion["value"] if suggestion["kind"] == "age" else json.dumps(value, ensure_ascii=False)
             con.execute("UPDATE suggestions SET status = 'approved', value = ? WHERE id = ?", (kept, suggestion["id"]))
         path = library.update(con, photo_id, **new)
         task = tasks.add(con, "name", {"names": names}, others, (Item(photo_id), change)) if others else None
@@ -1194,10 +1310,62 @@ def create_app(config: Config | None = None) -> FastAPI:
             rows = [row for row in rows if row["id"] in body.ids]
             if len(rows) != len(set(body.ids)):
                 raise Refused("The suggestions changed. Look at them again.")
-            for answer, kinds in ONE_ANSWER.items():
+            for kinds, name in ((ONE_ANSWER["date"], "dates"), (ONE_ANSWER["location"], "places"), (("description",), "descriptions")):
                 if sum(row["kind"] in kinds for row in rows) > 1:
-                    raise Refused(f"Choose one of the {'dates' if answer == 'date' else 'places'} first.")
+                    raise Refused(f"Choose one of the {name} first.")
             return approve(con, photo_id, [(row, suggested(con, row)) for row in rows])
+
+    # ---- comments --------------------------------------------------------
+
+    def talk_about(con, user: dict, place: str, place_id: int) -> None:
+        """Checks that the user may see the photo or album that a conversation is about."""
+        if place not in comments.PLACES:
+            raise HTTPException(404)
+        (find if place == "photo" else find_album)(con, user, place_id)
+
+    def may_comment(user: dict) -> None:
+        if user["role"] != "owner" and not user["can_comment"]:
+            raise HTTPException(403, "The owner has turned off comments for you.")
+
+    def new_comments(con, user: dict) -> int:
+        """How many comments this user has not seen, on all photos and albums they can see."""
+        photo, args = visible(user, "c.photo_id")
+        return con.execute(f"SELECT (SELECT count(*) FROM comments c WHERE c.photo_id IS NOT NULL AND {photo} AND"
+                           f" {comments.new('photo', user['id'])}) + (SELECT count(*) FROM comments c WHERE c.album_id IN"
+                           f" (SELECT id FROM albums WHERE {listed(user)}) AND {comments.new('album', user['id'])})",
+                           args).fetchone()[0]
+
+    @app.get("/api/alerts")
+    def alerts(user=Depends(signed_in)):
+        """What is new for this user. The page asks for it every few seconds, so it has to be quick."""
+        with db.read() as con:
+            return {"comments": new_comments(con, user), "messages": chats.unread(con, user["id"])}
+
+    @app.get("/api/{place}s/{place_id}/comments")
+    def conversation(place: str, place_id: int, user=Depends(signed_in)):
+        with db.read() as con:
+            talk_about(con, user, place, place_id)
+            return comments.listed(con, place, place_id, user["id"])
+
+    @app.post("/api/{place}s/{place_id}/comments")
+    def add_comment(place: str, place_id: int, body: Comment, user=Depends(signed_in)):
+        may_comment(user)
+        with db.write() as con:
+            talk_about(con, user, place, place_id)
+            return {"id": comments.add(con, place, place_id, user["id"], body.text, body.reply_to)}
+
+    @app.post("/api/{place}s/{place_id}/comments/seen")
+    def comments_seen(place: str, place_id: int, body: Seen, user=Depends(signed_in)):
+        with db.write() as con:
+            talk_about(con, user, place, place_id)
+            comments.seen(con, place, place_id, user["id"], body.last)
+
+    @app.delete("/api/comments/{comment_id}")
+    def delete_comment(comment_id: int, user=Depends(signed_in)):
+        """People can take back what they said themselves."""
+        with db.write() as con:
+            if not con.execute("DELETE FROM comments WHERE id = ? AND user_id = ?", (comment_id, user["id"])).rowcount:
+                raise HTTPException(404, "That comment was already deleted.")
 
     # ---- the owner's own changes -----------------------------------------
 
@@ -1348,6 +1516,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         if not act:
             raise HTTPException(404)
         with db.write() as con:
+            about = con.execute("SELECT action_id FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            history.about(about and about["action_id"])
             task = act(con, task_id) or task_id
         tasks.hurry.set()
         return {"task": task}
@@ -1458,51 +1628,129 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     # ---- albums ----------------------------------------------------------
 
+    def album_name(con, name: str, maker: int | None, album_id: int = 0) -> str:
+        """A name that no other album of the same maker has. Other people's albums are not given away."""
+        name = clean_name(name)
+        if con.execute("SELECT 1 FROM albums WHERE name = ? AND user_id IS ? AND id != ?", (name, maker, album_id)).fetchone():
+            raise Refused("There is already an album with that name.")
+        return name
+
+    def fill_album(con, user: dict, album_id: int, photos: list[int]) -> None:
+        """Add photos, of which a user can only add those they may see."""
+        where, args = ("1", []) if user["role"] == "owner" else visible(user)
+        con.executemany(f"INSERT OR IGNORE INTO album_photos SELECT ?, p.id FROM photos p WHERE p.id = ? AND {where}",
+                        [(album_id, photo_id, *args) for photo_id in photos])
+
+    def album_maker(user=Depends(signed_in)) -> dict:
+        if user["role"] != "owner" and not user["can_make_albums"]:
+            raise HTTPException(403, "The owner has turned off making albums for you.")
+        return user
+
+    def own_album(con, user: dict, album_id: int):
+        """An album this user may change: any for the owner, and for others those they made."""
+        album = con.execute("SELECT * FROM albums WHERE id = ?", (album_id,)).fetchone()
+        if user["role"] != "owner" and (not album or album["user_id"] != user["id"]):
+            raise HTTPException(403, "You can only change albums that you made.")
+        if not album:
+            raise HTTPException(404, "That album was not found.")
+        return album
+
     @app.post("/api/albums")
-    def add_album(body: Name, _=Depends(owner)):
-        name = clean_name(body.name)
+    def add_album(body: NewAlbum, user=Depends(album_maker)):
+        maker = None if user["role"] == "owner" else user["id"]
         with db.write() as con:
-            if con.execute("SELECT 1 FROM albums WHERE name = ?", (name,)).fetchone():
-                raise Refused("There is already an album with that name.")
-            return {"id": con.execute("INSERT INTO albums (name, created_at) VALUES (?, ?)", (name, time.time())).lastrowid}
+            album_id = con.execute("INSERT INTO albums (name, created_at, user_id) VALUES (?, ?, ?)",
+                                   (album_name(con, body.name, maker), time.time(), maker)).lastrowid
+            fill_album(con, user, album_id, body.add)
+        return {"id": album_id}
+
+    def find_album(con, user: dict, album_id: int):
+        """An album the user may see."""
+        album = con.execute(f"SELECT * FROM albums WHERE id = ? AND {listed(user)}", (album_id,)).fetchone()
+        if not album:
+            raise HTTPException(404, "That album was not found.")
+        return album
+
+    @app.get("/api/albums/{album_id}")
+    def album(album_id: int, user=Depends(signed_in)):
+        with db.read() as con:
+            row = find_album(con, user, album_id)
+            return {"id": album_id, "name": row["name"], "details": row["details"],
+                    "comments": comments.listed(con, "album", album_id, user["id"])}
 
     @app.patch("/api/albums/{album_id}")
-    def change_album(album_id: int, body: AlbumChange, _=Depends(owner)):
+    def change_album(album_id: int, body: AlbumChange, user=Depends(album_maker)):
+        if body.users is not None and user["role"] != "owner":
+            raise HTTPException(403, "Only the owner can choose who sees an album.")
         with db.write() as con:
-            if not con.execute("SELECT 1 FROM albums WHERE id = ?", (album_id,)).fetchone():
-                raise HTTPException(404, "That album was not found.")
+            album = own_album(con, user, album_id)
             if body.name is not None:
-                name = clean_name(body.name)
-                if con.execute("SELECT 1 FROM albums WHERE name = ? AND id != ?", (name, album_id)).fetchone():
-                    raise Refused("There is already an album with that name.")
-                con.execute("UPDATE albums SET name = ? WHERE id = ?", (name, album_id))
+                con.execute("UPDATE albums SET name = ? WHERE id = ?",
+                            (album_name(con, body.name, album["user_id"], album_id), album_id))
+            if body.details is not None:
+                con.execute("UPDATE albums SET details = ? WHERE id = ?", (clean_text(body.details, 5000, "details"), album_id))
             if body.users is not None:
-                con.execute("DELETE FROM album_users WHERE album_id = ?", (album_id,))
-                con.executemany("INSERT INTO album_users SELECT ?, id FROM users WHERE id = ? AND role = 'relative'",
-                                [(album_id, user_id) for user_id in set(body.users)])
-            con.executemany("INSERT OR IGNORE INTO album_photos SELECT ?, id FROM photos WHERE id = ?",
-                            [(album_id, photo_id) for photo_id in body.add])
+                con.execute("DELETE FROM album_users WHERE album_id = ? AND user_id NOT IN (SELECT value FROM json_each(?))",
+                            (album_id, json.dumps(body.users)))
+                con.executemany("INSERT OR IGNORE INTO album_users SELECT ?, id FROM users WHERE id = ? AND role = 'relative' AND id IS NOT ?",
+                                [(album_id, user_id, album["user_id"]) for user_id in set(body.users)])
+            fill_album(con, user, album_id, body.add)
             con.executemany("DELETE FROM album_photos WHERE album_id = ? AND photo_id = ?",
                             [(album_id, photo_id) for photo_id in body.remove])
+            # What a user changes waits for the owner, who approves it by saving who sees the album.
+            if user["role"] != "owner" or body.users is not None:
+                con.execute("UPDATE albums SET approved = ? WHERE id = ?", (user["role"] == "owner", album_id))
 
     @app.delete("/api/albums/{album_id}")
-    def delete_album(album_id: int, _=Depends(owner)):
+    def delete_album(album_id: int, user=Depends(album_maker)):
         with db.write() as con:
+            own_album(con, user, album_id)
             con.execute("DELETE FROM albums WHERE id = ?", (album_id,))
+
+    # ---- messages between users -------------------------------------------
+
+    chats.add_routes(app, db, signed_in)
 
     @app.post("/api/scan")
     def scan(_=Depends(owner)):
+        with db.write():  # only for the history
+            pass
         threading.Thread(target=library.scan, daemon=True).start()
 
     @app.post("/api/retry")
     def retry(_=Depends(owner)):
         """Try the files again that something went wrong with. The other jobs look for work by themselves."""
         library.retry_failed()
+        pictures.upto = enlarged.upto = 0
+        for job in jobs:
+            job.hurry.set()
         threading.Thread(target=library.scan, daemon=True).start()
+
+    @app.get("/api/problems")
+    def all_problems(task: int | None = None, _=Depends(owner)):
+        """All files that something went wrong with, or all photos of a task."""
+        with db.read() as con:
+            return {"files": problems.listed(con) if task is None else tasks.failed(con, task)}
+
+    @app.get("/api/problem")
+    def one_problem(kind: str, ref: str, _=Depends(owner)):
+        """Exactly what went wrong with one file."""
+        with db.read() as con:
+            found = problems.details(con, kind, ref)
+        if not found:
+            raise HTTPException(404, "This problem is not there any more.")
+        return found
 
     @app.get("/healthz")
     def health():
         return {"ok": True}
+
+    @app.get("/")
+    def page():
+        text = (STATIC / "index.html").read_text()
+        for file, version in versions.items():
+            text = text.replace(f'"{file[1:]}"', f'"{file[1:]}?{version}"')
+        return HTMLResponse(text)
 
     app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
     return app

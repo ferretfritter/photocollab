@@ -16,8 +16,8 @@ from pathlib import Path
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 
-from . import dates, metadata, places
-from .background import Job
+from . import dates, history, metadata, places, problems
+from .background import THREADS, Job, ahead, turn
 from .config import Config
 from .db import Database
 
@@ -30,7 +30,11 @@ SIZES = {"thumb": 480, "medium": 1000, "large": 2000, "full": 16000}  # `full` i
 
 
 class Refused(ValueError):
-    """The request cannot be carried out; the message is shown to the user."""
+    """The request cannot be carried out; the message is shown to the user. `photo` is the one whose file is the reason."""
+
+    def __init__(self, text: str, photo=None):
+        super().__init__(text)
+        self.photo = photo
 
 
 def clean_source(value) -> str:
@@ -60,25 +64,13 @@ def _to_disk(path: Path) -> None:
         os.fsync(file.fileno())
 
 
-def _why(problem: str) -> str:
-    """An error in words that help the owner."""
-    for sign, text in (("cannot identify image", "The file is damaged or is not really a photo."),
-                       ("truncated", "The file is damaged: its end is missing."),
-                       ("[Errno 2]", "The file is missing."),
-                       ("[Errno 13]", "PhotoCollab is not allowed to read the file."),
-                       ("[Errno 28]", "The disk is full.")):
-        if sign in problem:
-            return text
-    return problem
-
-
 class Library:
     def __init__(self, config: Config, db: Database):
         self.config, self.db = config, db
         self.scan_lock = threading.Lock()
         self.unwritten = threading.Event()  # tells `DetailsWriter` that there is a file to write
         self.status = {"running": False, "done": 0, "total": 0, "added": 0, "problems": 0, "finished_at": None, "note": None, "step": "", "file": None,
-                       "error": None}
+                       "error": None, "details": None, "failed_at": None}
         for folder in (config.library, config.cache):
             folder.mkdir(parents=True, exist_ok=True)
         self.note = config.library / ".moving"
@@ -117,19 +109,14 @@ class Library:
         with self.db.write() as con:
             for table in ("seen_files", "face_scans", "contents"):
                 con.execute(f"DELETE FROM {table} WHERE problem IS NOT NULL")
+            con.execute("DELETE FROM errors")
             con.execute("UPDATE photos SET unwritten = 1 WHERE unwritten = 2")
 
     @staticmethod
     def failed(con, limit: int = 100) -> dict:
         """The files that something went wrong with, for the owner."""
-        kept = " AND id NOT IN (SELECT photo_id FROM deleted)"
-        rows = con.execute(
-            "SELECT original AS file, 'Not copied' AS what, problem FROM seen_files WHERE problem IS NOT NULL"
-            " UNION ALL SELECT name, 'Not searched for faces', problem FROM face_scans JOIN photos ON id = photo_id WHERE problem IS NOT NULL" + kept +
-            " UNION ALL SELECT name, 'Not included in search by what photos show', problem FROM contents JOIN photos ON id = photo_id"
-            " WHERE problem IS NOT NULL" + kept +
-            " UNION ALL SELECT name, 'People not written into the file', '' FROM photos WHERE unwritten = 2" + kept).fetchall()
-        return {"count": len(rows), "files": [{"file": row["file"], "what": row["what"], "why": _why(row["problem"])} for row in rows[:limit]]}
+        found = problems.listed(con)
+        return {"count": len(found), "files": found[:limit]}
 
     # ---- filenames -------------------------------------------------------
 
@@ -155,12 +142,13 @@ class Library:
 
     # ---- importing -------------------------------------------------------
 
+    @history.by_app("import")
     def scan(self) -> None:
         """Copy any new photos from the source folder. Only one scan runs at a time."""
         if not self.scan_lock.acquire(blocking=False):
             return
         try:
-            self.status.update(running=True, done=0, total=0, added=0, problems=0, error=None, note=None, step="Updating photos")
+            self.status.update(running=True, done=0, total=0, added=0, problems=0, error=None, details=None, failed_at=None, note=None, step="Updating photos")
             self._redate()
             self._read_files_again()
             self.status["step"] = "Looking for new photos"
@@ -170,16 +158,16 @@ class Library:
                 batch = new[start:start + 50]
                 try:
                     tags = metadata.read([self.config.source / name for name, _ in batch])
-                except (metadata.MetadataError, OSError, ValueError) as error:
+                except (metadata.MetadataError, OSError, ValueError, subprocess.SubprocessError) as error:
                     log.warning("Could not read metadata for a batch: %s", error)
-                    tags = {}
+                    tags = None
                 for name, stat in batch:
                     self.status["file"] = name
-                    self._import_one(name, stat, tags.get(str(self.config.source / name), {}))
+                    self._import_one(name, stat, None if tags is None else tags.get(str(self.config.source / name), {}))
                     self.status["done"] += 1
-        except Exception:
+        except Exception as error:
             log.exception("The scan stopped")
-            self.status["error"] = "The scan stopped early. The container log has the details."
+            self.status.update(error="The scan stopped early.", details=problems.technical(error, trace=True), failed_at=time.time())
         finally:
             self.status.update(running=False, file=None, finished_at=time.time())
             self.scan_lock.release()
@@ -190,13 +178,14 @@ class Library:
             # Files the system would not let us copy are tried again, because that is usually fixed without changing them.
             seen = {row["original"]: (row["size"], row["mtime"]) for row in con.execute(
                 "SELECT * FROM seen_files WHERE problem IS NULL OR problem NOT LIKE '[Errno%'")}
-        found, blocked, others, visited, photos = [], [], Counter(), set(), 0
+        found, blocked, others, visited, photos, trouble = [], [], Counter(), set(), 0, []
 
         def cannot_open(error: OSError) -> None:
             log.warning("Could not open %s: %s", error.filename, error.strerror)
             if isinstance(error, FileNotFoundError):  # missing, or removed while we were looking
                 return
             blocked.append(os.path.relpath(error.filename, self.config.source))
+            trouble.append(("folder", "The whole photo folder" if blocked[-1] == "." else blocked[-1], error))
 
         for folder, folders, files in os.walk(self.config.source, onerror=cannot_open, followlinks=True):
             here = os.stat(folder)
@@ -220,10 +209,15 @@ class Library:
                 except (OSError, UnicodeEncodeError) as error:
                     log.warning("Could not look at %r: %s", str(path), error)
                     self.status["problems"] += 1
+                    trouble.append(("look", path.relative_to(self.config.source), error))
                     continue
                 still_copying = 0 <= time.time() - stat.st_mtime < 5
                 if not still_copying and seen.get(name) != (stat.st_size, stat.st_mtime):
                     found.append((name, stat))
+        with self.db.write() as con:
+            problems.clear(con, "look", "folder")
+            for kind, name, error in trouble:
+                problems.keep(con, kind, name, error)
         self.status["note"] = self._describe(len(visited), photos, blocked, others)
         log.info("Looked in %d folders: %d photos, %d new", len(visited), photos, len(found))
         return found
@@ -285,8 +279,12 @@ class Library:
             batch = rows[start:start + 50]
             try:
                 tags = metadata.read([self.config.library / row["path"] for row in batch])
-            except (metadata.MetadataError, OSError, ValueError) as error:
+            except (metadata.MetadataError, OSError, ValueError, subprocess.SubprocessError) as error:
                 log.warning("Could not read places and people for a batch: %s", error)
+                with self.db.write() as con:
+                    for row in batch:
+                        if con.execute("SELECT 1 FROM photos WHERE id = ?", (row["id"],)).fetchone():
+                            problems.keep(con, "read", row["id"], error, row["id"])
                 continue
             with self.db.write() as con:
                 for row in batch:
@@ -303,10 +301,12 @@ class Library:
         con.execute("UPDATE photos SET regions_found = ? WHERE id = ? AND regions_found IS NULL",
                     (json.dumps(metadata.found_regions(tags), ensure_ascii=False), photo_id))
 
-    def _import_one(self, name: str, stat, tags: dict) -> None:
+    def _import_one(self, name: str, stat, tags: dict | None) -> None:
+        """Copy in one photo. If its `tags` could not be read together with those of others, it is tried alone. A photo is
+        not copied without them, because what the file says about its date and people would be lost."""
         original = self.config.source / name
         incoming = self.config.library / f".incoming{Path(name).suffix.lower()}"
-        problem = None
+        failed = None
         try:
             shutil.copyfile(original, incoming)
             _to_disk(incoming)
@@ -316,17 +316,21 @@ class Library:
                 known = con.execute("SELECT 1 FROM photos WHERE sha256 = ? UNION SELECT 1 FROM erased WHERE sha256 = ?",
                                     (digest, digest)).fetchone()
             if not known:
+                if tags is None:
+                    tags = metadata.read([original]).get(str(original), {})
                 self._add(name, incoming, digest, tags)
                 self.status["added"] += 1
         except Exception as error:
             log.warning("Could not import %s: %s", name, error)
-            problem = str(error)[:500] or type(error).__name__
+            failed = error
             self.status["problems"] += 1
         finally:
             incoming.unlink(missing_ok=True)
         with self.db.write() as con:
             con.execute("INSERT OR REPLACE INTO seen_files VALUES (?, ?, ?, ?)",
-                        (name, stat.st_size, stat.st_mtime, problem))
+                        (name, stat.st_size, stat.st_mtime, failed and (str(failed)[:500] or type(failed).__name__)))
+            if failed:
+                problems.keep(con, "copy", name, failed)
 
     def _guess_date(self, name: str, tags: dict) -> tuple[dict | None, str | None]:
         """A date from the filename or folder, or one in the file that is more exact and not just the scan date."""
@@ -393,9 +397,13 @@ class Library:
         folder.mkdir(exist_ok=True)
         return folder / f"{photo_id}-{size}.webp"
 
-    def picture(self, photo_id: int, path: str, size: str) -> Path:
-        """A web copy of a photo, made the first time it is asked for."""
+    def picture(self, photo_id: int, path: str, size: str, waiting: bool = False) -> Path:
+        """A web copy of a photo, made the first time it is asked for. While a person is `waiting` for it, the work in
+        the background makes room."""
         target = self._cache_path(photo_id, size)
+        if waiting and not target.exists():
+            with turn.first():
+                return self.picture(photo_id, path, size)
         if not target.exists():
             partial = target.with_name(f"{target.stem}-{threading.get_ident()}.tmp")
             with Image.open(self.config.library / path) as image:
@@ -403,7 +411,20 @@ class Library:
                 image.thumbnail((SIZES[size],) * 2)
                 image.convert("RGB").save(partial, "WEBP", quality=85)
             os.replace(partial, target)
+            with self.db.read() as con:
+                failed = con.execute("SELECT 1 FROM errors WHERE kind = 'picture' AND ref = ?", (str(photo_id),)).fetchone()
+            if failed:
+                with self.db.write() as con:
+                    con.execute("DELETE FROM errors WHERE kind = 'picture' AND ref = ?", (str(photo_id),))
         return target
+
+    def not_shown(self, photo_id: int, error: Exception) -> None:
+        """Remember why no picture of a photo could be made, unless the photo is gone or was filed elsewhere just now."""
+        log.warning("Could not make a picture of photo %s: %s", photo_id, error)
+        with self.db.write() as con:
+            photo = con.execute("SELECT path FROM photos WHERE id = ?", (photo_id,)).fetchone()
+            if photo and not (isinstance(error, FileNotFoundError) and (self.config.library / photo["path"]).exists()):
+                problems.keep(con, "picture", photo_id, error, photo_id)
 
     def face_picture(self, face, path: str) -> Path:
         """A small square picture of one face, made the first time it is asked for."""
@@ -488,10 +509,12 @@ class Library:
 
     @staticmethod
     def _set_people(con, photo_id: int, names: list[str]) -> None:
-        con.execute("DELETE FROM photo_people WHERE photo_id = ?", (photo_id,))
-        for name in dict.fromkeys(clean_name(n) for n in names if str(n).strip()):
+        names = list(dict.fromkeys(clean_name(n) for n in names if str(n).strip()))
+        for name in names:
             con.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", (name,))
             con.execute("INSERT OR IGNORE INTO photo_people SELECT ?, id FROM people WHERE name = ?", (photo_id, name))
+        con.execute("DELETE FROM photo_people WHERE photo_id = ? AND person_id NOT IN (SELECT people.id FROM json_each(?) JOIN people"
+                    " ON name = value)", (photo_id, json.dumps(names, ensure_ascii=False)))
         # Taking a person off a photo also takes the name off their face. That face then stays apart, so that
         # it is not recognized as them again.
         for face in con.execute("SELECT faces.id, name FROM faces JOIN people ON people.id = person_id"
@@ -621,9 +644,9 @@ class Library:
             path = self.config.library / photo["path"]
             try:
                 self._save_found(con, photo_id, metadata.read([path])[str(path)])
-            except (metadata.MetadataError, KeyError, ValueError) as error:
+            except (metadata.MetadataError, KeyError, ValueError, OSError, subprocess.SubprocessError) as error:
                 log.error("Could not read %s: %s", photo["path"], error)
-                raise Refused("The photo's file could not be read, so nothing was changed.") from error
+                raise Refused("The photo's file could not be read, so nothing was changed.", dict(photo)) from error
             photo = con.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
         return photo
 
@@ -642,7 +665,8 @@ class Library:
                   "rejects": [list(row) for row in con.execute(
                       "SELECT face_id, name, everyone FROM face_rejects WHERE face_id IN"
                       " (SELECT id FROM faces WHERE photo_id = ?)", (photo_id,))]}
-        return con.execute("INSERT INTO changes (photo_id, before, created_at) VALUES (?, ?, ?)",
+        return con.execute("INSERT INTO changes (photo_id, before, created_at, action_id)"
+                           " VALUES (?, ?, ?, (SELECT action_id FROM acting))",
                            (photo_id, json.dumps(before), time.time())).lastrowid
 
     def update(self, con, photo_id: int, renamed: tuple[str, str] | None = None, later: bool = False, **new) -> str:
@@ -709,10 +733,10 @@ class Library:
             os.replace(working, final)
         except BaseException as error:
             self._remove(working)
-            if not isinstance(error, metadata.MetadataError):
+            if not isinstance(error, (metadata.MetadataError, OSError, subprocess.SubprocessError)):
                 raise
             log.error("Could not write %s: %s", photo["path"], error)
-            raise Refused("The change could not be written into the photo, so nothing was changed.") from error
+            raise Refused("The change could not be written into the photo, so nothing was changed.", dict(photo)) from error
         return path
 
     def _contents(self, con, photo_id: int) -> dict:
@@ -723,6 +747,28 @@ class Library:
                 "source": photo["source"], "place": known["location"],
                 "details": metadata.person_entries(self.details_of(con, photo_id), known["people_found"]),
                 "faces": self.named_faces(con, photo_id), "size": (photo["width"], photo["height"]), "regions": known["regions_found"]}
+
+    def file_to_give(self, photo_id: int, path: str) -> Path:
+        """The photo's file for someone who is not the owner: without the notes about people, which only the owner sees.
+        All else is the same, and the photo itself is not touched."""
+        file = self.config.library / path
+        with self.db.read() as con:
+            noted = any(person["description"] or person["links"] for person in self.details_of(con, photo_id))
+            written = con.execute("SELECT NOT unwritten FROM photos WHERE id = ?", (photo_id,)).fetchone()
+        if not noted and written and written[0]:
+            return file
+        times = file.stat()
+        target = self._cache_path(photo_id, "given").with_suffix(file.suffix)
+        if not target.exists() or target.stat().st_mtime_ns != times.st_mtime_ns:
+            partial = target.with_name(f"{target.stem}-{threading.get_ident()}.tmp")
+            try:
+                shutil.copyfile(file, partial)
+                metadata.without_notes(partial)
+                os.utime(partial, ns=(times.st_atime_ns, times.st_mtime_ns))  # also lets a download go on after a break
+                os.replace(partial, target)
+            finally:
+                partial.unlink(missing_ok=True)
+        return target
 
     def write_file(self, photo_id: int) -> None:
         """Bring the file of a photo marked `unwritten` up to date. The slow part is done without keeping others from
@@ -782,7 +828,9 @@ class Library:
         photo = con.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
         last = con.execute("SELECT coalesce(max(id), 0) FROM faces WHERE photo_id = ?", (photo_id,)).fetchone()[0]
         con.execute("INSERT OR REPLACE INTO erased VALUES (?, ?, ?)", (photo["sha256"], photo_id, last))
+        con.execute("DELETE FROM face_rejects WHERE face_id IN (SELECT id FROM faces WHERE photo_id = ?)", (photo_id,))
         con.execute("DELETE FROM photos WHERE id = ?", (photo_id,))
+        history.forget_photo(con, photo_id)
         self._drop_unused_people(con)
         for path in self._cache_path(photo_id, "thumb").parent.glob(f"{photo_id}-*"):
             path.unlink(missing_ok=True)
@@ -795,21 +843,69 @@ class Library:
         latest = con.execute("SELECT max(id) FROM changes WHERE photo_id = ?", (change["photo_id"],)).fetchone()[0]
         if latest != change_id:
             raise Refused("This photo was changed again since, so undo that change first.")
+        history.about(change["action_id"])
         before = json.loads(change["before"])
         for suggestion_id, (status, value) in before["suggestions"].items():
-            con.execute("UPDATE suggestions SET status = ?, value = ? WHERE id = ?", (status, value, suggestion_id))
+            # A later suggestion can have the number of one that was withdrawn, or of an old comment.
+            con.execute("UPDATE suggestions SET status = ?, value = ? WHERE id = ? AND photo_id = ? AND created_at <= ?",
+                        (status, value, suggestion_id, change["photo_id"], change["created_at"]))
         keys = ("date", "source", "description", "people", "location", "found", "regions", "faces")  # older changes do not have the last ones
         self.update(con, change["photo_id"], **{key: before[key] for key in keys if key in before})
-        con.execute("DELETE FROM face_rejects WHERE face_id IN (SELECT id FROM faces WHERE photo_id = ?)", (change["photo_id"],))
-        con.executemany("INSERT INTO face_rejects VALUES (?, ?, ?)", before.get("rejects", []))
+        was, now = [tuple(reject) for reject in before.get("rejects", [])], [tuple(row) for row in con.execute(
+            "SELECT face_id, name, everyone FROM face_rejects WHERE face_id IN (SELECT id FROM faces WHERE photo_id = ?)",
+            (change["photo_id"],))]
+        con.executemany("DELETE FROM face_rejects WHERE face_id = ? AND name = ? AND everyone = ?", [r for r in now if r not in was])
+        con.executemany("INSERT INTO face_rejects VALUES (?, ?, ?)", [r for r in was if r not in now])
         con.execute("DELETE FROM changes WHERE id = ?", (change_id,))
         return change["photo_id"]
+
+
+class PictureMaker(Job):
+    """Makes one of the web copies of all photos before anyone asks for them: the larger thumbnails, or what an enlarged
+    photo shows. Making one takes a moment, and while a browser waits for several, a click on a photo has to wait too."""
+
+    problem = "Preparing pictures stopped and will be tried again."
+
+    def __init__(self, db: Database, library: Library, size: str):
+        super().__init__()
+        self.db, self.library, self.size = db, library, size
+        self.upto = 0  # photos up to this number were seen to. Which have this copy shows in the cache itself
+
+    WAITING = "FROM photos WHERE id > ? AND id NOT IN (SELECT photo_id FROM deleted)"
+
+    def left(self, con) -> int:
+        return con.execute(f"SELECT count(*) {self.WAITING}", (self.upto,)).fetchone()[0]
+
+    def look(self, stopping: threading.Event | None = None) -> None:
+        with self.db.read() as con:
+            photos = con.execute(f"SELECT id, path {self.WAITING} ORDER BY id", (self.upto,)).fetchall()
+        made = {path.name for path in self.library.config.cache.glob(f"*/*-{self.size}.webp")} if photos else ()
+        missing = [photo for photo in photos if f"{photo['id']}-{self.size}.webp" not in made]
+        self.status.update(running=bool(missing), done=0, total=len(missing))
+        for photo, making in ahead(self._make, missing, min(2, THREADS)):
+            if stopping and stopping.is_set():
+                return
+            self.status["file"] = photo["path"]
+            try:
+                making.result()
+            except Exception as error:  # it is tried again when someone looks at it
+                self.library.not_shown(photo["id"], error)
+            self.upto = photo["id"]
+            self.status["done"] += 1
+        if photos:
+            self.upto = photos[-1]["id"]
+
+    def _make(self, photo) -> None:
+        picture = self.library.picture(photo["id"], photo["path"], self.size)
+        with self.db.lock, self.db.read() as con:  # nothing may stay of a photo that was deleted for good meanwhile
+            if not con.execute("SELECT 1 FROM photos WHERE id = ?", (photo["id"],)).fetchone():
+                picture.unlink(missing_ok=True)
 
 
 class DetailsWriter(Job):
     """Brings files up to date after what is written about their people changed, such as someone's details."""
 
-    problem = "Writing people into photos stopped and will be tried again. The container log has the details."
+    problem = "Writing people into photos stopped and will be tried again."
 
     def __init__(self, db: Database, library: Library):
         super().__init__()
@@ -840,5 +936,6 @@ class DetailsWriter(Job):
                 log.warning("Could not write people into %s: %s", photo["path"], error)
                 self.status["problems"] += 1
                 with self.db.write() as con:  # 2 marks files that could not be written, which `retry_failed` tries again
-                    con.execute("UPDATE photos SET unwritten = 2 WHERE id = ?", (photo_id,))
+                    if con.execute("UPDATE photos SET unwritten = 2 WHERE id = ?", (photo_id,)).rowcount:
+                        problems.keep(con, "write", photo_id, error, photo_id)
             self.status["done"] += 1

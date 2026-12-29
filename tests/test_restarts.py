@@ -63,6 +63,8 @@ def import_photos(state):
 
 
 def look_at_photos(state):
+    state.pictures.look()
+    state.enlarged.look()
     state.contents.look()
     state.finder.look()
 
@@ -174,6 +176,13 @@ def copies(folder, tmp_path, lines):
         yield copy, moment
 
 
+def whose_is_known(folder):
+    """Everything that changed belongs to an action, and what was still to be done for a person is theirs."""
+    con = database(folder)
+    assert not con.execute("SELECT 1 FROM history WHERE action_id IS NULL OR action_id NOT IN (SELECT id FROM actions)").fetchone()
+    assert not con.execute("SELECT 1 FROM tasks LEFT JOIN actions ON actions.id = action_id WHERE user_id IS NULL").fetchone()
+
+
 def stopped_everywhere(folder, tmp_path, job, then):
     whole = tmp_path / "whole"
     os.system(f"cp -a '{folder}' '{whole}'")
@@ -183,6 +192,7 @@ def stopped_everywhere(folder, tmp_path, job, then):
         in_child(lambda: work(start(copy)))
         try:
             then(copy)
+            whose_is_known(copy)
         except Exception as error:
             raise AssertionError(f"Stopped at line {moment} of {lines}: {error!r}") from error
 
@@ -418,7 +428,8 @@ def test_failed_files_are_listed_and_tried_again(folder):
     work_without.contents.look()
     failed = owner.get("/api/library").json()["failed"]
     assert failed["count"] == 4
-    assert {"file": "broken.jpg", "what": "Not copied", "why": "The file is damaged or is not really a photo."} in failed["files"]
+    assert {"kind": "copy", "ref": "broken.jpg", "photo": None, "file": "broken.jpg", "what": "Not copied",
+            "why": "The file is damaged or is not really a photo."} in failed["files"]
     assert TestClient(app, headers=HEADERS).post("/api/retry").status_code == 401
 
     app.state.contents.engine = Contents()

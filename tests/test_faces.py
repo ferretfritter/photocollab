@@ -714,7 +714,7 @@ def test_problems_do_not_stop_the_search(site, monkeypatch):
 
 def test_a_database_from_before_faces_still_opens(site, tmp_path):
     site.owner.post("/api/photos/change", json={"ids": [site.ids[1]], "add_person": "Mary"})
-    suggest(site.carol, site.ids[1], "comment", "hello")
+    suggest(site.carol, site.ids[1], "description", "hello")
     with sqlite3.connect(tmp_path / "data/photocollab.db") as con:
         con.execute("ALTER TABLE suggestions RENAME TO old")
         con.execute("CREATE TABLE suggestions AS SELECT id, photo_id, user_id, kind, value, status, created_at FROM old")
@@ -907,7 +907,7 @@ def test_files_of_faces_named_before_get_their_boxes(site):
     file = site.library / "Undated/1.jpg"
     subprocess.run(["exiftool", "-q", "-overwrite_original", "-XMP-mwg-rs:RegionInfo=", file], check=True)
     changed = detail(site.owner, site.ids[1])["modified_at"]
-    with site.app.state.db.write() as con:
+    with sqlite3.connect(site.app.state.db.path) as con:
         con.execute("ALTER TABLE photos DROP COLUMN regions_found")
     type(site.app.state.db)(site.app.state.db.path)  # as when a new version starts
     assert site.owner.get("/api/library").json()["writer"]["left"] == 3
