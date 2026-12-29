@@ -1662,6 +1662,17 @@ def test_accounts_from_before_profiles_keep_working(site):
     assert suggest(carol, site.first, "date", SUMMER).status_code == 200
 
 
+def test_the_time_left_counts_photos_that_are_still_being_copied(site):
+    state = site.app.state
+    for one in (state.library, state.pictures, state.enlarged):
+        one.pace.took.clear()
+        one.pace.took.extend([2] * 5)
+    now = lambda: site.owner.get("/api/library").json()
+    assert now()["scan"]["seconds"] is None and now()["pictures"]["seconds"] == 2 * len(site.ids)
+    state.library.status.update(running=True, done=1, total=4)
+    assert now()["scan"]["seconds"] == 6 and now()["pictures"]["seconds"] == 2 * (len(site.ids) + 3)
+
+
 def test_larger_thumbnails_are_made_ahead(site):
     pictures, cache = site.app.state.pictures, site.data / "cache"
     enlarged = site.app.state.enlarged
@@ -1674,6 +1685,7 @@ def test_larger_thumbnails_are_made_ahead(site):
     pictures.look()
     assert made() == set(site.ids.values()) - {broken}
     assert site.owner.get("/api/library").json()["pictures"]["left"] == 0
+    assert site.owner.get("/api/library").json()["pictures"]["seconds"] == 0
     assert site.owner.get("/api/library").json()["enlarged"]["left"] == len(site.ids)
     enlarged.look()
     assert len(list(cache.glob("*/*-large.webp"))) == len(site.ids) - 1

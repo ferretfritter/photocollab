@@ -96,6 +96,7 @@ class ContentFinder(Job):
             if not photos:
                 break
             self.status.update(running=True, total=self.status["done"] + left, file=photos[0]["path"])
+            self.pace.begin()
             for photo, looking in ahead(self._look_at, photos, workers(self.engine.processor)):
                 if stopping and stopping.is_set():
                     return
@@ -111,6 +112,7 @@ class ContentFinder(Job):
                                 (models.PICTURES, look, problem, photo["id"]))
                     if failed and con.execute("SELECT 1 FROM photos WHERE id = ?", (photo["id"],)).fetchone():
                         problems.keep(con, "contents", photo["id"], failed, photo["id"])
+                self.pace.tick()
                 self.status["done"] += 1
                 self.status["processor"] = self.engine.processor
 

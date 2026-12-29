@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from photocollab import metadata
 from photocollab.tasks import Item
 
-from .test_app import add_face, detail, set_family, site, tag, tags  # noqa: F401
+from .test_app import SUMMER, add_face, detail, set_family, site, tag, tags  # noqa: F401
 
 LAKE = {"name": "Lake", "lat": 1, "lon": 2}
 
@@ -36,6 +36,20 @@ def test_a_task_goes_on_by_itself(site):
             while con.execute("SELECT count(*) FROM photos WHERE location_label = 'Lake'").fetchone()[0] < len(ids):
                 assert time.monotonic() < until
                 time.sleep(.05)
+
+
+def test_the_time_left_of_tasks(site):
+    tasks, ids = site.app.state.tasks, list(site.ids.values())
+    first, second = give(site, "change", ids=ids, location=LAKE), give(site, "change", ids=ids, date=SUMMER)
+    seconds = lambda: {one["id"]: one["seconds"] for one in shown(site)}
+    assert seconds() == {first: None, second: None}
+    tasks.paces["change"].took.extend([2] * 5)
+    assert seconds() == {first: 10, second: 20}  # the second one waits for the first
+    tasks._next()
+    tasks.paces["change"].took.extend([2] * 200)
+    assert seconds() == {first: 8, second: 18}
+    tasks.look()
+    assert seconds() == {first: None, second: None}
 
 
 def test_progress_stop_and_undo(site):

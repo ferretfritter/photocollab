@@ -2,6 +2,23 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.68 (2026-12-29)
+
+### New
+- **See how much time is left.** Click the work at the lower left to open "What PhotoCollab is doing". Everything there that is
+  still going on now has an estimated time, such as "About 12 minutes left". This includes copying and importing photos, preparing
+  pictures, finding faces, and your own changes to many photos.
+- Work that waits says why: these jobs take turns, so photos that came in after a job had its turn are done in its next one. Its
+  time includes the wait. If photos are still being copied in, their time is included as well.
+- PhotoCollab measures how fast the last photos went, so it needs a few photos before it can say anything, also after a restart.
+- **Files and storage.** The same window shows how many photos there are, how many of each type, such as JPG or TIFF, and how much
+  storage everything takes: the photos in full size, each kind of thumbnail, the enlarged photos, the database and its daily
+  copies. It also shows how much room is left on the disk.
+
+### Changed
+- **Preparing larger thumbnails and enlarged photos is several times faster on a server with many processor cores.** PhotoCollab
+  prepares up to 16 photos at once instead of 2.
+
 ## 0.9.67 (2026-12-29)
 
 ### Changed

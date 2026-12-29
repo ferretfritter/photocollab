@@ -78,6 +78,7 @@ class Inbox(Job):
         ready = [name for name, (_, since) in self.waiting.items() if now - since >= SETTLED and name not in self.failed]
         if ready:
             self.status.update(running=True, done=0, total=len(ready))
+            self.pace.begin()
         try:
             self._move_all(ready, files, stopping)
         finally:  # copies that were made ahead, but not used because of a stop
@@ -102,6 +103,7 @@ class Inbox(Job):
                     self._keep(name, files[name], error)  # and otherwise someone took it away meanwhile
             except Exception as error:
                 self._keep(name, files[name], error)
+            self.pace.tick()
             self.status["done"] += 1
 
     def _keep(self, name: str, sign, error: Exception) -> None:

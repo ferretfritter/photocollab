@@ -18,7 +18,7 @@ from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 
 from . import dates, history, metadata, places, problems
-from .background import THREADS, Job, ahead, turn
+from .background import THREADS, Job, Pace, ahead, turn
 from .config import Config
 from .db import Database
 
@@ -77,6 +77,7 @@ class Library:
     def __init__(self, config: Config, db: Database):
         self.config, self.db = config, db
         self.scan_lock = threading.Lock()
+        self.pace = Pace()  # of copying new photos
         self.unwritten = threading.Event()  # tells `DetailsWriter` that there is a file to write
         self.status = {"running": False, "done": 0, "total": 0, "added": 0, "problems": 0, "finished_at": None, "note": None, "step": "", "file": None,
                        "error": None, "details": None, "failed_at": None}
@@ -168,6 +169,7 @@ class Library:
             self.status["step"] = "Looking for new photos"
             new = self._new_files()
             self.status.update(step="Copying new photos", total=len(new))
+            self.pace.begin()
             for start in range(0, len(new), 50):
                 batch = new[start:start + 50]
                 try:
@@ -178,11 +180,13 @@ class Library:
                 for name, stat in batch:
                     self.status["file"] = name
                     self._import_one(name, stat, None if tags is None else tags.get(str(self.config.source / name), {}))
+                    self.pace.tick()
                     self.status["done"] += 1
         except Exception as error:
             log.exception("The scan stopped")
             self.status.update(error="The scan stopped early.", details=problems.technical(error, trace=True), failed_at=time.time())
         finally:
+            self.pace.end()
             self.status.update(running=False, file=None, finished_at=time.time())
             self.scan_lock.release()
 
@@ -911,6 +915,9 @@ class PictureMaker(Job):
             photos = con.execute(f"SELECT id, path {self.WAITING} ORDER BY id", (self.upto,)).fetchall()
         made = {path.name for path in self.library.config.cache.glob(f"*/*-{self.size}.webp")} if photos else ()
         missing = [photo for photo in photos if f"{photo['id']}-{self.size}.webp" not in made]
+        if missing:
+            self.upto = missing[0]["id"] - 1  # so that `left` does not count the ones that were made before a restart
+        self.pace.begin()
         self.status.update(running=bool(missing), done=0, total=len(missing))
         for photo, making in ahead(self._make, missing, min(2, THREADS)):
             if stopping and stopping.is_set():
@@ -921,6 +928,7 @@ class PictureMaker(Job):
             except Exception as error:  # it is tried again when someone looks at it
                 self.library.not_shown(photo["id"], error)
             self.upto = photo["id"]
+            self.pace.tick()
             self.status["done"] += 1
         if photos:
             self.upto = photos[-1]["id"]
@@ -952,6 +960,7 @@ class DetailsWriter(Job):
         if not ids:
             return
         self.status.update(running=True, done=0, total=len(ids), problems=0)
+        self.pace.begin()
         for photo_id in ids:
             if stopping and stopping.is_set():
                 return
@@ -968,4 +977,5 @@ class DetailsWriter(Job):
                 with self.db.write() as con:  # 2 marks files that could not be written, which `retry_failed` tries again
                     if con.execute("UPDATE photos SET unwritten = 2 WHERE id = ?", (photo_id,)).rowcount:
                         problems.keep(con, "write", photo_id, error, photo_id)
+            self.pace.tick()
             self.status["done"] += 1

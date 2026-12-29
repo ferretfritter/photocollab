@@ -143,3 +143,46 @@ def test_every_job_is_opened_before_the_first_one_works():
     jobs = [Broken(), Known(), Known()]
     background.run(jobs, stopping)
     assert seen[0] == [False, True, True] and jobs[0].status["error"]
+
+
+def test_the_time_left_follows_the_last_photos(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(background.time, "monotonic", lambda: now[0])
+    pace = background.Pace()
+
+    def work(photos, seconds):
+        pace.begin()
+        for _ in range(photos):
+            now[0] += seconds
+            pace.tick()
+
+    work(4, 2)
+    assert pace.left(10) is None and pace.left(0) == 0  # too early to say
+    work(1, 2)
+    assert pace.left(10) == 20
+    pace.end()
+    now[0] += 1000  # nothing to do
+    assert pace.left(10) == 20
+    work(5, 4)
+    assert pace.left(10) == 30
+    now[0] += 63  # one that takes very long
+    assert pace.left(10) == pytest.approx(10 * 93 / 11)
+    work(300, 1)
+    assert pace.left(10) == 10  # the old ones do not count any more
+
+
+def test_the_time_left_includes_the_jobs_before_it():
+    jobs = [background.Job() for _ in range(4)]
+    first, second, uncounted, last = jobs
+    for job in (first, second, last):
+        job.pace.took.extend([2] * 5)
+    left = {first: 10, second: 20, last: 30}
+    second.status["running"] = True
+    assert background.times_left(jobs, left) == {second: 40, last: 100, first: 120}
+    # photos that are still being copied are for all of them, and none is done before those are there
+    assert background.times_left(jobs, left, 5, 90) == {second: 90, last: 120, first: 150}
+    assert background.times_left(jobs, left, 5, None) == {second: None, last: None, first: None}
+    last.pace.took.clear()
+    assert background.times_left(jobs, left) == {second: 40, last: None, first: None}
+    last.status["error"] = "It stopped"
+    assert background.times_left(jobs, left) == {second: 40, first: 60}

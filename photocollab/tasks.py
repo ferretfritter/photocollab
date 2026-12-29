@@ -10,7 +10,7 @@ import time
 from typing import Callable, NamedTuple
 
 from . import history
-from .background import Job
+from .background import Job, Pace, add
 from .db import Database
 from .library import Library, Refused
 from .problems import explain, technical
@@ -74,6 +74,7 @@ class Tasks(Job):
     def __init__(self, db: Database, library: Library, steps: dict[str, Callable], last: dict[str, Callable]):
         super().__init__()
         self.db, self.library, self.steps, self.last = db, library, steps, last
+        self.paces = {kind: Pace() for kind in steps}  # some kinds take much longer than others
 
     # ---- giving tasks ----------------------------------------------------
 
@@ -187,18 +188,21 @@ class Tasks(Job):
         while not stopping.wait(.005) and self._next():  # the moment lets others who want to change something go first
             pass
 
+    FIRST = "kind != 'rename', kind != 'name', id"
+
     def _next(self) -> bool:
         """Do the next photo. Names go before other tasks, because people wait for them, and new names of people before
         names of faces, which then see who is in a photo already."""
         with self.db.read() as con:
-            task = con.execute("SELECT * FROM tasks WHERE finished_at IS NULL ORDER BY kind != 'rename', kind != 'name', id").fetchone()
+            task = con.execute(f"SELECT * FROM tasks WHERE finished_at IS NULL ORDER BY {self.FIRST}").fetchone()
             row = task and self._waiting(con, task["id"])
         if not task:
             return False
         if not row:
             self._finish(task)
             return True
-        where = (task["id"], row["position"])
+        where, pace = (task["id"], row["position"]), self.paces[task["kind"]]
+        pace.begin()
         try:
             with history.rest_of(task["action_id"]), self.library.change() as con:
                 row = self._waiting(con, *where)  # again, as it may have been stopped or be about another name just now
@@ -210,6 +214,8 @@ class Tasks(Job):
         except Exception as error:  # the other photos can still be done, and the owner is told about this one
             with self.db.write() as con:
                 self._failed(con, task["kind"], where, error)
+        pace.tick()
+        pace.end()  # the next photo can be of another kind
         return True
 
     @staticmethod
@@ -237,6 +243,14 @@ class Tasks(Job):
 
     # ---- showing them ----------------------------------------------------
 
+    def times_left(self, con) -> dict[int, float | None]:
+        """In how many seconds each task that is not finished will be done, with the ones that go before it."""
+        result, before = {}, 0
+        for task in con.execute("SELECT id, kind, (SELECT count(*) FROM task_items WHERE task_id = id AND state = ?) AS photos"
+                                f" FROM tasks WHERE finished_at IS NULL ORDER BY {self.FIRST}", (WAITING,)).fetchall():
+            before = result[task["id"]] = add(before, self.paces[task["kind"]].left(task["photos"]))
+        return result
+
     @staticmethod
     def failed(con, task_id: int, limit: int = -1) -> list[dict]:
         """The photos of a task that something went wrong with."""
@@ -246,7 +260,7 @@ class Tasks(Job):
 
     def shown(self, con) -> list[dict]:
         """The tasks that are being done or waiting, and the ones that ended a while ago, for the owner's page."""
-        result, quiet = [], 0
+        result, quiet, seconds = [], 0, self.times_left(con)
         for task in con.execute("SELECT * FROM tasks WHERE NOT closed ORDER BY id DESC").fetchall():
             counts = dict(con.execute("SELECT state, count(*) FROM task_items WHERE task_id = ? GROUP BY state", (task["id"],)).fetchall())
             changed, failed, total = counts.get(CHANGED, 0), counts.get(FAILED, 0), sum(counts.values())
@@ -261,7 +275,7 @@ class Tasks(Job):
             file = con.execute("SELECT name FROM photos WHERE id = ?", (now["photo_id"],)).fetchone() if now else None
             result.append({
                 "id": task["id"], "doing": doing.format(_photos(total)), "said": ("Stopped. " if task["stopped"] else "") + said if finished else None,
-                "done": total - counts.get(WAITING, 0), "total": total, "file": file and file["name"], "failed": failed,
+                "done": total - counts.get(WAITING, 0), "total": total, "file": file and file["name"], "seconds": seconds.get(task["id"]), "failed": failed,
                 "problems": self.failed(con, task["id"], 20) if failed else [],
                 "can_stop": not finished and task["kind"] in STOPPABLE,
                 "can_undo": finished and changed > 0 and task["kind"] in UNDOABLE})

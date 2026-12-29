@@ -347,11 +347,13 @@ class FaceFinder(Job):
             if not photos:
                 break
             self.status.update(running=True, total=self.status["done"] + left, file=photos[0]["path"])
+            self.pace.begin()
             for photo, finding in ahead(self._find, photos, workers(self.engine.processor)):
                 if stopping and stopping.is_set():
                     return
                 self.status["file"] = photo["path"]
                 self._look_at(photo["id"], photo["path"], finding)
+                self.pace.tick()
                 self.status["done"] += 1
                 self.status["processor"] = self.engine.processor
             while self._join_groups():

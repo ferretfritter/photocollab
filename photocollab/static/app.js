@@ -3621,6 +3621,7 @@ function givenTask(task, full) {
   return h(full ? 'section.card.given' : '.given', {}, h('.task', {}, h('span.name.wrap', {}, task.said ?? task.doing),
     !task.said && [h('span.muted', {}, task.done ? `${task.done.toLocaleString()} of ${task.total.toLocaleString()}` : 'Waiting'), bar({ part: task.done / task.total, name: task.doing })]),
   full && task.file && h('p.small.wrap', {}, h('strong', {}, 'Now: '), task.file),
+  full && !task.said && h('p.small', {}, timeLeft(task.seconds)),
   task.failed > 0 && h('p.small.error', {}, `${plural(task.failed, 'photo')} could not be changed.`),
   full && task.problems.map(problemLine),
   full && moreProblems(task.failed - task.problems.length, task.id),
@@ -3633,20 +3634,42 @@ function givenTask(task, full) {
 // What a job runs its models on, known once it has started. The reason is only there when a GPU was expected.
 const runsOn = (processor) => processor && (processor.gpu ? `Runs on the GPU, ${processor.gpu}` : `Runs on the CPU${processor.why ? `. ${processor.why}.` : ''}`);
 
+// The estimated time that something still takes, in steps that suit how long it is.
+function timeLeft(seconds) {
+  if (seconds == null) return 'Working out how much time is left';
+  if (seconds < 60) return 'Less than a minute left';
+  let minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `About ${plural(minutes, 'minute')} left`;
+  if (minutes < 1440) minutes = Math.round(minutes / 5) * 5;
+  const [big, small, size] = minutes < 1440 ? ['hour', 'minute', 60] : ['day', 'hour', 1440];
+  const rest = Math.floor(minutes % size / (size / (small === 'hour' ? 24 : 60)));
+  return `About ${[plural(Math.floor(minutes / size), big), rest && plural(rest, small)].filter(Boolean).join(' ')} left`;
+}
+
+// The same for work that PhotoCollab does by itself, and why some of it waits. It cannot be done before photos that are still being copied are here.
+function timeLines(task, list) {
+  if (!['Working', 'Waiting'].includes(task.state) || task.result !== undefined) return [];
+  const before = task.turns && task.state === 'Waiting' && list.find((other) => other.turns && other.state === 'Working');
+  const coming = task.turns && list.some((other) => other.copies && other.job.running && other.job.total > other.job.done);
+  const also = [before && 'the wait', coming && 'photos that are still being copied in'].filter(Boolean);
+  return [before && `Waits for its turn, because “${before.name}” is working now.${task.part > 0 ? ' It does the photos that came in since its last turn.' : ''}`,
+    timeLeft(task.job.seconds) + (task.job.seconds != null && also.length ? `, including ${also.join(' and ')}` : '')].filter(Boolean);
+}
+
 // The work PhotoCollab does by itself. `part` is how much is done, from 0 to 1.
 function tasks() {
   const { scan, inbox, pictures, enlarged, contents, finder, writer, all } = state.library;
   const list = state.again.map((one) => ({ name: 'Looking again for faces', now: 'Looking again for faces', job: { running: !one.result, file: one.name }, part: one.result ? 1 : null, result: one.result, photo: one.name, detail: [one.result && `${one.name}: ${one.result}`] }));
-  list.push({ name: 'Copying photos', now: scan.step, job: scan, part: !scan.running ? 1 : scan.total ? scan.done / scan.total : null,
+  list.push({ name: 'Copying photos', now: scan.step, job: scan, copies: true, part: !scan.running ? 1 : scan.total ? scan.done / scan.total : null,
     detail: [scan.running && scan.total > 0 && `${scan.done.toLocaleString()} of ${plural(scan.total, 'new photo')} looked at`, (scan.running || scan.added > 0) && `${scan.added.toLocaleString()} copied`,
       scan.done > scan.added + scan.problems && `${(scan.done - scan.added - scan.problems).toLocaleString()} skipped as exact copies of others`,
       scan.problems > 0 && `${plural(scan.problems, 'file')} could not be read`, scan.note, !scan.running && scan.finished_at && `Last checked ${new Date(scan.finished_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`] });
-  list.push({ name: 'Import folder', now: 'Moving photos in', job: inbox, part: inbox.running ? inbox.done / inbox.total : 1,
+  list.push({ name: 'Import folder', now: 'Moving photos in', job: inbox, copies: true, part: inbox.running ? inbox.done / inbox.total : 1,
     detail: [inbox.running && `${inbox.done.toLocaleString()} of ${plural(inbox.total, 'new photo')} looked at`, inbox.moved > 0 && `${plural(inbox.moved, 'photo')} moved in since PhotoCollab started`,
       inbox.aside > 0 && `${plural(inbox.aside, 'file')} in “Not imported” inside the import folder, because PhotoCollab has or had the same photo`,
       inbox.others > 0 && `${plural(inbox.others, 'file')} left in the import folder, because PhotoCollab cannot open that kind`, !inbox.running && !inbox.moved && 'Photos that you put there are moved in by themselves'] });
   for (const [job, name] of [[pictures, 'Preparing larger thumbnails'], [contents, 'Learning what photos show'], [finder, 'Finding faces'], [enlarged, 'Preparing enlarged photos']]) {
-    if (job) list.push({ name, now: name, job, part: all ? Math.max(0, 1 - job.left / all) : 1, detail: [`${(all - job.left).toLocaleString()} of ${plural(all, 'photo')} done`, runsOn(job.processor)] });
+    if (job) list.push({ name, now: name, job, turns: true, part: all ? Math.max(0, 1 - job.left / all) : 1, detail: [`${(all - job.left).toLocaleString()} of ${plural(all, 'photo')} done`, runsOn(job.processor)] });
   }
   if (writer.left || writer.running || writer.total || writer.error) {
     list.push({ name: 'Writing people into photos', now: 'Writing people into photos', job: writer, part: writer.running ? writer.done / writer.total : writer.left ? 0 : 1,
@@ -3730,11 +3753,33 @@ function failedDetails() {
     files.map(problemLine), moreProblems(count - files.length))];
 }
 
+const STORED = { photos: 'Photos in full size', thumb: 'Thumbnails', medium: 'Larger thumbnails', large: 'Enlarged photos', full: 'Photos opened for zooming in', faces: 'Pictures of faces', database: 'Database', backups: 'Daily copies of the database', import: 'Import folder', other: 'Other files' };
+
+// A size like the ones that a computer shows, in steps of 1,000.
+function sizeText(bytes) {
+  const step = Math.min(4, Math.max(1, Math.floor(Math.log10(Math.max(1, bytes)) / 3))), size = bytes / 1000 ** step;
+  return `${size.toLocaleString(undefined, { maximumFractionDigits: step < 2 || size >= 100 ? 0 : 1 })} ${['', 'KB', 'MB', 'GB', 'TB'][step]}`;
+}
+
+// How many photos of each type there are, and the room that everything takes.
+function storageDetails() {
+  const { found, error } = state.library.storage, kept = found?.kinds.find((one) => one.kind === 'photos')?.files ?? 0;
+  const row = (tag, name, files, bytes) => h('tr', {}, h('th', { scope: 'row' }, name), h(tag, {}, files.toLocaleString()), h(tag, {}, sizeText(bytes)));
+  return h('section.card.stored', {}, h('.spread', {}, h('strong', {}, 'Files and storage'), found && h('span', {}, sizeText(found.bytes))), error && h('p.small.error', {}, error),
+    !found ? !error && h('p.small.muted', {}, 'Being measured') : [
+      h('p.small', {}, h('strong', {}, plural(kept, 'photo')), found.types.length > 0 && `: ${found.types.map((one) => `${one.files.toLocaleString()} ${one.type}`).join(', ')}`),
+      h('table.small', {}, h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'What'), h('th', { scope: 'col' }, 'Files'), h('th', { scope: 'col' }, 'Storage'))),
+        h('tbody', {}, found.kinds.map((one) => row('td', STORED[one.kind], one.files, one.bytes))), h('tfoot', {}, row('td', 'Total', found.files, found.bytes))),
+      h('p.small.muted', {}, `${sizeText(found.free)} free on this disk. Measured at ${new Date(found.at * 1000).toLocaleTimeString([], { timeStyle: 'short' })}.`),
+      h('p.small.muted', {}, `The folder that PhotoCollab copies photos from is not counted.${state.library.deleted ? ` Photos in Recently deleted are.` : ''}`)]);
+}
+
 function taskDetails(list) {
   return [...givenTasks(true), ...failedDetails(), ...list.map((task) => h('section.card', {}, h('.spread', {}, h('strong', {}, task.name), h('span', {}, task.state === 'Working' ? percent(task) || 'Working' : task.state === 'Waiting' ? `Waiting, ${percent(task)}` : task.state)),
     task.state === 'Done' ? '' : bar(task), task.job.error && stopped(task.name, task.job),
     task.job.running && h('p.small.wrap', {}, h('strong', {}, task.now === task.name ? 'Now: ' : `${task.now}: `), task.job.file || 'starting'),
-    task.detail.filter(Boolean).map((line) => h('p.small.muted', {}, line))))];
+    timeLines(task, list).map((line) => h('p.small', {}, line)),
+    task.detail.filter(Boolean).map((line) => h('p.small.muted', {}, line)))), storageDetails()];
 }
 
 // Keeps the owner's library and the tasks up to date: often while something is going on, seldom otherwise.
@@ -3743,7 +3788,7 @@ async function watchScan() {
   if (watching || !isOwner()) return;
   watching = true;
   loadNames().then(() => { if (!onSettings() && !onMessages()) renderMain(); }).catch(() => {});
-  const lists = () => JSON.stringify({ ...state.library, scan: 0, finder: 0, contents: 0, inbox: 0, pictures: 0, enlarged: 0, writer: 0, tasks: 0 });
+  const lists = () => JSON.stringify({ ...state.library, scan: 0, finder: 0, contents: 0, inbox: 0, pictures: 0, enlarged: 0, writer: 0, tasks: 0, storage: 0 });
   while (state.user) {
     const busy = tasks().some((task) => task.state === 'Working' || task.state === 'Waiting');
     await new Promise((resolve) => { wake = resolve; setTimeout(resolve, $('#task-details') && $('#dialog').open || state.library.tasks.some((task) => !task.said) ? 1000 : state.library.scan.running ? 2000 : busy ? 5000 : 30000); });
@@ -3751,7 +3796,7 @@ async function watchScan() {
     if (document.hidden) continue;
     try {
       const before = state.library.all, old = lists();
-      state.library = await api('GET', '/library');
+      state.library = await api('GET', '/library' + ($('#task-details') && $('#dialog').open ? '?details=true' : ''));
       if (lists() === old) renderTasks(); else renderNav();
       await endTasks();
       if (state.library.all !== before && state.photos.length < 200 && !state.edit && !state.big && !state.selecting && !state.q && !onSettings() && !onMessages()) { await loadPhotos(); renderMain(); }
