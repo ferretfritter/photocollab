@@ -627,10 +627,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise HTTPException(404, "That person was not found.")
 
     @app.delete("/api/users/{user_id}")
-    def delete_user(user_id: int, _=Depends(owner)):
+    def delete_user(user_id: int, comments: bool = False, messages: bool = False, _=Depends(owner)):
         with db.write() as con:
             find_user(con, user_id)
-            profiles.delete(con, user_id)
+            profiles.delete(con, user_id, comments, messages)
 
     @app.post("/api/users/{user_id}/reset")
     def make_reset_link(user_id: int, _=Depends(owner)):

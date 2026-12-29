@@ -220,6 +220,13 @@ def forget_user(con, user_id: int) -> None:
                 " after = json_remove(after, '$.email', '$.middle_name') WHERE item = 'users' AND row_id = ?", (user_id,))
 
 
+def forget_comments(con, user_id: int) -> None:
+    """After all comments of a user were deleted for good, keep where and when they wrote, but not the words."""
+    con.execute("UPDATE history SET before = json_remove(before, '$.text'), after = json_remove(after, '$.text')"
+                " WHERE item = 'comments' AND row_id IN (SELECT row_id FROM history WHERE item = 'comments'"
+                " AND ? IN (json_extract(before, '$.user_id'), json_extract(after, '$.user_id')))", (user_id,))
+
+
 def forget_photo(con, photo_id: int) -> None:
     """After a photo was deleted for good, keep who did what to it and when, but not what was known about it."""
     con.execute("UPDATE history SET before = CASE WHEN item = 'photos' AND change = 'removed'"

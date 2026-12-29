@@ -2840,13 +2840,19 @@ function newPasswordDialog(user, redraw) {
 
 function deleteUser(user) {
   const error = h('p.error', { role: 'alert' });
+  const also = { comments: false, messages: false }, stays = h('ul.stays');
+  const show = () => stays.replaceChildren(...['Everything you approved, and the record of what they did.', 'Their changes that still wait for you. You can approve, modify or ignore them as usual.',
+    !also.comments && 'Their comments and replies.', !also.messages && 'Their messages to others.', 'The albums they made. You can change or delete those albums.'].filter(Boolean).map((text) => h('li', {}, text)));
+  const choice = (key, text) => h('label.check', {}, h('input', { type: 'checkbox', onchange: (event) => { also[key] = event.target.checked; show(); } }), text);
+  show();
   const sure = button(`Delete ${user.username}`, async () => {
     sure.disabled = true;
-    try { await api('DELETE', '/users/' + user.id); box.close(); state.library = await api('GET', '/library'); renderNav(); await showUsers(); toast(`${user.username} is deleted.`); } catch (x) { error.textContent = x.message; sure.disabled = false; }
+    try { await api('DELETE', `/users/${user.id}?comments=${also.comments}&messages=${also.messages}`); box.close(); state.library = await api('GET', '/library'); renderNav(); await showUsers(); toast(`${user.username} is deleted.`); } catch (x) { error.textContent = x.message; sure.disabled = false; }
   }, 'button.danger');
   const box = dialog(`Delete ${user.name}?`, h('p', {}, 'They are signed out everywhere and can never sign in with this account again. Their password, email address, middle name and picture are deleted. This cannot be undone.'),
+    h('p', {}, 'Do you also want to delete what they wrote?'), choice('comments', 'Delete their comments and replies'), choice('messages', 'Delete their messages to others'),
     h('p', {}, `This stays, under the name ${user.name}:`),
-    h('ul.stays', {}, h('li', {}, 'Everything you approved, and the record of what they did.'), h('li', {}, 'Their changes that still wait for you. You can approve, modify or ignore them as usual.'), h('li', {}, 'Their comments, their messages to others, and the albums they made. You can change or delete those albums.')),
+    stays,
     user.active && h('p.muted', {}, 'To keep them out only for a while, choose Remove access instead.'), error, h('.row', {}, sure, button('Cancel', () => box.close())));
 }
 

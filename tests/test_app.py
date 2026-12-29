@@ -1422,6 +1422,34 @@ def test_deleting_a_user(site):
     assert again != carol and site.client("carol").get("/api/library").json()["albums"] == []
 
 
+@pytest.mark.parametrize("comments, messages", [(True, False), (False, True), (True, True)])
+def test_deleting_what_a_deleted_user_wrote(site, comments, messages):
+    carol, owner, path = site.users["Carol"], site.owner, f"/api/photos/{site.first}/comments"
+    said = lambda client, text, **more: client.post(path, json={"text": text, **more})
+    said(site.carol, "Zebra at the lake")
+    first = detail(owner, site.first)["comments"][0]["id"]
+    said(owner, "Which lake?", reply_to=first)
+    said(site.carol, "Quagga lake", reply_to=detail(owner, site.first)["comments"][1]["id"])
+    said(site.carol, "Okapi, taken back")
+    taken = detail(owner, site.first)["comments"][-1]["id"]
+    assert site.carol.delete(f"/api/comments/{taken}").status_code == 200
+    chat = site.carol.post("/api/chats", json={"users": [site.users["Ray"]], "text": "See you there"}).json()["id"]
+    asked = site.ray.get(f"/api/chats/{chat}").json()["messages"][0]["id"]
+    site.ray.post(f"/api/chats/{chat}/messages", json={"text": "Yes", "reply_to": asked})
+    assert site.ray.delete(f"/api/users/{carol}?comments=true").status_code == 403
+    assert owner.delete(f"/api/users/{carol}", params={"comments": comments, "messages": messages}).status_code == 200
+
+    left = [c["text"] for c in detail(owner, site.first)["comments"]]
+    assert left == (["Which lake?"] if comments else ["Zebra at the lake", "Which lake?", "Quagga lake"])
+    talk = site.ray.get(f"/api/chats/{chat}").json()
+    assert [m["text"] for m in talk["messages"]] == (["Yes"] if messages else ["See you there", "Yes"])
+    assert site.ray.get("/api/chats").status_code == 200 and site.ray.get("/api/alerts").json()["messages"] == (0 if messages else 1)
+    with site.app.state.db.read() as con:
+        kept = " ".join(f"{row['before']} {row['after']}" for row in con.execute("SELECT * FROM history WHERE item = 'comments'"))
+        assert "Which lake?" in kept
+        assert [word in kept for word in ("Zebra", "Quagga", "Okapi")] == [not comments] * 3
+
+
 def token_in(text):
     return text.split("#reset=")[1].split()[0]
 

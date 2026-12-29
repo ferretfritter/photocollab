@@ -2,6 +2,13 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.54 (2026-12-29)
+
+### New
+- **Delete user** now asks whether to delete the comments and replies of that user as well, and their messages. Both are off
+  until you tick them, and then these stay under the user's name as before. Deleted messages are also gone for the people who
+  got them. What other people answered stays. This cannot be undone.
+
 ## 0.9.53 (2026-12-29)
 
 ### New

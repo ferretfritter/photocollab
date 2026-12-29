@@ -120,7 +120,8 @@ only some albums, and whether they can change dates, places, names and descripti
 name, or the username while those are empty. Only that person and the owner see the rest.
 
 **Remove access** keeps someone out until you give it back. **Delete user** is for good: their password, email address,
-middle name and picture are deleted, and what they did stays under their name.
+middle name and picture are deleted, and what they did stays under their name. You are asked whether to delete their
+comments and replies, and their messages, as well. What others answered stays.
 
 ### Forgotten passwords
 
