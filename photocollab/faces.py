@@ -246,9 +246,10 @@ def _averages(rows, key) -> tuple[list, np.ndarray]:
     keys = {}
     index = np.array([keys.setdefault(key(row), len(keys)) for row in rows])
     looks = _looks(rows)
-    total = np.zeros((len(keys), looks.shape[1]), np.float32)
-    np.add.at(total, index, looks)
-    return list(keys), total / np.bincount(index)[:, None].astype(np.float32)
+    counts = np.bincount(index)
+    # Added up in one go for each key, which is much faster than one face at a time.
+    total = np.add.reduceat(looks[np.argsort(index, kind="stable")], np.cumsum(counts) - counts, axis=0)
+    return list(keys), total / counts[:, None].astype(np.float32)
 
 
 def _directions(averages: np.ndarray) -> np.ndarray:
@@ -285,14 +286,20 @@ def not_these(con) -> dict[int, set[str]]:
     return result
 
 
-def guesses(con, groups: list[int]) -> dict[int, list[str]]:
-    """Names of people that unnamed groups look like, likeliest first. A group gets no more after one that
-    was wrong, or after the owner cleared all suggested names."""
-    if not groups:
-        return {}
-    named, known = _averages(con.execute(
+def named_looks(con) -> tuple[list[tuple[str, int]], np.ndarray]:
+    """What everyone with a name looks like in each of their groups, to compare others with."""
+    named, looks = _averages(con.execute(
         "SELECT name, group_id, look FROM faces JOIN people ON people.id = person_id").fetchall(),
         lambda row: (row["name"], row["group_id"]))
+    return named, _directions(looks)
+
+
+def guesses(con, groups: list[int], people=None) -> dict[int, list[str]]:
+    """Names of people that unnamed groups look like, likeliest first. A group gets no more after one that
+    was wrong, or after the owner cleared all suggested names. `people` is what `named_looks` returns, if it is known."""
+    if not groups:
+        return {}
+    named, known = people or named_looks(con)
     marks = ",".join("?" * len(groups))
     unnamed, looks = _averages(con.execute(  # older versions did not keep which name was taken off a fixed face
         "SELECT group_id, look FROM faces WHERE person_id IS NULL"
@@ -300,9 +307,10 @@ def guesses(con, groups: list[int]) -> dict[int, list[str]]:
         lambda row: row["group_id"])
     if not named or not unnamed:
         return {}
-    known, looks = _directions(known), _directions(looks)
+    looks = _directions(looks)
     result = {group: {} for group in unnamed}
-    silent = {*not_these(con), *(row[0] for row in con.execute("SELECT group_id FROM faces WHERE quiet AND person_id IS NULL"))}
+    silent = {*not_these(con), *(row[0] for row in con.execute(
+        f"SELECT group_id FROM faces WHERE quiet AND person_id IS NULL AND group_id IN ({marks})", groups))}
     for start in range(0, len(unnamed), 1000):  # few pairs are alike, so only those are looked at one by one
         alike = looks[start:start + 1000] @ known.T
         rows, columns = np.nonzero(alike >= MAYBE)

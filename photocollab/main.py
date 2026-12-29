@@ -27,7 +27,7 @@ from .config import Config
 from .contents import ContentFinder
 from .db import Database
 from .events import LARGEST, EventFinder, box
-from .faces import FaceFinder, guesses
+from .faces import FaceFinder, guesses, named_looks
 from .inbox import Inbox
 from .library import SIZES, DetailsWriter, Library, PictureMaker, Refused, clean_name, clean_source, clean_text
 from .tasks import WAITING, Item, Tasks
@@ -523,9 +523,12 @@ def create_app(config: Config | None = None) -> FastAPI:
     def likely(con, user: dict, groups: list[int]) -> dict[int, list[str]]:
         """The people each unnamed group looks like, likeliest first, out of the people this user may know about."""
         where, args = visible(user, "photo_id")
-        known = {row[0] for row in con.execute(
-            f"SELECT name FROM people JOIN photo_people ON person_id = people.id WHERE {where}", args)}
-        return {group: [name for name in names if name in known] for group, names in guesses(con, groups).items()}
+        if not groups:
+            return {}
+        known = db.remember(con, ("known", user["id"]), lambda: {row[0] for row in con.execute(
+            f"SELECT name FROM people JOIN photo_people ON person_id = people.id WHERE {where}", args)})
+        people = db.remember(con, ("named looks",), lambda: named_looks(con))
+        return {group: [name for name in names if name in known] for group, names in guesses(con, groups, people).items()}
 
     def sign_in(request: Request, response: Response, con, user_id: int) -> None:
         secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").startswith("https")
@@ -771,7 +774,9 @@ def create_app(config: Config | None = None) -> FastAPI:
                 args + args)]
             if sees_family(user):
                 waits, said = review.people(con, user["id"]), [] if is_owner else review.people_answers(con, user["id"])
-                about, family = {row["id"]: row for row in con.execute("SELECT * FROM people")}, relatives.family_of(con)
+                # A family tree can have thousands of people who are in no photo.
+                about = {row["id"]: row for row in con.execute("SELECT * FROM people WHERE id IN (SELECT person_id FROM photo_people)")}
+                family = relatives.family_of(con, "person_id IN (SELECT person_id FROM photo_people)")
                 for person in people:
                     own = about[person["id"]]
                     for day in ("born", "died"):
@@ -1271,6 +1276,9 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     def with_guess(con, user: dict) -> set[int]:
         """The photos in which a face that needs an answer has a suggested name."""
+        return db.remember(con, ("with guess", user["id"]), lambda: find_guessed(con, user))
+
+    def find_guessed(con, user: dict) -> set[int]:
         where, args = visible(user, "photo_id")
         waiting = {row["id"]: row["photo_id"] for row in con.execute(
             f"SELECT faces.id, photo_id FROM faces WHERE {to_name(user)} AND {where}", args)}
@@ -2098,6 +2106,15 @@ def create_app(config: Config | None = None) -> FastAPI:
                 relatives.set_family(con, person_id, new["family"])
                 library._drop_unused_people(con)
 
+    drawn = [None]  # the last drawing with what it was made of, because a large tree takes seconds
+
+    def drawing(links: list, order: list) -> dict:
+        key = tuple(sorted(links)), tuple(order)
+        last = drawn[0]
+        if not last or last[0] != key:
+            last = drawn[0] = key, tree.layout(links, order)
+        return last[1]
+
     @app.get("/api/family-tree")
     def family_tree(user=Depends(family_reader)):
         """Everyone with a relationship, where they go in the drawing, and what waits for the owner."""
@@ -2118,7 +2135,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 people[row["id"]] = {"id": row["id"], "name": row["name"], "life": dates.life_label(born, died), "face": faces.get(row["id"]),
                                      "count": counts.get(row["id"], 0), "family": family.get(row["id"], []), "sort": born["y"] if born else 9999}
             order = sorted(people, key=lambda i: (people[i].pop("sort"), people[i]["name"].lower(), i))
-            return tree.layout(links, order) | {"people": list(people.values()), "waiting": review.people(con, user["id"]),
+            return drawing(links, order) | {"people": list(people.values()), "waiting": review.people(con, user["id"]),
                                                 "answers": [] if user["role"] == "owner" else review.people_answers(con, user["id"]),
                                                 "imports": imports.waiting(con, user["id"]), "refused": imports.refused(con, user["id"]),
                                                 "undoable": imports.undoable(con) if user["role"] == "owner" else []}

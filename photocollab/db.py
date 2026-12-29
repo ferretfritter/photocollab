@@ -208,6 +208,7 @@ class Database:
     def __init__(self, path: Path):
         self.path = path
         self.lock = threading.RLock()
+        self.version, self.remembered = 0, {}  # goes up with each change, and what was worked out; see `remember`
         with self.read() as con:
             con.execute("PRAGMA journal_mode = WAL")
             con.executescript(SCHEMA + problems.SCHEMA + history.SCHEMA)
@@ -277,6 +278,20 @@ class Database:
         finally:
             con.close()
 
+    def remember(self, con, what: tuple, work_out):
+        """What `work_out` returns, which is only done again after something in the database changed. For what takes long
+        and is asked for at every step. `what` names it, with everything it depends on besides the database. Do not
+        change what this returns."""
+        # A user's own changes that still wait are only there for their connection, and so are those of a `write`.
+        own = con.in_transaction or con.execute("SELECT 1 FROM temp.sqlite_master WHERE name IN ('faces', 'people', 'photo_people')").fetchone()
+        if own:
+            return work_out()
+        version = self.version  # from before, so that a change that is made meanwhile is not missed
+        known = self.remembered.get(what)
+        if not known or known[0] != version:
+            known = self.remembered[what] = version, work_out()
+        return known[1]
+
     @contextmanager
     def write(self):
         """One writer at a time, so that filenames are chosen and used together. What changes is kept in the history,
@@ -289,6 +304,7 @@ class Database:
                 with history.keeping(con):
                     yield con
                 con.execute("COMMIT")
+                self.version += 1
                 history.kept(con)
             except BaseException:
                 if con.in_transaction:

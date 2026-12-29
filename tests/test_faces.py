@@ -15,6 +15,7 @@ from PIL import Image, ImageOps
 
 from photocollab import metadata, models
 from photocollab.config import Config
+from photocollab.db import Database
 from photocollab.faces import SURE, Engine, Face, FaceFinder
 from photocollab.main import create_app
 from tests.test_app import HEADERS, decide, detail, make_photo, suggest, tag, tags
@@ -999,3 +1000,24 @@ def test_boxes_are_right_in_turned_photos(tmp_path, orientation):
     found = np.asarray(stored.convert("L"))
     inside = found[round(y - h / 2):round(y + h / 2), round(x - w / 2):round(x + w / 2)]
     assert inside.min() == 255 and inside.size == (found == 255).sum()
+
+
+def test_what_is_remembered_is_worked_out_again_after_a_change(tmp_path):
+    db = Database(tmp_path / "photocollab.db")
+    count = lambda con: db.remember(con, ("people",), lambda: asked.append(1) or con.execute("SELECT count(*) FROM people").fetchone()[0])
+    asked = []
+    for _ in range(2):
+        with db.read() as con:
+            assert count(con) == 0
+    assert len(asked) == 1
+    with db.write() as con:
+        con.execute("INSERT INTO people (name) VALUES ('Mary')")
+        assert count(con) == 1  # it is not final yet, so nobody else gets it
+        with db.read() as other:
+            assert count(other) == 0
+    with db.read() as con:
+        assert count(con) == 1
+        con.execute("CREATE TEMP VIEW people AS SELECT * FROM main.people WHERE 0")  # as a user's own changes do
+        assert count(con) == 0
+    with db.read() as con:
+        assert count(con) == 1
