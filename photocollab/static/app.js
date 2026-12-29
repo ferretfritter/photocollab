@@ -245,12 +245,13 @@ function signIn(setup) {
 }
 
 async function boot() {
-  const { setup, user } = await api('GET', '/me');
+  // Both at once, since every question takes a while from far away. Without a sign-in there is no library.
+  const [{ setup, user }, library] = await Promise.all([api('GET', '/me'), api('GET', '/library').catch(() => null)]);
   state.user = user;
   $('#toast').replaceChildren();
   if ($('#dialog').open) $('#dialog').close();
   if (!user) return signIn(setup);
-  state.library = await api('GET', '/library');
+  state.library = library ?? await api('GET', '/library');
   state.photo = state.before = null;
   state.alerts = { comments: state.library.new };
   checkAlerts().catch(() => {});
@@ -297,8 +298,8 @@ function buildShell() {
 
 // ---- dragging a photo to the computer --------------------------------------
 
-// Dragging a picture out of the page saves the photo's own file, not the small copy that is shown. Only the owner may
-// download files, so for other users the browser does what it always does.
+// Dragging a picture out of the page saves the photo's own file, not the small copy that is shown. Some browsers have to
+// load that file first, which is a lot for the internet connection, so other users have Download photo for it.
 const asFile = (photo) => isOwner() && !onDeleted() && !photo.deleted && { 'data-file': `/api/photos/${photo.id}/file/${encodeURIComponent(photo.name)}`, 'data-filename': photo.name };
 
 // Chrome and browsers made from it fetch the file when it is dropped. Safari and Firefox can only save the picture that
@@ -308,7 +309,7 @@ let resting = null; // the picture under the pointer, where the file has to be l
 
 function rest(image) {
   const { src } = image, { width, height } = image.style, full = new Image(), url = `${image.dataset.file}?v=${Date.now()}`;
-  const timer = setTimeout(() => { full.src = url; }, 150); // not for every photo the pointer passes
+  const timer = setTimeout(() => { full.src = url; }, 400); // not for every photo the pointer passes, since these files are large
   resting = { image, state: 'loading', leave: () => {
     clearTimeout(timer);
     full.onload = full.onerror = null;
@@ -354,7 +355,8 @@ document.addEventListener('dragstart', (event) => {
 
 const SIZES = { min: .6, max: 2, step: .05 };
 // The usual thumbnail gets blurry when it is shown larger, on screens with small pixels.
-const pictureOf = (id) => `/api/photos/${id}/image${state.size > 1 && state.size * devicePixelRatio > 2.2 ? '?size=medium' : ''}`;
+const slow = () => { const line = navigator.connection; return Boolean(line && (line.saveData || /[23]g$/.test(line.effectiveType))); }; // only some browsers say
+const pictureOf = (id) => `/api/photos/${id}/image${state.size > 1 && state.size * devicePixelRatio > 2.2 && !slow() ? '?size=medium' : ''}`;
 
 // Remembered in this browser, since it depends on the screen.
 function sizeSlider() {
@@ -1377,27 +1379,47 @@ async function showBig(id) { if ((state.wanted || id !== state.photo?.id) && !aw
 // `x` and `y` are the part of the photo that is in the middle. It stays when the page is drawn again, not for another photo.
 let zoom = { id: null, scale: null, x: .5, y: .5 };
 
+// The copies of a photo that the server makes, with the pixels of their longest side, the smallest first.
+const COPIES = { medium: 1000, large: 2000, full: Infinity };
+const copyOf = (photo, size) => `/api/photos/${photo.id}/image?size=${size}`;
+const partOf = (photo, size) => Math.min(1, COPIES[size] / Math.max(photo.width, photo.height)); // how much of its size a copy has
+
+// The smallest copy that looks good at this scale, so that a phone does not fetch what it cannot show. The pixels of a
+// screen that needs a little more than `medium` are too small to see that.
+const copyFor = (photo, scale) => (partOf(photo, 'medium') === 1 || scale <= partOf(photo, 'medium') * 1.2 ? 'medium' : partOf(photo, 'large') === 1 || scale <= partOf(photo, 'large') ? 'large' : 'full');
+const fitIn = (stage, photo) => Math.min(stage.clientWidth / photo.width, (stage.clientHeight - LABEL_ROOM) / photo.height, partOf(photo, 'large')) * devicePixelRatio;
+
+// Fetches the next photo when the enlarged one is there, so that Next shows it at once.
+function preload(photo, stage) {
+  if (slow() || !stage.isConnected || !stage.clientWidth) return;
+  const id = onUnnamed() && state.queue ? state.queue[state.queue.indexOf(photo.id) + 1] : state.photos[state.photos.findIndex((p) => p.id === photo.id) + 1]?.id;
+  const next = id && state.photos.find((p) => p.id === id);
+  if (next) new Image().src = copyOf(next, copyFor(next, fitIn(stage, next)));
+}
+
 // An enlarged photo that never needs to scroll, and the bar to zoom it. A photo that is larger than its room can be
 // moved with the mouse. One that fits can be dragged to the computer instead.
 function zoomable(photo) {
   if (zoom.id !== photo.id) zoom = { id: photo.id, scale: null, x: .5, y: .5 };
-  const picture = (size) => `/api/photos/${photo.id}/image?size=${size}`, small = Math.min(1, 2000 / Math.max(photo.width, photo.height)); // what `large` has of the photo
-  const file = asFile(photo), image = h('img', { src: picture(zoom.sharp ? 'full' : 'large'), ...file, alt: photo.description || photo.name, style: `aspect-ratio: ${photo.width} / ${photo.height}` });
+  const small = partOf(photo, 'large');
+  const file = asFile(photo), image = h('img', { src: zoom.size && copyOf(photo, zoom.size), ...file, alt: photo.description || photo.name, style: `aspect-ratio: ${photo.width} / ${photo.height}; background: center / 100% 100% url(/api/photos/${photo.id}/image)`, onload: () => preload(photo, stage) }); // the thumbnail shows until the photo is there
   const framed = withFaces(photo, image, true), stage = h('.stage', {}, framed);
   let fit = 1, low = 1, high = 3, at = { x: 0, y: 0, w: 0, h: 0 }, loose = false;
 
-  const sharpen = () => { // the copy with all pixels is only loaded when it shows more
-    if (zoom.sharp || zoom.loading || small === 1 || (zoom.scale ?? fit) <= small) return;
-    const mine = zoom, full = new Image();
-    mine.loading = true;
-    full.onload = () => { mine.sharp = true; const shown = $('.stage img'); if (zoom === mine && shown) { if (resting?.image === shown) resting.leave(); shown.src = full.src; } };
-    full.onerror = () => { mine.loading = false; };
-    full.src = picture('full');
+  const sharpen = () => { // a larger copy is only loaded when it shows more
+    const mine = zoom, size = copyFor(photo, zoom.scale ?? fit), order = Object.keys(COPIES), at = (one) => order.indexOf(one);
+    if (at(size) <= Math.max(at(mine.size), at(mine.loading))) return;
+    if (!mine.size) { mine.size = size; image.src = copyOf(photo, size); return; }
+    const larger = new Image();
+    mine.loading = size;
+    larger.onload = () => { if (at(size) < at(mine.size)) return; mine.size = size; const shown = $('.stage img'); if (zoom === mine && shown) { if (resting?.image === shown) resting.leave(); shown.src = larger.src; } };
+    larger.onerror = () => { if (mine.loading === size) mine.loading = null; };
+    larger.src = copyOf(photo, size);
   };
   const lay = () => {
     const { clientWidth: width, clientHeight: height } = stage, room = height - LABEL_ROOM;
     if (!width || room <= 0) return;
-    fit = Math.min(width / photo.width, room / photo.height, small) * devicePixelRatio;
+    fit = fitIn(stage, photo);
     low = Math.min(fit, 1);
     high = Math.max(3, fit * 3);
     const scale = zoom.scale ?? fit, w = photo.width * scale / devicePixelRatio, tall = photo.height * scale / devicePixelRatio;
@@ -2371,7 +2393,7 @@ function fileSection(photo) {
   const source = h('input.field', { id: 'source', defaultValue: photo.source, maxLength: 20 });
   return h('section', {}, h('h3', {}, 'File'), h('dl.facts', {}, facts.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
     isOwner() && h('form.row', { style: 'align-items: flex-end', onsubmit: (e) => { e.preventDefault(); act(() => api('POST', '/photos/change', { ids: [photo.id], source: source.value }), 'Source saved.'); } }, h('label.grow', {}, 'Source, added to the filename', source), h('button.button', { type: 'submit' }, 'Save')),
-    isOwner() && h('a.link', { href: `/api/photos/${photo.id}/file`, download: photo.name }, 'Download photo'),
+    h('a.link', { href: `/api/photos/${photo.id}/file`, download: photo.name }, 'Download photo'),
     isOwner() && button('Delete photo', () => attempt(() => deleteOne(photo)), 'link.danger', { style: 'align-self: flex-start' }));
 }
 

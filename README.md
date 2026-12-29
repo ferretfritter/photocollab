@@ -69,6 +69,8 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
   photo. Each browser remembers it.
 - The owner can drag a photo out of the browser to the desktop or a folder, which saves the full-size file. In Safari and
   Firefox, let the pointer rest on the photo for a moment first. An enlarged photo has to be zoomed out with **Fit**. **Download photo** in the details does the same.
+- Everyone can use **Download photo**, for the photos they may see. It always gives the full-quality file. For other users
+  the notes about people are left out of it.
 - Below an enlarged photo is a bar to zoom in. **100%** shows every pixel, and **Fit** the whole photo. While the photo is
   larger than its room, drag it with the mouse to move around. A double click or a pinch on a trackpad also zooms.
 - **Changes to review** holds every photo with a suggestion. Each change can be undone
@@ -91,6 +93,13 @@ itself after some time. Restoring brings back everything that was known about a 
 
 **Delete for good** removes PhotoCollab's copy and everything known about it. The original stays in the photo folder, as
 always. PhotoCollab remembers it, so it is not copied in again, also not under another name.
+
+### The record of changes
+
+PhotoCollab keeps who did what and when, for the owner and all other users, with how it was before and after. There is no
+page for it yet: it is in `photocollab.db`, in the tables `actions` and `history`, for a history and more ways to undo later.
+Of a photo that was deleted for good, only its file name stays there, and who did what to it and when. Passwords and
+profile pictures are not kept.
 
 ### Accounts
 

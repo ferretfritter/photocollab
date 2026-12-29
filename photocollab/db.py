@@ -4,6 +4,8 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import history
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -122,6 +124,7 @@ ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "e
                          "everywhere": "INTEGER NOT NULL DEFAULT 0"},
          "albums": {"details": "TEXT NOT NULL DEFAULT ''"},
          "faces": dict.fromkeys(("unseen", "quiet"), "INTEGER NOT NULL DEFAULT 0"),
+         **dict.fromkeys(("changes", "tasks"), {"action_id": "INTEGER"}),  # see history.py
          "people": {"born": "TEXT", "died": "TEXT", "description": "TEXT NOT NULL DEFAULT ''", "links": "TEXT NOT NULL DEFAULT '[]'"},
          "photos": {"location": "TEXT", "location_label": "TEXT NOT NULL DEFAULT ''",
                     "location_checked": "INTEGER NOT NULL DEFAULT 0", "people_found": "TEXT", "regions_found": "TEXT",
@@ -135,8 +138,9 @@ class Database:
         self.lock = threading.RLock()
         with self.read() as con:
             con.execute("PRAGMA journal_mode = WAL")
-            con.executescript(SCHEMA)
+            con.executescript(SCHEMA + history.SCHEMA)
             self._migrate(con)
+            self.triggers = history.triggers(con)
 
     @staticmethod
     def _migrate(con) -> None:
@@ -193,13 +197,17 @@ class Database:
 
     @contextmanager
     def write(self):
-        """One writer at a time, so that filenames are chosen and used together."""
+        """One writer at a time, so that filenames are chosen and used together. What changes is kept in the history,
+        with the person whose request this is; see history.py."""
         with self.lock:
             con = self._connect()
             try:
+                con.executescript(self.triggers)
                 con.execute("BEGIN IMMEDIATE")
-                yield con
+                with history.keeping(con):
+                    yield con
                 con.execute("COMMIT")
+                history.kept(con)
             except BaseException:
                 if con.in_transaction:
                     con.execute("ROLLBACK")

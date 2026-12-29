@@ -17,9 +17,24 @@ The newest release is first. The version that is running is shown at the bottom 
 - Comments that waited for approval are now part of the conversation. Descriptions that came from approved comments stay in
   the photos.
 
+## 0.9.40 (2026-12-29)
+
+### New
+- PhotoCollab now keeps a record of everything that you and the other users do: who did it, at what moment, and how things
+  were before and after. That covers suggestions, comments, approvals, dates, places, names, faces, people's details,
+  albums, users, deleting, undoing, downloading photos, and signing in and out. What PhotoCollab does by itself, such as recognizing a face,
+  is kept apart from what people do.
+- There is no page to see it yet. It is there so that a history and more ways to undo can be added later. The record
+  starts with this version, so what was done before is not in it.
+- After **Delete for good**, the record only says who did what to that photo and when, with its file name. What was known
+  about the photo is taken out. Passwords and profile pictures are never in the record.
+
 ## 0.9.39 (2026-12-29)
 
 ### New
+- Everyone can now use **Download photo** in the details, not only the owner. It always gives the full-quality file, however
+  slow the connection is, and a download that breaks off can go on where it was. Users can only download photos they can
+  see. The notes you wrote about people are left out of files that other users download.
 - Larger thumbnails, which are used when the size slider is past the middle on a sharp screen, are now made for all photos
   ahead of time. The lower left corner shows this as **Preparing larger thumbnails**. After this update it runs once for
   the whole library, which can take a while and uses about 0.1 MB of disk space for each photo. New photos follow by themselves.
@@ -27,6 +42,11 @@ The newest release is first. The version that is running is shown at the bottom 
 ### Changed
 - A photo you click is marked at once, and its details follow. Until they are there, the details of the previous photo
   are dimmed and cannot be used, so that nothing is saved to the wrong photo.
+- PhotoCollab sends much less over the internet to people outside your home. The pages are compressed and only fetched
+  again after an update. An enlarged photo comes in the size that the screen can show, so phones often fetch a smaller one.
+- An enlarged photo shows its thumbnail until it is loaded, and the next photo is loaded ahead, so that **Next** is quick.
+- In Safari and Firefox, rest the pointer on a photo a little longer before dragging it to your computer. The full photo is
+  then no longer fetched each time the pointer passes.
 - Scrolling, selecting photos and saving something no longer draw all photos on the page again. This makes the most
   difference in long lists, such as All photos and Undated.
 - Thumbnails take less work for the server, more photos are loaded ahead while you scroll, and browsers keep thumbnails for

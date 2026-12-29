@@ -163,8 +163,6 @@ def test_relatives_see_only_shared_albums(site):
         assert site.client(None).get(path).status_code == 401
     assert suggest(site.carol, hidden, "comment", "hello").status_code == 404
     assert site.carol.get(f"/api/photos/{site.first}/image").status_code == 200
-    assert site.carol.get(f"/api/photos/{site.first}/file").status_code == 403
-    assert site.carol.get(f"/api/photos/{site.first}/file/scan_0147.jpg").status_code == 403
     dragged = site.owner.get(f"/api/photos/{site.first}/file/scan_0147.jpg?v=1")
     assert dragged.content == (site.library / "Undated/scan_0147.jpg").read_bytes()
     assert 'filename="scan_0147.jpg"' in dragged.headers["content-disposition"]
@@ -1517,3 +1515,62 @@ def test_comments_from_before_become_messages(site):
     assert [(c["text"], c["by"], c["new"]) for c in detail(owner, ids[0])["comments"]] == [("Grüße", "Carol", False), ("No", "Carol", False)]
     assert [(c["text"], c["new"]) for c in detail(owner, ids[1])["comments"]] == [("Wait", True)]  # not looked at yet
     assert not detail(owner, ids[0])["suggestions"] and owner.get("/api/library").json()["review"] == 0
+
+
+def test_everyone_downloads_the_full_photo_of_what_they_see(site):
+    path = f"/api/photos/{site.first}/file"
+    whole = (site.library / "Undated/scan_0147.jpg").read_bytes()
+    for person in (site.owner, site.carol, site.ray):
+        answer = person.get(path, headers={"Accept-Encoding": "gzip"})
+        assert answer.content == whole and 'filename="scan_0147.jpg"' in answer.headers["content-disposition"]
+    # one that was broken off goes on where it was
+    rest = site.carol.get(path, headers={"Range": "bytes=100-", "If-Range": answer.headers["etag"]})
+    assert rest.status_code == 206 and rest.content == whole[100:]
+
+    hidden = site.ids["19811225_091500_sc.jpg"]
+    for path in (f"/api/photos/{hidden}/file", f"/api/photos/{hidden}/file/x.jpg", f"/api/photos/{hidden}/file?v=1"):
+        assert site.carol.get(path).status_code == 404 and site.client(None).get(path).status_code == 401
+    site.owner.post("/api/photos/delete", json={"ids": [site.second]})
+    assert site.carol.get(f"/api/photos/{site.second}/file").status_code == 404
+    site.owner.patch(f"/api/albums/{site.album}", json={"users": [site.users["Ray"]]})
+    assert site.carol.get(f"/api/photos/{site.first}/file").status_code == 404
+
+
+def test_notes_about_people_are_not_given_to_others(site):
+    site.owner.post("/api/photos/change", json={"ids": [site.first], "add_person": "Mary", "date": SUMMER})
+    mary = site.owner.get("/api/library").json()["people"][0]["id"]
+    note = lambda text: site.owner.put(f"/api/people/{mary}/details", json={"description": text, "links": []}).raise_for_status()
+    given = site.data / "given.jpg"
+    def download(person):
+        answer = person.get(f"/api/photos/{site.first}/file")
+        given.write_bytes(answer.content)
+        return answer, given.read_bytes()
+
+    note("A secret")
+    answer, mine = download(site.carol)
+    assert b"secret" not in mine
+    written = tags(given)
+    assert written["XMP-iptcExt:PersonInImage"] == "Mary" and written["ExifIFD:DateTimeOriginal"] == "1978:07:01 00:00:00"
+    with Image.open(given) as one, Image.open(site.library / "1978/07/19780701_000000_sc.jpg") as other:
+        assert one.tobytes() == other.tobytes()
+    assert download(site.carol)[0].headers["etag"] == answer.headers["etag"]
+    assert b"secret" in download(site.owner)[1]
+    note("Another secret")
+    assert b"secret" not in download(site.carol)[1]
+    note("")  # it is still in the file until that is written again
+    assert b"secret" not in download(site.carol)[1]
+    assert not list((site.data / "cache").glob("*/*.tmp"))
+
+
+def test_little_is_sent(site):
+    page = site.owner.get("/")
+    scripts = [part.split('"')[0] for part in page.text.split('src="')[1:]] + [part.split('"')[0] for part in page.text.split('href="')[1:]]
+    kept = [file for file in scripts if "?v=" in file]
+    assert len(kept) == 3 and page.headers["cache-control"] == "no-cache"
+    for file in kept:
+        answer = site.owner.get("/" + file)
+        assert "immutable" in answer.headers["cache-control"]
+        assert len(answer.content) < 1000 or answer.headers["content-encoding"] == "gzip"
+        assert site.owner.get("/" + file.split("?")[0] + "?v=other").headers["cache-control"] == "no-cache"
+    assert site.owner.get("/api/library").headers["content-encoding"] == "gzip"
+    assert "content-encoding" not in site.owner.get(f"/api/photos/{site.first}/image").headers

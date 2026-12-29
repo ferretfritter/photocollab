@@ -1,4 +1,5 @@
 """The web server: sign-in, the photo library, suggestions and review."""
+import hashlib
 import json
 import logging
 import re
@@ -10,13 +11,14 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, comments, dates, locate, maps, places, processor, profiles, relatives
+from . import __version__, addresses, auth, background, comments, dates, history, locate, maps, places, processor, profiles, relatives
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
@@ -26,6 +28,7 @@ from .library import SIZES, DetailsWriter, Library, PictureMaker, Refused, clean
 from .tasks import Item, Tasks
 
 COOKIE = "photocollab"
+FOREVER = "public, max-age=31536000, immutable"
 KEEP = "private, max-age=2592000, immutable"  # for pictures that never change, as no number is used twice
 STATIC = Path(__file__).parent / "static"
 # What Google says its map needs: https://developers.google.com/maps/documentation/javascript/content-security-policy
@@ -232,6 +235,13 @@ def age_text(value: dict) -> str:
     return f"{value['person']} is {value['age'] or 'under 1'} here"
 
 
+async def recorded(request: Request) -> None:
+    """Every request that can change something is an action of whoever is signed in; see history.py."""
+    kind = request.scope["endpoint"].__name__
+    asked = request.method not in ("GET", "HEAD") and kind not in history.QUESTIONS
+    history.start(history.Action(kind, request.path_params) if asked else None)
+
+
 def create_app(config: Config | None = None) -> FastAPI:
     config = config or Config()
     config.data.mkdir(parents=True, exist_ok=True)
@@ -278,7 +288,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         yield
         stopping.set()
 
-    app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, dependencies=[Depends(recorded)])
     app.state.locator, app.state.pictures = locator, pictures
     app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.events, app.state.writer = db, library, finder, contents, events, writer
 
@@ -287,6 +297,9 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.exception_handler(places.BadPlace)
     async def refused(_, error):
         return JSONResponse({"detail": str(error)}, 400)
+
+    # The page asks for its files with what is in them as a version, so that a browser keeps them until an update.
+    versions = {f"/{file}": "v=" + hashlib.sha256((STATIC / file).read_bytes()).hexdigest()[:12] for file in ("app.js", "theme.js", "style.css")}
 
     def protected(app):
         """What every request and answer goes through. It is plain ASGI, as the middleware of FastAPI takes as long as
@@ -307,7 +320,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                         headers["Referrer-Policy"] = "strict-origin-when-cross-origin"  # Google checks which site uses the key
                         headers["Content-Security-Policy"] = GOOGLE_MAP
                     # The pages ask each time whether they changed, so that an update is seen at once.
-                    headers.setdefault("Cache-Control", "no-store" if scope["path"].startswith("/api/") else "no-cache")
+                    headers.setdefault("Cache-Control", "no-store" if scope["path"].startswith("/api/")
+                                       else FOREVER if scope["query_string"].decode("latin-1") == versions.get(scope["path"]) else "no-cache")
                 await send(message)
 
             # Another site can make a browser send the cookie, but not this header.
@@ -318,6 +332,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         return protect
 
     app.add_middleware(protected)
+    # Text gets three to ten times smaller. Pictures would not, and downloads have to be able to go on after a break.
+    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5, exclude_content_types=("image/*", "application/octet-stream"))
 
     # ---- who is asking ---------------------------------------------------
 
@@ -325,6 +341,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         user = auth.session_user(con, request.cookies.get(COOKIE))
         if not user:
             raise HTTPException(401, "Please sign in.")
+        history.by(user["id"])
         return dict(user)
 
     def signed_in(request: Request) -> dict:
@@ -389,6 +406,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 raise HTTPException(403, "PhotoCollab is already set up.")
             user_id = con.execute("INSERT INTO users (username, role, password, created_at) VALUES (?, 'owner', ?, ?)",
                                   (name, password, time.time())).lastrowid
+            history.by(user_id)
             sign_in(request, response, con, user_id)
 
     @app.post("/api/login")
@@ -404,12 +422,15 @@ def create_app(config: Config | None = None) -> FastAPI:
             by_name.failed(name)
             raise HTTPException(401, "That username and password do not match.")
         by_address.clear(address)
+        history.by(user["id"])
         with db.write() as con:
             sign_in(request, response, con, user["id"])
 
     @app.post("/api/logout")
     def logout(request: Request, response: Response):
         with db.write() as con:
+            if user := auth.session_user(con, request.cookies.get(COOKIE)):
+                history.by(user["id"])
             con.execute("DELETE FROM sessions WHERE token = ?", (auth.token_hash(request.cookies.get(COOKIE, "")),))
         response.delete_cookie(COOKIE)
 
@@ -494,8 +515,9 @@ def create_app(config: Config | None = None) -> FastAPI:
                 con.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
             profiles.save(con, user_id, new)
             if body.albums is not None:
-                con.execute("DELETE FROM album_users WHERE user_id = ?", (user_id,))
-                con.executemany("INSERT INTO album_users SELECT id, ? FROM albums WHERE id = ?",
+                con.execute("DELETE FROM album_users WHERE user_id = ? AND album_id NOT IN (SELECT value FROM json_each(?))",
+                            (user_id, json.dumps(body.albums)))
+                con.executemany("INSERT OR IGNORE INTO album_users SELECT id, ? FROM albums WHERE id = ?",
                                 [(user_id, album_id) for album_id in set(body.albums)])
 
     # ---- browsing --------------------------------------------------------
@@ -761,7 +783,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise Refused("Claude is not connected yet. Set ANTHROPIC_API_KEY for the app on your server.")
         with db.read() as con:
             photo = find(con, user, photo_id)
-        locator.start(photo, clean_text(body.hint, 1000, "hint"))
+        hint = clean_text(body.hint, 1000, "hint")
+        with db.write():  # only for the history
+            pass
+        locator.start(photo, hint)
         return locator.state(photo_id)
 
     @app.get("/api/places/photos")
@@ -876,14 +901,20 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.get("/api/photos/{photo_id}/file")
     @app.get("/api/photos/{photo_id}/file/{name}")  # some browsers name a dragged photo after its address
-    def download(photo_id: int, name: str = "", v: str = "", user=Depends(owner)):
-        """The photo's own file. With `v`, which is new each time, a browser may use what it loaded a moment ago."""
+    def download(request: Request, photo_id: int, name: str = "", v: str = "", user=Depends(signed_in)):
+        """The photo's own file, for everyone who may see the photo. It is never made smaller, and a download that was
+        broken off can go on. With `v`, which is new each time, a browser may use what it loaded a moment ago."""
         with db.read() as con:
             row = find(con, user, photo_id)
         if row["unwritten"] == 1:  # someone was named a moment ago
             library.write_file(photo_id)
-        return FileResponse(config.library / row["path"], filename=row["name"],
-                            headers={"Cache-Control": "private, max-age=600" if v else "no-store"})
+        file = config.library / row["path"] if user["role"] == "owner" else library.file_to_give(photo_id, row["path"])
+        if not v and request.headers.get("range", "bytes=0-").startswith("bytes=0-"):  # not to get ready for a drag, nor to go on
+            history.start(history.Action("download", {"photo_id": photo_id}))
+            history.by(user["id"])
+            with db.write():  # only for the history
+                pass
+        return FileResponse(file, filename=row["name"], headers={"Cache-Control": "private, max-age=600" if v else "private, no-cache"})
 
     # ---- faces -----------------------------------------------------------
 
@@ -1439,6 +1470,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         if not act:
             raise HTTPException(404)
         with db.write() as con:
+            about = con.execute("SELECT action_id FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            history.about(about and about["action_id"])
             task = act(con, task_id) or task_id
         tasks.hurry.set()
         return {"task": task}
@@ -1589,8 +1622,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             if body.details is not None:
                 con.execute("UPDATE albums SET details = ? WHERE id = ?", (clean_text(body.details, 5000, "details"), album_id))
             if body.users is not None:
-                con.execute("DELETE FROM album_users WHERE album_id = ?", (album_id,))
-                con.executemany("INSERT INTO album_users SELECT ?, id FROM users WHERE id = ? AND role = 'relative'",
+                con.execute("DELETE FROM album_users WHERE album_id = ? AND user_id NOT IN (SELECT value FROM json_each(?))",
+                            (album_id, json.dumps(body.users)))
+                con.executemany("INSERT OR IGNORE INTO album_users SELECT ?, id FROM users WHERE id = ? AND role = 'relative'",
                                 [(album_id, user_id) for user_id in set(body.users)])
             con.executemany("INSERT OR IGNORE INTO album_photos SELECT ?, id FROM photos WHERE id = ?",
                             [(album_id, photo_id) for photo_id in body.add])
@@ -1604,6 +1638,8 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.post("/api/scan")
     def scan(_=Depends(owner)):
+        with db.write():  # only for the history
+            pass
         threading.Thread(target=library.scan, daemon=True).start()
 
     @app.post("/api/retry")
@@ -1615,6 +1651,13 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.get("/healthz")
     def health():
         return {"ok": True}
+
+    @app.get("/")
+    def page():
+        text = (STATIC / "index.html").read_text()
+        for file, version in versions.items():
+            text = text.replace(f'"{file[1:]}"', f'"{file[1:]}?{version}"')
+        return HTMLResponse(text)
 
     app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
     return app

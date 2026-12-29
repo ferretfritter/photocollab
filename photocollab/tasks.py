@@ -9,6 +9,7 @@ import threading
 import time
 from typing import Callable, NamedTuple
 
+from . import history
 from .background import Job
 from .db import Database
 from .library import Library, Refused, _why
@@ -75,7 +76,7 @@ class Tasks(Job):
     def add(self, con, kind: str, what: dict, items: list[Item], first: tuple[Item, int | None] | None = None) -> int:
         """Keep a new task, in the same database change as anything that belongs to it. `first` is a photo that was
         already done, with its change. Call `hurry.set()` after the database has it."""
-        task_id = con.execute("INSERT INTO tasks (kind, what, created_at) VALUES (?, ?, ?)",
+        task_id = con.execute("INSERT INTO tasks (kind, what, created_at, action_id) VALUES (?, ?, ?, (SELECT action_id FROM acting))",
                               (kind, json.dumps(what, ensure_ascii=False), time.time())).lastrowid
         if first:
             self._add_items(con, task_id, [first[0]])
@@ -150,7 +151,7 @@ class Tasks(Job):
             return True
         where = (task["id"], row["position"])
         try:
-            with self.library.change() as con:
+            with history.rest_of(task["action_id"]), self.library.change() as con:
                 if self._waiting(con, *where):  # it was not stopped just now
                     done, change = self.steps[task["kind"]](con, what, Item(row["photo_id"], row["ref"], row["value"]))
                     con.execute("UPDATE task_items SET state = ?, change_id = ? WHERE task_id = ? AND position = ?",
@@ -168,7 +169,7 @@ class Tasks(Job):
                            " ORDER BY position LIMIT 1", (task_id, WAITING, position)).fetchone()
 
     def _finish(self, task, what: dict) -> None:
-        with self.db.write() as con:
+        with history.rest_of(task["action_id"]), self.db.write() as con:
             more = self.last[task["kind"]](con, what, task["id"]) if task["kind"] in self.last else []
             if more:
                 self._add_items(con, task["id"], more)
