@@ -289,6 +289,11 @@ dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px);
 .pin-map .asked { display: flex; gap: 14px; align-items: flex-start; }
 .pin-map .asked img { width: min(34%, 240px); max-height: 240px; object-fit: contain; border-radius: 6px; }
 .pin-map .asked .stack { flex: 1; min-width: 0; }
+.comparing .asked > img { display: none; }
+.beside { display: flex; flex-wrap: wrap; gap: 10px; }
+.beside figure { flex: 1 1 260px; max-width: calc(min(56dvh, 560px) * var(--wide)); margin: 0; }
+.beside :is(img, iframe) { display: block; width: 100%; height: auto; aspect-ratio: var(--shape); border: 0; border-radius: 6px; object-fit: contain; background: var(--sea); }
+.beside figcaption { margin-top: 3px; }
 .pin-map .goto { position: relative; }
 .pin-map .goto .results { position: absolute; z-index: 1; right: 0; left: 0; margin-top: 4px; background: var(--paper); }
 .pin-map .goto .results:empty { display: none; }

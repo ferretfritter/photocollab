@@ -252,7 +252,15 @@ from OpenStreetMap, such as `https://tiles.example.org/{z}/{x}/{y}.png`.
 
 **Find location** next to a photo's place asks [Claude](https://claude.com) where the photo was taken. It shows a summary
 of what points to that place, how sure Claude is, a link to Google Maps and a map with the pin. Accept it, or put the pin
-somewhere else and use that. Only the owner can ask, and nothing is saved to the photo until then. To connect it:
+somewhere else and use that. Only the owner can ask, and nothing is saved to the photo until then.
+
+With a key for Google Maps, as described above, it also has **Satellite** and **Street View**. Street View is shown beside the
+photo, facing the way that Claude thinks the photo was taken, to check the answer by eye. It is the Street View closest to
+where the photographer stood, so it can be some way off, and years newer than the photo. Google
+[does not charge](https://developers.google.com/maps/billing-and-pricing/pricing) for this way of showing it. Google then
+gets the coordinates and the direction, but not the photo. Without that key there is a link to the same view in Google Maps.
+
+To connect it:
 
 1. Sign in to the [Claude Console](https://platform.claude.com/), add some credit and make an API key. This is paid by use.
    A Claude subscription, such as Pro or Max, cannot be used, because Anthropic does not allow that in other apps.

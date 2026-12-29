@@ -14,7 +14,8 @@ from photocollab import addresses, locate
 from tests.test_app import detail, site  # noqa: F401
 
 PIER = {"found": True, "summary": "The sign says Santa Monica Pier.", "name": "Santa Monica Pier", "address": "Santa Monica Pier, Santa Monica, California",
-        "lat": 34.01, "lon": -118.5, "certainty": "sure", "within_km": .2}
+        "lat": 34.01, "lon": -118.5, "certainty": "sure", "within_km": .2,
+        "camera": {"certainty": "likely", "lat": 34.012, "lon": -118.5, "heading": 175, "pitch": 5, "width": 50, "facing": "the arched sign", "facing_lat": 34.01, "facing_lon": -118.5}}
 
 
 @pytest.fixture
@@ -96,14 +97,28 @@ def test_the_address_lookup_makes_the_pin_exact(site, claude, monkeypatch):  # n
         site.app.state.locator.lookup._known.clear()
         return claude.ask(site.first)["answer"]["place"]
     assert (found := pier_at("34.0083", "-118.4988"))["lat"] == 34.0083 and found["area"]["town"] == "Santa Monica"
+    camera = claude.ask(site.first)["answer"]["camera"]  # what the photo faces is the pier, so the photographer moves along with it
+    assert (camera["lat"], camera["lon"], camera["at"]) == (34.0103, -118.4988, {"lat": 34.0083, "lon": -118.4988})
     assert pier_at("40.7", "-74.0")["lat"] == 34.01  # something else with that name
 
 
 def test_when_claude_cannot_tell(site, claude):  # noqa: F811
     claude.said = {**PIER, "found": False, "name": "", "address": "", "lat": 0, "lon": 0, "summary": "A room without a window."}
-    assert claude.ask(site.first)["answer"] == {"summary": "A room without a window.", "certainty": "sure", "within_km": .2, "place": None}
+    assert claude.ask(site.first)["answer"] == {"summary": "A room without a window.", "certainty": "sure", "within_km": .2, "place": None, "camera": None}
     claude.said = {**PIER, "lat": 340}
     assert claude.ask(site.first)["answer"]["place"] is None
+
+
+def test_which_way_a_photo_faces():
+    pin, said = {"lat": 34.01, "lon": -118.5}, PIER["camera"]
+
+    def camera(**changed):
+        return locate.camera_of({**said, **changed}, pin, pin)
+    assert camera() == {"certainty": "likely", "lat": 34.012, "lon": -118.5, "heading": 175, "pitch": 5, "width": 50, "facing": "the arched sign", "at": pin}
+    assert camera(heading=-90)["heading"] == 270 and camera(heading=90)["certainty"] == "guess"  # the sign is not in the east
+    assert camera(facing_lat=0, facing_lon=0)["at"] is None and camera(width=0)["width"] == 50 and camera(width=170, pitch=-89)["width"] == 100
+    assert camera(certainty="none") is None and camera(lat=0, lon=0) is None and camera(lat=95) is None
+    assert round(locate.bearing(0, 179.9, 0, -179.9)) == 90 and round(locate.bearing(50, 10, 49, 10)) == 180
 
 
 @pytest.mark.parametrize("fails, stop, said, words", [

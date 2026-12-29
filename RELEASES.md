@@ -2,6 +2,20 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.37 (2026-12-29)
+
+### New
+- **Find location** can now show the place in three ways: **Map**, **Satellite** and **Street View**.
+- **Street View** is shown beside the photo, in the same shape and size. Claude now also works out where the photographer
+  stood, which way the camera pointed and how wide the photo is, and Street View opens facing the same way. So you can see
+  for yourself whether Claude has the right place.
+- It says how sure Claude is of the direction, when Google took its pictures, and how far they are from where the
+  photographer stood. If Google has no Street View within a kilometre, it says that too.
+- With your own pin near the spot, Street View opens there, facing the same thing. For photos that were already looked up,
+  press **Ask again** to get the direction.
+- This uses the same `GOOGLE_MAPS_KEY` and the same two Google services as before, and Google does not charge for
+  Street View shown this way.
+
 ## 0.9.36 (2026-12-28)
 
 ### New
