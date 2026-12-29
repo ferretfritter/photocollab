@@ -4,6 +4,8 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import history
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -108,6 +110,7 @@ ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "e
          "suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL",
                          "everywhere": "INTEGER NOT NULL DEFAULT 0"},
          "faces": dict.fromkeys(("unseen", "quiet"), "INTEGER NOT NULL DEFAULT 0"),
+         **dict.fromkeys(("changes", "tasks"), {"action_id": "INTEGER"}),  # see history.py
          "people": {"born": "TEXT", "died": "TEXT", "description": "TEXT NOT NULL DEFAULT ''", "links": "TEXT NOT NULL DEFAULT '[]'"},
          "photos": {"location": "TEXT", "location_label": "TEXT NOT NULL DEFAULT ''",
                     "location_checked": "INTEGER NOT NULL DEFAULT 0", "people_found": "TEXT", "regions_found": "TEXT",
@@ -121,7 +124,7 @@ class Database:
         self.lock = threading.RLock()
         with self.read() as con:
             con.execute("PRAGMA journal_mode = WAL")
-            con.executescript(SCHEMA)
+            con.executescript(SCHEMA + history.SCHEMA)
             self._migrate(con)
 
     @staticmethod
@@ -129,6 +132,7 @@ class Database:
         """Bring a database made by an earlier version up to date."""
         con.execute("BEGIN IMMEDIATE")
         try:
+            history.remove(con)
             boxes = False
             for table, added in ADDED.items():
                 there = {row["name"] for row in con.execute(f"PRAGMA table_info({table})")}
@@ -150,6 +154,7 @@ class Database:
                             " (SELECT photo_id FROM faces WHERE person_id IS NOT NULL AND NOT hidden)")
             con.execute("CREATE INDEX IF NOT EXISTS photos_location ON photos (location_label)")
             con.execute("CREATE INDEX IF NOT EXISTS photos_unwritten ON photos (unwritten) WHERE unwritten")
+            history.install(con)
             con.execute("COMMIT")
         except BaseException:
             con.execute("ROLLBACK")
@@ -159,6 +164,7 @@ class Database:
         con = sqlite3.connect(self.path, timeout=30, isolation_level=None, check_same_thread=False)
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA foreign_keys = ON")
+        con.execute("PRAGMA recursive_triggers = ON")  # history.py then also sees rows that are replaced
         return con
 
     @contextmanager
@@ -171,13 +177,16 @@ class Database:
 
     @contextmanager
     def write(self):
-        """One writer at a time, so that filenames are chosen and used together."""
+        """One writer at a time, so that filenames are chosen and used together. What changes is kept in the history,
+        with the person whose request this is; see history.py."""
         with self.lock:
             con = self._connect()
             try:
                 con.execute("BEGIN IMMEDIATE")
-                yield con
+                with history.keeping(con):
+                    yield con
                 con.execute("COMMIT")
+                history.kept(con)
             except BaseException:
                 if con.in_transaction:
                     con.execute("ROLLBACK")

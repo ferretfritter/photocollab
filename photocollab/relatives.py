@@ -18,11 +18,16 @@ def family_of(con) -> dict[int, list[dict]]:
 
 def set_family(con, person_id: int, family: dict[str, str]) -> None:
     """Replace a person's relationships with these, given as what each name is to them. New names become people."""
-    con.execute("DELETE FROM family WHERE person_id = ? OR other_id = ?", (person_id, person_id))
+    given = {name.lower(): kind for name, kind in family.items()}
+    for row in con.execute("SELECT other_id, name, kind FROM family JOIN people ON people.id = other_id WHERE person_id = ?",
+                           (person_id,)).fetchall():
+        if given.get(row["name"].lower()) != row["kind"]:
+            con.execute("DELETE FROM family WHERE person_id = ? AND other_id = ? OR other_id = ? AND person_id = ?",
+                        (person_id, row["other_id"]) * 2)
     for name, kind in family.items():
         con.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", (name,))
         other = con.execute("SELECT id FROM people WHERE name = ?", (name,)).fetchone()["id"]
-        con.execute("INSERT INTO family VALUES (?, ?, ?), (?, ?, ?)", (person_id, other, kind, other, person_id, BACK[kind]))
+        con.execute("INSERT OR IGNORE INTO family VALUES (?, ?, ?), (?, ?, ?)", (person_id, other, kind, other, person_id, BACK[kind]))
 
 
 def join_family(con, old: int, new: int) -> None:
