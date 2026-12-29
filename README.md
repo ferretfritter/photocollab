@@ -102,8 +102,8 @@ always. PhotoCollab remembers it, so it is not copied in again, also not under a
 
 PhotoCollab keeps who did what and when, for the owner and all other users, with how it was before and after. There is no
 page for it yet: it is in `photocollab.db`, in the tables `actions` and `history`, for a history and more ways to undo later.
-Of a photo that was deleted for good, only its file name stays there, and who did what to it and when. Passwords and
-profile pictures are not kept.
+Of a photo that was deleted for good, only its file name stays there, and who did what to it and when. Passwords,
+profile pictures and the text of messages between users are not kept.
 
 ### Accounts
 
@@ -143,6 +143,16 @@ To let PhotoCollab send the email, add these to the settings of the app on your 
 
 If the owner forgets their own password and email is not set up, **Forgot password?** writes a link for the owner to the log
 of the app, which only someone who manages the server can read.
+
+### Messages
+
+**Messages** in the menu under your picture is for writing to one person or to a group. A badge on your picture shows how many
+new ones there are, without loading the page again. Everyone who can sign in can write to everyone else, and sees their names
+for that. Anyone in a group can rename it, add people, and leave. People who are added see what is written from then on.
+
+Only the people in a conversation can read it in the app, so the owner does not see those of others. The record of changes
+says who sent a message and when, but not what it said. Messages are not encrypted in `photocollab.db`, so someone with access to
+the server's files could read them.
 
 ## Descriptions and comments
 

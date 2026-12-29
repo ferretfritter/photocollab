@@ -6,8 +6,8 @@ The newest release is first. The version that is running is shown at the bottom 
 
 ### New
 - **Delete user**, under **Users** in the settings, deletes someone for good. It asks first. They are signed out everywhere,
-  and their password, email address, middle name and picture are deleted. What you approved, their comments, their albums and
-  their changes that still wait for you stay, under their name. Their username can be used again.
+  and their password, email address, middle name and picture are deleted. What you approved, their comments, messages and
+  albums, and their changes that still wait for you stay, under their name. Their username can be used again.
   **Remove access** is still there to keep someone out for a while.
 - **Forgot password?** on the sign-in page. Someone types their exact username or email address, and gets a link to choose a
   new password. The link goes to the email address of the account if you [set up email](README.md#forgotten-passwords).
@@ -21,6 +21,16 @@ The newest release is first. The version that is running is shown at the bottom 
 - The username that someone signs in with is now easy to find: it is shown for each user in the list, and at the top when
   you open them, together with **Set a new password**. A password that is in use cannot be shown, because PhotoCollab only
   keeps a scrambled form of it that cannot be turned back.
+
+## 0.9.43 (2026-12-29)
+
+### New
+- **Messages**, in the menu under your picture. Write to one person or to a group, reply to a message, or delete your own.
+  They show at once and need no approval.
+- The number on your picture now counts new messages as well as new comments. It appears by itself, without loading the page again.
+- Only the people in a conversation can read it. That also goes for the owner, who does not see conversations between others.
+- Anyone in a group can name it, add people, or leave. People who are added see what is written from then on.
+- The record of who did what says who sent a message and when, but not what it said.
 
 ## 0.9.42 (2026-12-29)
 

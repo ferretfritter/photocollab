@@ -19,7 +19,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, comments, dates, history, locate, maps, places, processor, profiles, relatives, resets
+from . import __version__, addresses, auth, background, chats, comments, dates, history, locate, maps, places, processor, profiles, relatives, resets
 from .config import Config
 from .contents import ContentFinder
 from .db import Database
@@ -1405,7 +1405,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     def alerts(user=Depends(signed_in)):
         """What is new for this user. The page asks for it every few seconds, so it has to be quick."""
         with db.read() as con:
-            new = {"comments": new_comments(con, user)}
+            new = {"comments": new_comments(con, user), "messages": chats.unread(con, user["id"])}
             if user["role"] == "owner":
                 new["resets"] = con.execute("SELECT count(*) FROM reset_asked").fetchone()[0]
             return new
@@ -1775,6 +1775,10 @@ def create_app(config: Config | None = None) -> FastAPI:
         with db.write() as con:
             own_album(con, user, album_id)
             con.execute("DELETE FROM albums WHERE id = ?", (album_id,))
+
+    # ---- messages between users -------------------------------------------
+
+    chats.add_routes(app, db, signed_in)
 
     @app.post("/api/scan")
     def scan(_=Depends(owner)):

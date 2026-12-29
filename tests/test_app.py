@@ -1372,6 +1372,7 @@ def test_deleting_a_user(site):
     suggest(site.carol, site.first, "date", SUMMER)
     site.carol.post(f"/api/photos/{site.first}/comments", json={"text": "At the lake"})
     album = site.carol.post("/api/albums", json={"name": "Mine"}).json()["id"]
+    chat = site.carol.post("/api/chats", json={"users": [site.users["Ray"]], "text": "See you there"}).json()["id"]
     owner.post(f"/api/users/{carol}/reset")
     assert site.ray.delete(f"/api/users/{carol}").status_code == 403
     assert owner.delete("/api/users/1").status_code == 404  # the owner
@@ -1391,6 +1392,9 @@ def test_deleting_a_user(site):
         kept = " ".join(f"{row['before']} {row['after']}" for row in con.execute("SELECT * FROM history WHERE item = 'users'"))
         assert "c@example.com" not in kept and '"Q"' not in kept and "arol" in kept
         assert not con.execute("SELECT 1 FROM reset_links").fetchone()
+    talk = site.ray.get(f"/api/chats/{chat}").json()
+    assert [(m["by"], m["text"]) for m in talk["messages"]] == [("Carol", "See you there")] and not talk["people"][0]["active"]
+    assert "Carol" not in {one["name"] for one in site.ray.get("/api/chats/people").json()}
     # Someone else can have the username, and is another person.
     again = owner.post("/api/users", json={"username": "carol", "password": "long enough"}).json()["id"]
     assert again != carol and site.client("carol").get("/api/library").json()["albums"] == []
@@ -1707,7 +1711,7 @@ def test_album_details_and_comments(site):
     assert site.carol.get(f"/api/albums/{other}").status_code == 404
     assert comment(site.carol, other, "x", place="albums").status_code == 404
     comment(site.owner, other, "Only for me", place="albums")
-    assert site.ray.get("/api/alerts").json() == {"comments": 0}
+    assert site.ray.get("/api/alerts").json() == {"messages": 0, "comments": 0}
     assert site.owner.delete(url).status_code == 200
     assert site.owner.get(url).status_code == 404
 
@@ -1797,7 +1801,7 @@ def test_the_maker_of_an_album_writes_its_details(site):
     assert site.ray.get(url).json()["details"] == "My favourites"
     assert site.ray.patch(url, json={"details": "x"}).status_code == 403
     comment(site.carol, album, "Look", place="albums")
-    assert site.ray.get("/api/alerts").json() == {"comments": 1}
+    assert site.ray.get("/api/alerts").json() == {"messages": 0, "comments": 1}
     site.carol.patch(url, json={"details": "Changed"})  # others do not see it until the owner agrees
-    assert site.ray.get(url).status_code == 404 and site.ray.get("/api/alerts").json() == {"comments": 0}
+    assert site.ray.get(url).status_code == 404 and site.ray.get("/api/alerts").json() == {"messages": 0, "comments": 0}
     assert site.owner.get(url).json()["details"] == "Changed"
