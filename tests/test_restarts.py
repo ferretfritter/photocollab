@@ -64,6 +64,7 @@ def import_photos(state):
 
 def look_at_photos(state):
     state.pictures.look()
+    state.enlarged.look()
     state.contents.look()
     state.finder.look()
 
