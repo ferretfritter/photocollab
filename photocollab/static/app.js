@@ -75,6 +75,7 @@ const state = {
   following: new Map(), // the tasks that were not finished yet, and what this page does after each
   stale: false, // whether a task changed what is shown while the screen could not be drawn again
   loading: '', // 'wait' while a page is being fetched, 'failed' if that did not work
+  album: null, // the album being looked at, with its details and comments
   find: '', // what is typed in the search box of the People or Places page
   size: 1, // how large the thumbnails are, set with the slider
 };
@@ -90,6 +91,8 @@ const onPlaces = () => state.view === 'places' && !state.q;
 const onEvents = () => state.view === 'events' && !state.q;
 const onEvent = () => state.view === 'event' && !state.q;
 const onSimilar = () => state.view === 'similar' && !state.q;
+const onComments = () => state.view === 'comments' && !state.q;
+const onAlbum = () => state.view === 'album' && !state.q;
 let listRequest = 0, photoRequest = 0;
 
 // Loads the list, keeping as many photos as are shown now. `more` adds a page, `until` keeps going to that photo,
@@ -140,10 +143,11 @@ async function loadEvents() {
 async function loadPhoto(id) {
   const request = ++photoRequest;
   state.wanted = id ?? null;
-  const [photo, face] = await Promise.all([id ? api('GET', '/photos/' + id).catch(() => null) : null,
-    state.view === 'face' ? api('GET', '/faces/' + state.value).catch(() => null) : null]);
+  const [photo, face, album] = await Promise.all([id ? api('GET', '/photos/' + id).catch(() => null) : null,
+    state.view === 'face' ? api('GET', '/faces/' + state.value).catch(() => null) : null,
+    !onAlbum() ? null : id && state.album?.id === +state.value ? state.album : api('GET', '/albums/' + state.value).catch(() => null)]);
   if (request !== photoRequest) return false;
-  Object.assign(state, { face, photo, wanted: null, edit: null });
+  Object.assign(state, { face, photo, album, wanted: null, edit: null });
   return true;
 }
 
@@ -248,6 +252,8 @@ async function boot() {
   if (!user) return signIn(setup);
   state.library = await api('GET', '/library');
   state.photo = state.before = null;
+  state.alerts = { comments: state.library.new };
+  checkAlerts().catch(() => {});
   const first = state.library.albums[0];
   if (isOwner()) await go(state.library.review ? 'review' : 'all');
   else await go(first ? 'album' : 'all', first?.id);
@@ -256,7 +262,7 @@ async function boot() {
 
 // ---- layout ---------------------------------------------------------------
 
-const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', unnamed: 'Faces to confirm', deleted: 'Recently deleted', people: 'People', places: 'Places', placeless: 'Photos without a place', events: 'Events', event: 'Same event?', similar: 'Similar photos', settings: 'Settings', face: state.face?.name ?? 'Who is this?' });
+const TITLES = () => ({ review: isOwner() ? 'Changes to review' : 'Waiting for approval', all: 'All photos', undated: 'Undated', unnamed: 'Faces to confirm', deleted: 'Recently deleted', people: 'People', places: 'Places', placeless: 'Photos without a place', events: 'Events', event: 'Same event?', similar: 'Similar photos', comments: 'Comments', settings: 'Settings', face: state.face?.name ?? 'Who is this?' });
 
 function title() {
   if (state.q) return `Results for "${state.q}"`;
@@ -435,8 +441,8 @@ const isOpen = (list, start) => (localStorage.getItem('open ' + list) ?? start) 
 
 function renderNav() {
   const lib = state.library, nav = $('.lists'), top = nav.scrollTop;
-  const item = (text, count, view, value = '', hot, face) => h('button.nav', { type: 'button', 'aria-current': String(!state.q && state.view === view && state.value === String(value)), onclick: () => go(view, value) },
-    face && faceImage(face), h('span.name', {}, text), h('span.count' + (hot && count ? '.hot' : ''), {}, count.toLocaleString()));
+  const item = (text, count, view, value = '', hot, face, fresh) => h('button.nav', { type: 'button', 'aria-current': String(!state.q && state.view === view && state.value === String(value)), onclick: () => go(view, value) },
+    face && faceImage(face), h('span.name', {}, text), fresh > 0 && h('span.count.hot', {}, `${fresh.toLocaleString()} new`), h('span.count' + (hot && count ? '.hot' : ''), {}, count.toLocaleString()));
   const section = (heading, items, extra) => (items.length || extra) && h('section', {}, h('.heading', {}, heading, extra), items);
   const page = (text, count, view, inside) => { const node = item(text, count, view); if (!state.q && inside.includes(state.view)) node.setAttribute('aria-current', 'true'); return node; };
   // A list that opens and closes. Closed, it still shows the entry being looked at.
@@ -449,9 +455,9 @@ function renderNav() {
   const decades = new Map();
   for (const y of lib.years) { const name = `${Math.floor(y.year / 10)}0s`; decades.set(name, [...(decades.get(name) || []), y]); }
   nav.replaceChildren(button('Close', () => $('.left').classList.remove('open'), 'button.phone'),
-    h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), isOwner() && (lib.deleted > 0 || state.view === 'deleted') && item(TITLES().deleted, lib.deleted, 'deleted')),
+    h('section', {}, item(TITLES().review, lib.review, 'review', '', true), item('All photos', lib.all, 'all'), item('Undated', lib.undated, 'undated'), (lib.comments > 0 || lib.new > 0 || state.view === 'comments') && item('Comments', lib.comments, 'comments', '', false, null, lib.new), isOwner() && (lib.deleted > 0 || state.view === 'deleted') && item(TITLES().deleted, lib.deleted, 'deleted')),
     h('section', {}, page('People', lib.people.length, 'people', ['people', 'person', 'face', 'unnamed']), page('Places', lib.places.length, 'places', ['places', 'place', 'unplaced', 'placeless']), isOwner() && lib.events !== null && page('Events', lib.events, 'events', ['events', 'event'])),
-    section('Albums', lib.albums.map((a) => item(a.name, a.count, 'album', a.id)), isOwner() && button('New album', newAlbum, 'link')) || '',
+    section('Albums', lib.albums.map((a) => item(a.name, a.count, 'album', a.id, false, null, a.new)), isOwner() && button('New album', newAlbum, 'link')) || '',
     lib.years.length ? h('section', {}, fold('heading', 'Years', 0, [...decades].map(([name, years]) => h('.decade', {},
       fold('nav', name, years.reduce((sum, y) => sum + y.count, 0), years.map((y) => item(String(y.year), y.count, 'year', y.year))))), 'yes')) : '');
   nav.scrollTop = top;
@@ -488,14 +494,16 @@ function renderMain() {
       onSimilar() && h('p.small.muted', {}, similarNote()),
       onDeleted() && h('p.small.muted', {}, 'They stay here until you restore them or delete them for good. Restoring brings back their names, dates, comments and albums.'),
       state.q && state.guessed > 0 && h('p.small.muted', {}, `${state.guessed === state.total ? 'These were' : `${state.guessed.toLocaleString()} of these ${state.guessed === 1 ? 'was' : 'were'}`} picked by what the photo seems to show, so some may be wrong.`)),
+      album && button('Details and comments', showAlbum),
       album && isOwner() && button('Album settings', () => albumDialog(album)),
       !state.q && shown && isOwner() && [button('Birth date', () => lifeDialog(shown, 'born')), button('Death date', () => lifeDialog(shown, 'died')), button('Family', () => familyDialog(shown)), button('Notes', () => detailsDialog(shown)), button('Rename', renamePerson)],
       !state.q && state.view === 'unplaced' && isOwner() && state.total > 0 && !state.selecting && button(state.total === 1 ? 'Set place' : `Set the place of all ${state.total.toLocaleString()}`, placeGroup, 'button.primary'),
       !state.q && state.view === 'place' && isOwner() && state.total > 0 && !state.selecting && button('Edit place', editPlace),
       isOwner() && state.total > 0 && !onUnnamed() && !state.selecting && button('Select', () => { stopSelecting(); state.selecting = true; renderMain(); }),
-      onUnnamed() ? unnamedTools() : onEvent() ? eventTools() : onSimilar() ? similarTools() : [!state.q && state.view === 'placeless' && placelessTools(), h('label.row', {}, 'Sort by', sort)],
-      !onUnnamed() && !onEvent() && !onSimilar() && sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
+      onUnnamed() ? unnamedTools() : onEvent() ? eventTools() : onSimilar() ? similarTools() : onComments() ? '' : [!state.q && state.view === 'placeless' && placelessTools(), h('label.row', {}, 'Sort by', sort)],
+      !onUnnamed() && !onEvent() && !onSimilar() && !onComments() && sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
     !state.q && state.view === 'face' && state.face && !state.face.name ? h('.whois', {}, faceForm(state.face, { everyone: true })) : null,
+    onComments() && state.library.albums.some((a) => a.new > 0) ? h('.row.albums-new', {}, state.library.albums.filter((a) => a.new > 0).map((a) => button(`${a.name}: ${plural(a.new, 'new comment')}`, async () => { await go('album', a.id); showAlbum(); }))) : null,
     state.selecting ? selectionBar() : null, state.photos.length ? grid() : emptyView()].filter(Boolean));
   main.scrollTop = top;
 }
@@ -1132,6 +1140,7 @@ function emptyView() {
         : state.view === 'unnamed' ? [onlyGuesses() ? 'No suggested names to confirm' : 'No faces to confirm', state.library.finder?.running ? 'Photos are still being looked at.' : '']
         : state.view === 'event' ? ['These photos are gone', '']
         : state.view === 'deleted' ? ['Nothing is deleted', 'Photos you delete wait here, so that you can restore them.']
+        : state.view === 'comments' ? ['No comments yet', 'Choose a photo and write the first one.']
         : state.view === 'placeless' ? ['Every photo has a place', '']
         : state.view === 'unplaced' ? ['Every photo here has a place', '']
           : !state.library.all ? (isOwner() ? ['No photos yet', 'Photos are copied in from the folder you connected. This starts by itself.'] : ['Nothing is shared with you yet', 'Ask the owner to share an album.']) : ['No photos here', ''];
@@ -1167,7 +1176,7 @@ function tile(photo) {
   return mark(h('.tile', { style: whole ? `flex: none; width: min(100%, ${Math.round(230 * whole)}px * var(--size))` : `--ratio: ${ratio}; flex-grow: ${ratio}`, 'data-id': photo.id },
     h('button', { type: 'button', style: whole ? `height: auto; aspect-ratio: ${whole}` : null, 'aria-label': alt, onclick: (e) => choose(photo.id, e), ondblclick: (e) => !state.selecting && !picking(e) && showBig(photo.id), oncontextmenu: (e) => photoMenu(e, photo.id) },
       h('img', { src: pictureOf(photo.id), 'data-photo': photo.id, ...asFile(photo), alt: '', loading: 'lazy', decoding: 'async' }), photo.face && pointOut(photo.face),
-      photo.pending > 0 && h('span.badge', {}, plural(photo.pending, 'change'))),
+      (photo.pending > 0 || photo.new > 0) && h('span.badge', {}, [photo.pending > 0 && plural(photo.pending, 'change'), photo.new > 0 && plural(photo.new, 'new comment')].filter(Boolean).join(', '))),
     h('p', {}, photo.date_label || 'No date yet', photo.age && `, ${photo.age}`), onSimilar() && photo.box && h('p.small.muted.from', {}, photo.box)));
 }
 
@@ -1192,7 +1201,7 @@ function grid() {
   const part = (key, make) => { const node = old.parts.get(key) ?? make(); parts.set(key, node); return node; };
   const heading = (photo) => (onUnnamed() ? (photo.guess ? 'With a suggested name' : 'Without a suggestion') : onEvent() ? photo.box
     : onSimilar() ? (photo.id === parseInt(state.value, 10) ? 'This photo' : photo.likely ? (everySimilar() ? 'Very alike' : 'Probably the same event') : 'Somewhat alike') : '');
-  const byYear = !onUnnamed() && !onEvent() && !onSimilar() && sortedBy() === 'taken' && !['year', 'undated'].includes(state.view), inside = [], times = {};
+  const byYear = !onUnnamed() && !onEvent() && !onSimilar() && sortedBy() === 'taken' && !['year', 'undated', 'comments'].includes(state.view), inside = [], times = {};
   const rows = new Map();
   let last, row;
   for (const photo of state.photos) {
@@ -1982,16 +1991,17 @@ function findLocation(photo) {
 
 // ---- photo details --------------------------------------------------------
 
-let unsent = null; // a comment that was being written when photos were selected
-
 function renderDetails() {
-  const pane = $('.right'), photo = state.photo, top = pane.scrollTop, comment = $('#comment');
+  const pane = $('.right'), photo = state.photo, top = pane.scrollTop;
   waitForDetails();
-  if (comment) unsent = { photo: comment.dataset.photo, text: comment.value };
   if (state.selecting && !state.big) { pane.replaceChildren(...selectedDetails()); pane.scrollTop = top; return; }
-  const draft = unsent?.photo === String(photo?.id) ? unsent.text : '';
-  unsent = null;
   // Without a photo this pane keeps its room, so that the photos beside it stay where they are.
+  if (!photo && onAlbum() && state.album) {
+    if (pane.querySelector('.photo')) pane.classList.remove('open');
+    pane.replaceChildren(...albumDetails(state.album));
+    pane.scrollTop = top;
+    return;
+  }
   if (!photo) { pane.classList.remove('open'); return pane.replaceChildren(h('p.muted.nothing', {}, 'Choose a photo to see its details here.')); }
   const pending = photo.suggestions.filter((s) => s.status === 'pending');
   const before = [...pane.childNodes], map = $('#satellite iframe');
@@ -2001,7 +2011,7 @@ function renderDetails() {
       h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), button('Enlarge', () => showBig(photo.id), 'link')),
       !photo.deleted && h('.row', { style: 'gap: 0 18px' }, !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'), boxesButton(photo, 'link'))),
     ...(photo.deleted ? [deletedSection(photo)] : [
-    h('.fields', {}, isOwner() && pending.length > 0 && reviewSection(photo, pending), h('.column', {}, dateSection(photo, pending), placeSection(photo, pending)), peopleSection(photo, pending), h('.column', {}, commentSection(photo, draft), fileSection(photo)))])]);
+    h('.fields', {}, isOwner() && pending.length > 0 && reviewSection(photo, pending), h('.column', {}, dateSection(photo, pending), placeSection(photo, pending)), peopleSection(photo, pending), h('.column', {}, descriptionSection(photo, pending), talkSection('photo', photo), fileSection(photo)))])]);
   // A map of the same spot moves along, where the browser can do that, so that it does not load again after every change.
   const next = [...pane.querySelectorAll('#satellite iframe')].at(-1);
   if (map && next && map !== next && map.src === next.src && next.parentNode.moveBefore) { next.parentNode.moveBefore(map, next); next.remove(); }
@@ -2026,10 +2036,10 @@ const wouldFile = (photo) => async (value) => 'Files as ' + (await api('POST', `
 function reviewSection(photo, pending) {
   const others = (s) => (photo.faces.find((f) => f.id === s.face && !f.name)?.photos ?? 1) - 1;
   const decide = (s, approve, value) => act(() => api('POST', `/suggestions/${s.id}/decide`, { approve, value }), (r) => (approve
-    ? s.kind === 'date' || s.kind === 'age' ? `Approved. Saved as ${r.path}.` : s.kind === 'location' ? (value ?? s.value ? 'Approved. The place is saved to the photo.' : 'Approved. The place was removed.') : s.kind === 'person' ? 'Approved. The person is tagged in the photo.' : 'Approved. Added to the photo description.'
-    : s.kind === 'comment' ? 'Disapproved. The comment stays in the conversation but is not written to the photo.' : 'Disapproved. The photo was not changed.'));
+    ? s.kind === 'date' || s.kind === 'age' ? `Approved. Saved as ${r.path}.` : s.kind === 'location' ? (value ?? s.value ? 'Approved. The place is saved to the photo.' : 'Approved. The place was removed.') : s.kind === 'person' ? 'Approved. The person is tagged in the photo.' : 'Approved. The description is saved to the photo.'
+    : 'Disapproved. The photo was not changed.'));
   const card = (s) => {
-    const head = h('p.small.muted.row', {}, s.face && faceImage(s.face), `${s.by} ${{ date: 'suggests a date', age: 'says how old someone is', location: s.value ? 'suggests a place' : 'suggests removing the place', person: 'tagged a person', comment: 'left a comment' }[s.kind]}`);
+    const head = h('p.small.muted.row', {}, s.face && faceImage(s.face), `${s.by} ${{ date: 'suggests a date', age: 'says how old someone is', location: s.value ? 'suggests a place' : 'suggests removing the place', person: 'tagged a person', description: 'suggests a description' }[s.kind]}`);
     if (state.edit?.id === s.id) {
       const editor = ['date', 'age'].includes(s.kind) ? dateEditor(s.kind === 'age' ? s.date : s.value, wouldFile(photo)) : s.kind === 'location' ? placeEditor(s.value) : null;
       const input = editor ? null : s.kind === 'person' ? nameInput({ id: 'edit-text', value: s.value, onkeydown: (event) => { if (event.key === 'Enter' && event.keyCode !== 229) { event.preventDefault(); approve(); } } }) : h('textarea.field', { id: 'edit-text', rows: 3, value: s.value });
@@ -2037,10 +2047,10 @@ function reviewSection(photo, pending) {
       return h('.card', { 'data-face': s.face }, head, editor ? editor.node : labelled(s.kind === 'person' ? 'Name' : 'Description text', input),
         h('.row', {}, button('Save and approve', approve, 'button.primary'), button('Cancel', () => edit(null))));
     }
-    return h('.card', { 'data-face': s.face }, head, h('p.value.wrap', {}, s.kind === 'location' && !s.value ? 'No place' : s.label), s.kind === 'location' && s.value && [placeDetail(s.value), mapLink(s.value)], h('p.small.muted.wrap', {}, s.kind === 'date' ? `Files as ${s.path}` : s.kind === 'age' ? s.problem || ageResult(s) : s.kind === 'location' ? (s.value ? "Approving replaces the photo's place" : photo.location ? `Approving removes ${photo.location.label}` : 'This photo has no place now') : s.kind === 'person' ? s.everywhere && others(s) > 0 ? `Names the same face in ${others(s) + 1} photos` : 'Approving tags this person in the photo' : "Approving adds this to the photo's description"),
+    return h('.card', { 'data-face': s.face }, head, h('p.value.wrap', {}, s.kind === 'location' && !s.value ? 'No place' : s.label), s.kind === 'location' && s.value && [placeDetail(s.value), mapLink(s.value)], h('p.small.muted.wrap', {}, s.kind === 'date' ? `Files as ${s.path}` : s.kind === 'age' ? s.problem || ageResult(s) : s.kind === 'location' ? (s.value ? "Approving replaces the photo's place" : photo.location ? `Approving removes ${photo.location.label}` : 'This photo has no place now') : s.kind === 'person' ? s.everywhere && others(s) > 0 ? `Names the same face in ${others(s) + 1} photos` : 'Approving tags this person in the photo' : photo.description ? `Approving replaces: ${photo.description}` : 'Approving writes this into the photo'),
       h('.row', {}, button('Approve', () => decide(s, true), 'button.primary', { disabled: !!s.problem }), button(s.kind === 'age' ? 'Edit date' : 'Edit', () => edit({ id: s.id })), button('Disapprove', () => decide(s, false))));
   };
-  const several = pending.length > 1 && !state.edit && !pending.some((s) => s.problem) && [['date', 'age'], ['location']].every((kinds) => pending.filter((s) => kinds.includes(s.kind)).length < 2);
+  const several = pending.length > 1 && !state.edit && !pending.some((s) => s.problem) && [['date', 'age'], ['location'], ['description']].every((kinds) => pending.filter((s) => kinds.includes(s.kind)).length < 2);
   return h('section.review', {}, h('h3', {}, 'Suggested changes'), pending.map(card),
     several && button(`Approve all ${pending.length}`, () => act(() => api('POST', `/photos/${photo.id}/approve`, { ids: pending.map((s) => s.id) }), `Approved ${pending.length} changes.`)));
 }
@@ -2202,15 +2212,157 @@ function peopleSection(photo, pending) {
       : maySuggest() && button(photo.people.length ? 'Add someone else' : 'Add a person', () => edit({ person: true }), 'link', { style: 'align-self: flex-start' }));
 }
 
-function commentSection(photo, draft) {
-  const input = h('textarea.field', { id: 'comment', rows: 2, maxLength: 5000, value: draft, 'data-photo': photo.id, oninput: () => { post.disabled = !input.value.trim(); } });
-  const post = button('Post comment', () => { const value = input.value; return act(async () => { await api('POST', `/photos/${photo.id}/suggestions/comment`, { value }); input.value = ''; }, isOwner() ? 'Comment posted.' : 'Sent to the owner for approval.'); }, 'button', { style: 'align-self: flex-start', disabled: !draft.trim() });
-  const describe = state.edit?.description && h('textarea.field', { id: 'description', rows: 4, maxLength: 5000, value: photo.description });
-  return h('section', {}, h('h3', {}, 'Comments'),
-    describe ? h('.stack', {}, labelled('Description, written into the photo', describe), h('.row', {}, button('Save to photo', () => act(() => api('POST', '/photos/change', { ids: [photo.id], description: describe.value }), 'Description saved.'), 'button.primary'), button('Cancel', () => edit(null))))
-      : (photo.description || isOwner()) && h('div', {}, h('.spread', {}, h('strong.small', {}, 'Description in the photo'), isOwner() && button(photo.description ? 'Edit' : 'Add', () => edit({ description: true }), 'link')), photo.description && h('p.wrap', {}, photo.description)),
-    photo.suggestions.filter((s) => s.kind === 'comment').map((s) => h('div', {}, h('.row', {}, h('strong', {}, s.mine ? 'You' : s.by), h('span.small.muted', {}, { pending: 'pending', approved: 'added to description' }[s.status] || ''), ['pending', 'note'].includes(s.status) && withdraw(s)), h('p.wrap', {}, s.value))),
-    mayComment() && [labelled(isOwner() ? 'Reply' : 'What do you remember?', input), post]);
+function descriptionSection(photo, pending) {
+  const editing = state.edit?.description, mine = pending.find((s) => s.mine && s.kind === 'description');
+  const input = editing && h('textarea.field', { id: 'description', rows: 4, maxLength: 5000, value: mine?.value ?? photo.description });
+  const save = () => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], description: input.value }), 'Description saved.')
+    : act(() => api('POST', `/photos/${photo.id}/suggestions/description`, { value: input.value }), 'Sent to the owner for approval.'));
+  return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Description'), !editing && maySuggest() && button(!isOwner() ? 'Suggest a description' : photo.description ? 'Edit' : 'Add', () => { edit({ description: true }); $('#description').focus(); }, 'link')),
+    editing ? h('.stack', {}, labelled(isOwner() ? 'Written into the photo' : 'Written into the photo once the owner approves', input), h('.row', {}, button(isOwner() ? 'Save to photo' : 'Send suggestion', save, 'button.primary'), button('Cancel', () => edit(null))))
+      : h('p.wrap.written' + (photo.description ? '' : '.muted'), {}, photo.description || 'No description yet'),
+    !isOwner() && pending.filter((s) => s.kind === 'description').map((s) => h('.row.pending', {}, h('span.wrap', {}, `${s.mine ? 'You' : s.by} suggested “${s.label}”, pending.`), withdraw(s))));
+}
+
+// ---- comments: conversations about a photo or an album ---------------------
+
+const drafts = new Map(); // what is being written in each conversation, and the message it answers
+
+const timeOf = (seconds) => {
+  const at = new Date(seconds * 1000), today = at.toDateString() === new Date().toDateString();
+  return at.toLocaleString(undefined, today ? { timeStyle: 'short' } : { dateStyle: 'medium', timeStyle: 'short' });
+};
+
+// Draws a conversation. `messages` have id, by, mine, text, at and reply_to, and `key` names it, to keep what is being
+// written. `send(text, replyTo)` and `remove(message)` change it. Without `send` it can only be read.
+// The node has a function `show(messages)` to draw other messages without touching what is being written.
+function conversation({ key, messages, send, remove, empty = 'No comments yet', label = 'Write a comment' }) {
+  const draft = drafts.get(key) ?? { text: '', to: null }, list = h('.said', { role: 'log', tabIndex: 0, 'aria-label': 'Messages' }), answering = h('.answering');
+  const keep = () => { if (draft.text || draft.to) drafts.set(key, draft); else drafts.delete(key); };
+  const short = (text) => (text.length > 90 ? text.slice(0, 90).trimEnd() + '...' : text);
+  const reply = (message) => { draft.to = message; keep(); answer(); input.focus(); };
+  const answer = () => answering.replaceChildren(...(draft.to ? [h('span.wrap', {}, h('strong', {}, `Reply to ${draft.to.mine ? 'yourself' : draft.to.by}`), h('br'), short(draft.to.text)), button('Cancel', () => reply(null), 'link')] : []));
+  const input = send && h('textarea.field', { id: 'comment', rows: 1, maxLength: 5000, value: draft.text, 'aria-label': label, placeholder: label,
+    oninput: () => { draft.text = input.value; keep(); post.disabled = !input.value.trim(); },
+    onkeydown: (event) => { // on a phone, Enter starts a new line
+      if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229 || matchMedia('(pointer: coarse)').matches) return;
+      event.preventDefault();
+      post.click();
+    } });
+  const post = send && button('Send', () => attempt(async () => {
+    if (!input.value.trim() || post.disabled) return;
+    post.disabled = true;
+    try { await send(input.value, draft.to?.id ?? null); } catch (error) { post.disabled = false; throw error; }
+    Object.assign(draft, { text: '', to: null });
+    input.value = '';
+    keep();
+    answer();
+  }), 'button.primary', { disabled: !draft.text.trim() });
+  const bubble = (message, all) => {
+    const to = message.reply_to && all.find((one) => one.id === message.reply_to);
+    return h('.message' + (message.mine ? '.mine' : ''), {}, h('p.small.muted', {}, h('strong', {}, message.mine ? 'You' : message.by), ' ', h('time', { dateTime: new Date(message.at * 1000).toISOString() }, timeOf(message.at)), message.new && h('span.fresh', {}, 'New')),
+      h('.bubble.wrap', {}, to && h('.quote', {}, h('strong', {}, to.mine ? 'You' : to.by), h('br'), short(to.text)), message.text),
+      h('.row', {}, send && button('Reply', () => reply(message), 'link'), message.mine && remove && button('Delete', () => attempt(() => remove(message)), 'link')));
+  };
+  const show = (all) => {
+    const atEnd = !list.isConnected || list.scrollHeight - list.scrollTop - list.clientHeight < 30, before = list.scrollTop;
+    list.replaceChildren(...(all.length ? all.map((message) => bubble(message, all)) : [h('p.muted', {}, empty)]));
+    if (draft.to && !all.some((one) => one.id === draft.to.id)) { draft.to = null; keep(); answer(); }
+    const settle = () => { list.scrollTop = atEnd ? list.scrollHeight : before; };
+    if (list.isConnected) settle(); else queueMicrotask(settle);
+  };
+  answer();
+  show(messages);
+  return Object.assign(h('.conversation', {}, list, send && [answering, h('.writing', {}, input, post)]), { show });
+}
+
+// The comments on a photo or an album, which others may be writing at the same moment.
+function talkSection(place, about) {
+  const path = `/${place}s/${about.id}/comments`, last = () => about.comments.at(-1)?.id ?? 0;
+  const load = async () => {
+    const now = await api('GET', path), plain = (all) => JSON.stringify(all.map((one) => ({ ...one, new: false })));
+    if (plain(now) === plain(about.comments)) return;
+    about.comments = now;
+    talk.show(now);
+    look();
+  };
+  const talk = conversation({ key: `${place} ${about.id}`, messages: about.comments,
+    send: mayComment() && (async (text, reply_to) => {
+      await api('POST', path, { text, reply_to });
+      await load();
+      $('.said', node).scrollTop = $('.said', node).scrollHeight;
+      await countNew();
+    }),
+    remove: async (message) => { await api('DELETE', '/comments/' + message.id); await load(); await countNew(); toast('Your comment was deleted.'); } });
+  // Comments count as read once they were on the screen.
+  const look = () => { watcher.disconnect(); if (about.comments.some((one) => one.new)) watcher.observe(talk); };
+  const watcher = new IntersectionObserver(async (seen) => {
+    if (!seen.some((one) => one.isIntersecting) || document.hidden) return;
+    watcher.disconnect();
+    try {
+      await api('POST', path + '/seen', { last: last() });
+      const tile = place === 'photo' && state.photos.find((one) => one.id === about.id);
+      if (tile?.new) { tile.new = 0; if (!state.big) renderMain(); }
+      await countNew();
+    } catch { /* they stay new */ }
+  });
+  const node = h('section.talk', {}, h('div', {}, h('h3', {}, 'Comments'), h('p.small.muted', {}, `Everyone who can see this ${place} can read them. They are not written into ${place === 'photo' ? 'the photo' : 'photos'}.`)), talk);
+  node.load = load;
+  look();
+  return node;
+}
+
+setInterval(() => {
+  const talk = $('.right .talk');
+  if (!state.user || document.hidden) return;
+  if (talk?.offsetParent) talk.load().catch(() => {}); // the next action reports a lost connection
+  checkAlerts().catch(() => {});
+}, 10000);
+
+// The number on the account button says how much is new, and the lines in its menu lead there. `alerts` has a count of each kind.
+const ALERTS = { comments: ['new comment', () => go('comments')] };
+
+async function checkAlerts() {
+  const before = state.alerts?.comments, alerts = await api('GET', '/alerts');
+  if (!state.user) return;
+  state.alerts = alerts;
+  showAlerts();
+  if (alerts.comments !== before && $('.app')) { state.library = await api('GET', '/library'); renderNav(); }
+}
+
+function showAlerts() {
+  const waiting = Object.entries(state.alerts ?? {}).filter(([kind, count]) => count > 0 && ALERTS[kind]), sum = waiting.reduce((all, [, count]) => all + count, 0);
+  if (!$('.alerts')) return;
+  $('.account .count')?.remove();
+  if (sum) $('.account').append(h('span.count.hot', { 'aria-hidden': 'true' }, sum > 99 ? '99+' : String(sum)));
+  $('.account').setAttribute('aria-label', `Account menu for ${state.user.username}${sum ? `, ${sum} new` : ''}`);
+  $('.alerts').replaceChildren(...waiting.map(([kind, count]) => button(plural(count, ALERTS[kind][0]), () => { $('#account-menu').hidePopover(); ALERTS[kind][1](); }, 'link')));
+}
+
+// After comments were seen, written or deleted.
+async function countNew() {
+  state.library = await api('GET', '/library');
+  state.alerts = { ...state.alerts, comments: state.library.new };
+  renderNav();
+  showAlerts();
+}
+
+function showAlbum() {
+  state.photo = state.edit = null;
+  state.big = false;
+  if (state.selecting) stopSelecting();
+  renderMain();
+  renderDetails();
+  $('.right').classList.add('open');
+  $('.right').scrollTop = 0;
+}
+
+function albumDetails(album) {
+  const editing = state.edit?.album, input = editing && h('textarea.field', { id: 'album-details', rows: 5, maxLength: 5000, value: album.details });
+  const save = () => attempt(async () => { await api('PATCH', '/albums/' + album.id, { details: input.value }); album.details = input.value.trim(); edit(null); toast('Details saved.'); });
+  return [h('section.about', {}, button('Back to photos', () => $('.right').classList.remove('open'), 'button.phone', { style: 'align-self: flex-start' }), h('h2', {}, album.name),
+    h('.spread', {}, h('h3', {}, 'Details'), !editing && isOwner() && button(album.details ? 'Edit' : 'Add', () => { edit({ album: true }); $('#album-details').focus(); }, 'link')),
+    editing ? h('.stack', {}, labelled('About this album. Not written into photos', input), h('.row', {}, button('Save', save, 'button.primary'), button('Cancel', () => edit(null))))
+      : h('p.wrap.written' + (album.details ? '' : '.muted'), {}, album.details || 'No details yet')), talkSection('album', album)];
 }
 
 function fileSection(photo) {
@@ -2295,7 +2447,7 @@ function accountMenu() {
   const user = state.user, close = () => menu.hidePopover();
   const menu = h('.menu', { id: 'account-menu', popover: 'auto' },
     h('button.link.who', { type: 'button', onclick: () => { close(); openSettings(); } }, profilePicture(user), h('span', {}, h('strong', {}, user.username), h('span.small.muted', {}, 'Settings'))),
-    button('', switchTheme, 'link.theme'), button('Sign out', () => attempt(async () => { close(); await api('POST', '/logout'); await boot(); }), 'link'));
+    h('.alerts'), button('', switchTheme, 'link.theme'), button('Sign out', () => attempt(async () => { close(); await api('POST', '/logout'); await boot(); }), 'link'));
   const open = h('button.account', { type: 'button', popovertarget: 'account-menu', 'aria-label': `Account menu for ${user.username}`, title: user.username }, profilePicture(user));
   menu.addEventListener('beforetoggle', () => { const box = open.getBoundingClientRect(); menu.style.top = box.bottom + 6 + 'px'; menu.style.right = document.documentElement.clientWidth - box.right + 'px'; });
   return [open, menu];
@@ -2303,6 +2455,7 @@ function accountMenu() {
 
 function drawAccount() {
   $('#account').replaceChildren(...accountMenu());
+  showAlerts();
   applyTheme();
 }
 
@@ -2388,7 +2541,7 @@ function userSection(user, open) {
     settingsForm(async () => { await api('PATCH', '/users/' + user.id, { ...fields.value(), ...may, albums: [...seen] }); state.library = await api('GET', '/library'); renderNav(); await redraw(); toast(`Saved ${user.username}.`); }, 'Save',
       h('h3', {}, 'Details'), fields.node,
       h('fieldset', {}, h('legend', {}, 'Albums they can see'), albums.length ? albums.map((a) => check(a.name, seen.has(a.id), (on) => (on ? seen.add(a.id) : seen.delete(a.id)))) : h('p.muted', {}, 'There are no albums yet. Make one in the left pane.')),
-      h('fieldset', {}, h('legend', {}, 'What they can do there'), check('Suggest dates, places and names', may.can_suggest, (on) => { may.can_suggest = on; }), check('Comment', may.can_comment, (on) => { may.can_comment = on; }), h('p.small.muted', {}, 'You still approve everything before it goes into a photo.'))),
+      h('fieldset', {}, h('legend', {}, 'What they can do there'), check('Suggest dates, places, names and descriptions', may.can_suggest, (on) => { may.can_suggest = on; }), check('Comment', may.can_comment, (on) => { may.can_comment = on; }), h('p.small.muted', {}, 'You still approve every suggestion before it goes into a photo. Comments show at once and never go into a photo.'))),
     h('.row.access', {}, button('Set a new password', () => ask(`New password for ${user.username}`, 'Password, at least 8 characters', '', 'Save password', async (value) => { await api('PATCH', '/users/' + user.id, { password: value }); toast(`${user.username} has a new password.`); })),
       button(user.active ? 'Remove access' : 'Give access back', () => attempt(async () => { await api('PATCH', '/users/' + user.id, { active: !user.active }); await redraw(); toast(user.active ? `${user.username} can no longer sign in.` : `${user.username} can sign in again.`); }), user.active ? 'button.danger' : 'button')));
 }

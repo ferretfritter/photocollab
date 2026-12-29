@@ -45,7 +45,7 @@ def erase(site, ids):
 def test_deleted_photos_are_left_out_and_restored_whole(site):
     state, owner, carol, album, _ = site
     owner.post("/api/photos/change", json={"ids": [1, 2], "add_person": "Mary", "location": {"name": "Lake", "lat": 1, "lon": 2}})
-    carol.post("/api/photos/1/suggestions/comment", json={"value": "The old boat"})
+    carol.post("/api/photos/1/comments", json={"text": "The old boat"})
     before = owner.get("/api/photos/1").json()
     overview = owner.get("/api/library").json()
 
@@ -59,7 +59,7 @@ def test_deleted_photos_are_left_out_and_restored_whole(site):
         assert library["people"][0]["face"] != overview["people"][0]["face"] or overview["people"][0]["face"] is None
         assert 1 not in shown(who, q="boat") | shown(who, q="Mary") | shown(who, view="review")
         assert who.get("/api/faces/1").status_code == 404
-        assert who.post("/api/photos/1/suggestions/comment", json={"value": "x"}).status_code == 404
+        assert who.post("/api/photos/1/comments", json={"text": "x"}).status_code == 404
     assert owner.post("/api/photos/change", json={"ids": [1], "description": "x"}).status_code == 404
     assert owner.get("/api/library").json()["deleted"] == 1 and "deleted" not in carol.get("/api/library").json()
     assert shown(owner, view="deleted") == {1} and carol.get("/api/photos", params={"view": "deleted"}).status_code == 404

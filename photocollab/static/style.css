@@ -57,6 +57,11 @@ header { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: cente
 header .search { flex: 1 1 200px; max-width: 420px; }
 #account { margin-left: auto; }
 .account { display: block; padding: 0; border: 0; border-radius: 50%; background: none; }
+.account { position: relative; }
+.account .count { position: absolute; top: -5px; right: -7px; }
+.alerts { display: contents; }
+.alerts .link { font-weight: 600; color: var(--link); }
+.albums-new { margin-bottom: 16px; }
 .account:hover { box-shadow: 0 0 0 3px var(--tint); }
 .portrait { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; object-fit: cover; background: var(--blue); color: #fff; font-size: 18px; font-weight: 600; }
 .app.wide { grid-template-columns: var(--lists) minmax(0, 1fr); }
@@ -143,7 +148,7 @@ body:has(.app:not(.below) .big) #toast { bottom: 66px; } /* above the buttons */
 .divider:is(:hover, :active)::after { background: var(--link); }
 /* As wide as the photo, its name and the headings need. Whatever can wrap does not count. */
 .right.fitting { position: absolute; width: max-content; }
-.fitting :is(p, form, .facts, .row, .results, .card, .field, .more-about) { width: 0; min-width: 100%; }
+.fitting :is(p, form, .conversation, .facts, .row, .results, .card, .field, .more-about) { width: 0; min-width: 100%; }
 .right > * { transition: opacity .1s; }
 .right.changing { pointer-events: none; }
 .right.changing > * { opacity: .45; transition-delay: .25s; } /* not when it is quick */
@@ -183,6 +188,21 @@ body:has(.app:not(.below) .big) #toast { bottom: 66px; } /* above the buttons */
 .results span { display: block; }
 .satellite .fold { align-self: flex-start; }
 .satellite iframe { display: block; width: 100%; height: 260px; margin-top: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--sea); }
+.written { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.conversation { display: flex; flex-direction: column; gap: 10px; }
+.said { display: flex; flex-direction: column; gap: 10px; max-height: 420px; overflow-y: auto; }
+.message { align-self: flex-start; display: flex; flex-direction: column; align-items: flex-start; max-width: 88%; }
+.message.mine { align-self: flex-end; align-items: flex-end; }
+.message strong { font-weight: 600; }
+.bubble { padding: 8px 12px; border-radius: 16px 16px 16px 4px; background: var(--soft); }
+.mine .bubble { border-radius: 16px 16px 4px; background: var(--tint); }
+.message .row { gap: 0 12px; }
+.message .link { padding: 3px 0; font-size: 13px; }
+.quote { margin-bottom: 6px; padding-left: 8px; border-left: 3px solid var(--edge); color: var(--caption); font-size: 13px; }
+.fresh { margin-left: 6px; padding: 0 7px; border-radius: 10px; background: var(--rust); color: #fff; font-size: 12px; font-weight: 600; }
+.answering:not(:empty) { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; border-left: 3px solid var(--link); background: var(--soft); font-size: 13px; }
+.writing { display: flex; align-items: flex-end; gap: 8px; }
+.writing .field { flex: 1; field-sizing: content; max-height: 160px; resize: none; }
 .facts { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 6px 10px; font-size: 14px; }
 .facts dt { color: var(--muted); }
 .facts dd { overflow-wrap: anywhere; }
@@ -370,6 +390,7 @@ legend { padding: 0; font-size: 17px; font-weight: 600; }
   .below .divider { grid-area: 3 / 2 / 4 / 3; inset: -4px 0 auto; width: auto; height: 8px; cursor: row-resize; }
   .below .divider::after { inset: 2px 0; }
   .below .nothing { grid-column: 1 / -1; }
+  .below .right:has(> .about) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .below .left { grid-row: 2 / -1; }
   .below .right { display: grid; grid-template-columns: minmax(170px, 270px) minmax(0, 1fr); align-items: start; padding-bottom: 0; border: 0; border-top: 1px solid var(--line); }
   .below .right .photo { position: sticky; top: 0; padding: 14px 0 14px 20px; }

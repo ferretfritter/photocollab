@@ -1,7 +1,7 @@
 # PhotoCollab
 
-Label and date old family photos together. The people you invite sign in, add comments, dates
-("summer 1978" is fine), places and names. The owner approves, edits or disapproves each
+Label and date old family photos together. The people you invite sign in, add dates
+("summer 1978" is fine), places, names and descriptions, and talk about the photos. The owner approves, edits or disapproves each
 suggestion, and approved ones are written into the photo files.
 
 The originals are never changed. PhotoCollab reads them from a read-only folder and
@@ -102,9 +102,19 @@ square, and nothing else in the uploaded file is kept.
 photos, or below them with the fields side by side. Everyone chooses this for themselves.
 
 The owner also gets **Users** there, to add people and choose for each one which albums they see, whether
-they can suggest dates, places and names, and whether they can comment. Others see someone's first and last
+they can suggest dates, places, names and descriptions, and whether they can comment. Others see someone's first and last
 name, or the username while those are empty. Only that person and the owner see the rest. PhotoCollab does not
 send any email.
+
+## Descriptions and comments
+
+The **description** of a photo is written into its file. The owner edits it, and users can suggest one, which replaces it
+once the owner approves.
+
+**Comments** are a conversation about one photo, like text messages. Everyone who can see the photo can read them. They
+show at once and are never written into a file. An album has comments too, and **details** that describe it: open the album
+and press **Details and comments**. The number on the account button says how many comments are new, and the
+**Comments** page has every photo that people talked about.
 
 ## Faces
 

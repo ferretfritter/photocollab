@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS family (
   kind TEXT NOT NULL, PRIMARY KEY (person_id, other_id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS family_other ON family (other_id);
 CREATE TABLE IF NOT EXISTS albums (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, created_at REAL NOT NULL);
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, created_at REAL NOT NULL, details TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS album_photos (
   album_id INTEGER NOT NULL REFERENCES albums ON DELETE CASCADE,
   photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE, PRIMARY KEY (album_id, photo_id));
@@ -60,6 +60,19 @@ CREATE TABLE IF NOT EXISTS suggestions (
   value TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'declined', 'note')),
   created_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS suggestions_photo ON suggestions (photo_id, status);
+-- What people say to each other about a photo or an album; see comments.py. No number is used twice, so that `last` in
+-- `comment_reads`, the newest comment that a user has seen there, stays right after one is deleted.
+CREATE TABLE IF NOT EXISTS comments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, photo_id INTEGER REFERENCES photos ON DELETE CASCADE,
+  album_id INTEGER REFERENCES albums ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users, text TEXT NOT NULL,
+  created_at REAL NOT NULL, reply_to INTEGER REFERENCES comments ON DELETE SET NULL,
+  CHECK ((photo_id IS NULL) != (album_id IS NULL)));
+CREATE INDEX IF NOT EXISTS comments_photo ON comments (photo_id);
+CREATE INDEX IF NOT EXISTS comments_album ON comments (album_id);
+CREATE INDEX IF NOT EXISTS comments_reply ON comments (reply_to);
+CREATE TABLE IF NOT EXISTS comment_reads (
+  user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, place TEXT NOT NULL, place_id INTEGER NOT NULL,
+  last INTEGER NOT NULL, PRIMARY KEY (user_id, place, place_id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS changes (
   id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
   before TEXT NOT NULL, created_at REAL NOT NULL);
@@ -107,6 +120,7 @@ ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "e
                    "layout": "TEXT NOT NULL DEFAULT 'right'"},  # where a photo's details are: right or below
          "suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL",
                          "everywhere": "INTEGER NOT NULL DEFAULT 0"},
+         "albums": {"details": "TEXT NOT NULL DEFAULT ''"},
          "faces": dict.fromkeys(("unseen", "quiet"), "INTEGER NOT NULL DEFAULT 0"),
          "people": {"born": "TEXT", "died": "TEXT", "description": "TEXT NOT NULL DEFAULT ''", "links": "TEXT NOT NULL DEFAULT '[]'"},
          "photos": {"location": "TEXT", "location_label": "TEXT NOT NULL DEFAULT ''",
@@ -145,6 +159,14 @@ class Database:
                 con.execute("DROP TABLE suggestions")
                 con.execute("ALTER TABLE suggestions_new RENAME TO suggestions")
                 con.execute("CREATE INDEX suggestions_photo ON suggestions (photo_id, status)")
+            # Comments used to be suggestions. What the owner had not seen yet is still new, and everything else was read.
+            con.execute("INSERT INTO comments (photo_id, user_id, text, created_at) SELECT photo_id, user_id, json_extract(value, '$'),"
+                        " created_at FROM suggestions WHERE kind = 'comment' ORDER BY id")
+            con.execute("INSERT OR IGNORE INTO comment_reads SELECT users.id, 'photo', photo_id, max(comments.id) FROM comments, users"
+                        " WHERE photo_id IN (SELECT photo_id FROM suggestions WHERE kind = 'comment') AND (role != 'owner' OR photo_id"
+                        " NOT IN (SELECT photo_id FROM suggestions WHERE kind = 'comment' AND status = 'pending'))"
+                        " GROUP BY users.id, photo_id")
+            con.execute("DELETE FROM suggestions WHERE kind = 'comment'")
             if boxes:
                 con.execute("UPDATE photos SET unwritten = 1 WHERE id IN"
                             " (SELECT photo_id FROM faces WHERE person_id IS NOT NULL AND NOT hidden)")

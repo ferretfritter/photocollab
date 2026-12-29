@@ -801,7 +801,9 @@ class Library:
             raise Refused("This photo was changed again since, so undo that change first.")
         before = json.loads(change["before"])
         for suggestion_id, (status, value) in before["suggestions"].items():
-            con.execute("UPDATE suggestions SET status = ?, value = ? WHERE id = ?", (status, value, suggestion_id))
+            # A later suggestion can have the number of one that was withdrawn, or of an old comment.
+            con.execute("UPDATE suggestions SET status = ?, value = ? WHERE id = ? AND photo_id = ? AND created_at <= ?",
+                        (status, value, suggestion_id, change["photo_id"], change["created_at"]))
         keys = ("date", "source", "description", "people", "location", "found", "regions", "faces")  # older changes do not have the last ones
         self.update(con, change["photo_id"], **{key: before[key] for key in keys if key in before})
         con.execute("DELETE FROM face_rejects WHERE face_id IN (SELECT id FROM faces WHERE photo_id = ?)", (change["photo_id"],))

@@ -73,6 +73,10 @@ def suggest(client, photo_id, kind, value):
     return client.post(f"/api/photos/{photo_id}/suggestions/{kind}", json={"value": value})
 
 
+def comment(client, photo_id, text, reply_to=None, place="photos"):
+    return client.post(f"/api/{place}/{photo_id}/comments", json={"text": text, "reply_to": reply_to})
+
+
 def decide(client, suggestion, approve=True, value=None):
     return client.post(f"/api/suggestions/{suggestion['id']}/decide", json={"approve": approve, "value": value})
 
@@ -94,7 +98,7 @@ def test_import_files_by_date_and_leaves_originals_alone(site):
 def test_suggest_approve_and_undo(site):
     assert suggest(site.carol, site.first, "date", SUMMER).status_code == 200
     suggest(site.ray, site.first, "date", {"k": "month", "y": 1979, "m": 7})
-    suggest(site.carol, site.first, "comment", "The dock.\n-Artist=<b>&")
+    suggest(site.carol, site.first, "description", "The dock.\n-Artist=<b>&")
     suggest(site.ray, site.first, "person", "Uncle Frank")
     seen = detail(site.ray, site.first)
     assert [s["label"] for s in seen["suggestions"]][:2] == ["Summer 1978", "July 1979"]
@@ -108,7 +112,7 @@ def test_suggest_approve_and_undo(site):
     done = decide(site.owner, review[0]).json()
     assert done["path"] == "1978/07/19780701_000000_sc.jpg"
     review = [s for s in detail(site.owner, site.first)["suggestions"] if s["status"] == "pending"]
-    assert [s["kind"] for s in review] == ["comment", "person"]  # the other date was set aside
+    assert [s["kind"] for s in review] == ["description", "person"]  # the other date was set aside
     change = site.owner.post(f"/api/photos/{site.first}/approve", json={"ids": [s["id"] for s in review]}).json()["change"]
 
     written = tags(site.library / done["path"])
@@ -131,13 +135,13 @@ def test_suggest_approve_and_undo(site):
 
 def test_edit_and_disapprove(site):
     suggest(site.carol, site.first, "date", SUMMER)
-    suggest(site.carol, site.first, "comment", "Not sure")
-    date, comment = detail(site.owner, site.first)["suggestions"]
+    suggest(site.carol, site.first, "description", "Not sure")
+    date, text = detail(site.owner, site.first)["suggestions"]
     assert decide(site.owner, date, value={"k": "day", "y": 1978, "m": 2, "d": 30}).status_code == 400
     assert decide(site.owner, date, value={"k": "month", "y": 1978, "m": 8}).json()["path"].startswith("1978/08/")
     before = (site.library / "1978/08/19780801_000000_sc.jpg").read_bytes()
-    assert decide(site.owner, comment, approve=False).status_code == 200
-    assert decide(site.owner, comment).status_code == 404
+    assert decide(site.owner, text, approve=False).status_code == 200
+    assert decide(site.owner, text).status_code == 404
     assert (site.library / "1978/08/19780801_000000_sc.jpg").read_bytes() == before
     assert detail(site.carol, site.first)["suggestions"][1]["status"] == "declined"
 
@@ -508,7 +512,7 @@ def test_places_in_files_are_read_and_kept(tmp_path):
 
 def test_a_library_from_before_places_is_brought_up_to_date(site):
     """The database as the first version made it, with photos that have a place nobody has read yet."""
-    suggest(site.carol, site.first, "comment", "The dock")
+    suggest(site.carol, site.first, "person", "The dock")
     pin = ["-EXIF:GPSLatitude=39.7", "-EXIF:GPSLatitudeRef=N", "-EXIF:GPSLongitude=84.2", "-EXIF:GPSLongitudeRef=W"]
     for name in ("scan_0147.jpg", "scan_0148.jpg"):
         subprocess.run(["exiftool", "-q", "-overwrite_original", *pin, site.library / "Undated" / name], check=True)
@@ -1288,15 +1292,15 @@ def test_a_library_from_before_details_reads_its_files_first(tmp_path):
 def test_profiles(site):
     me = site.carol.get("/api/me").json()["user"]
     assert me["username"] == "Carol" and me["first_name"] == me["email"] == "" and me["picture"] is None and me["can_suggest"]
-    suggest(site.carol, site.first, "comment", "Hello")
-    assert detail(site.ray, site.first)["suggestions"][0]["by"] == "Carol"
+    comment(site.carol, site.first, "Hello")
+    assert detail(site.ray, site.first)["comments"][0]["by"] == "Carol"
     new = {"first_name": " Carol  Ann ", "middle_name": "Marie", "last_name": "Lee", "email": "carol@example.com"}
     assert site.carol.patch("/api/me", json={**new, "role": "owner", "can_comment": False}).status_code == 200
     me = site.carol.get("/api/me").json()["user"]
     assert me["first_name"] == "Carol Ann" and me["email"] == "carol@example.com"
     assert me["role"] == "relative" and me["can_comment"]  # these are the owner's to change
     seen = detail(site.ray, site.first)
-    assert seen["suggestions"][0]["by"] == "Carol Ann Lee"
+    assert seen["comments"][0]["by"] == "Carol Ann Lee"
     assert "example.com" not in json.dumps(seen) and "Marie" not in json.dumps(seen)
     assert next(u for u in site.owner.get("/api/users").json() if u["username"] == "Carol")["email"] == "carol@example.com"
     for bad in ({"email": "carol"}, {"email": "a@b.c\nx@y.z"}, {"first_name": "x" * 101}):
@@ -1307,7 +1311,7 @@ def test_profiles(site):
     assert site.ray.get("/api/me").json()["user"]["layout"] == "right"  # everyone chooses their own
     assert site.carol.patch("/api/me", json={"layout": "sideways"}).status_code == 422
     assert site.carol.get("/api/me").json()["user"]["email"] == ""
-    assert detail(site.ray, site.first)["suggestions"][0]["by"] == "Carol"
+    assert detail(site.ray, site.first)["comments"][0]["by"] == "Carol"
 
 
 def test_profile_pictures(site, monkeypatch):
@@ -1348,10 +1352,10 @@ def test_permissions(site):
     for kind, value in (("date", SUMMER), ("person", "Frank"), ("location", {"name": "The lake", "lat": None, "lon": None})):
         assert suggest(site.carol, site.first, kind, value).status_code == 403
         assert suggest(site.ray, site.first, kind, value).status_code == 200
-    assert suggest(site.carol, site.first, "comment", "Hi").status_code == 200
+    assert comment(site.carol, site.first, "Hi").status_code == 200
     site.owner.patch(carol, json={"can_suggest": True, "can_comment": False})
     assert suggest(site.carol, site.first, "date", SUMMER).status_code == 200
-    assert suggest(site.carol, site.first, "comment", "Hi").status_code == 403
+    assert comment(site.carol, site.first, "Hi").status_code == 403
 
     other = site.owner.post("/api/albums", json={"name": "Other"}).json()["id"]
     site.owner.patch(f"/api/albums/{other}", json={"add": [i for i in site.ids.values() if i not in (site.first, site.second)][:1]})
@@ -1409,3 +1413,107 @@ def test_every_answer_is_protected(site):
         assert headers["x-frame-options"] == "DENY" and "img-src 'self' blob: data: https://tile" in headers["content-security-policy"], path
     assert site.owner.get("/api/photos").headers["cache-control"] == "no-store"
     assert site.owner.get("/").headers["cache-control"] == "no-cache"
+
+
+def test_comments_are_a_conversation_that_never_goes_into_the_file(site):
+    path = site.library / "Undated/scan_0147.jpg"
+    before = path.read_bytes()
+    first = comment(site.carol, site.first, " Is that the dock? ").json()["id"]
+    answer = comment(site.owner, site.first, "Yes", first).json()["id"]
+    comment(site.ray, site.first, "In 1978")
+    seen = detail(site.ray, site.first)["comments"]
+    assert [(c["by"], c["text"], c["reply_to"], c["mine"], c["new"]) for c in seen] == [
+        ("Carol", "Is that the dock?", None, False, True), ("Owner", "Yes", first, False, True), ("Ray", "In 1978", None, True, False)]
+    assert path.read_bytes() == before and not detail(site.owner, site.first)["description"]
+    assert site.owner.get("/api/library").json()["review"] == 0  # nothing to approve
+
+    # What is new is counted for each user until they have seen it.
+    def new(client):
+        tile = next(p for p in client.get("/api/photos?view=comments").json()["photos"] if p["id"] == site.first)
+        return client.get("/api/alerts").json()["comments"], tile["new"]
+    assert new(site.owner) == (2, 2) and new(site.carol) == (2, 2)
+    assert site.owner.post(f"/api/photos/{site.first}/comments/seen", json={"last": answer}).status_code == 200
+    assert new(site.owner) == (1, 1) and new(site.carol) == (2, 2)
+    site.owner.post(f"/api/photos/{site.first}/comments/seen", json={"last": seen[-1]["id"]})
+    site.owner.post(f"/api/photos/{site.first}/comments/seen", json={"last": first})  # an older page changes nothing
+    assert new(site.owner) == (0, 0)
+    late = site.owner.post("/api/users", json={"username": "Late", "password": "long enough"}).json()["id"]
+    site.owner.patch(f"/api/users/{late}", json={"albums": [site.album]})
+    assert site.client("late").get("/api/library").json()["new"] == 0  # said before they came
+
+    comment(site.carol, site.second, "Later")
+    assert [p["id"] for p in site.ray.get("/api/photos?view=comments").json()["photos"]] == [site.second, site.first]
+    assert [p["id"] for p in site.ray.get("/api/photos?q=in 1978").json()["photos"]] == [site.first]
+
+    assert comment(site.carol, site.first, "  ").status_code == 400
+    assert comment(site.carol, site.second, "x", first).status_code == 400  # said about another photo
+    assert site.ray.delete(f"/api/comments/{first}").status_code == 404  # not theirs
+    assert site.carol.delete(f"/api/comments/{first}").status_code == 200
+    assert [(c["text"], c["reply_to"]) for c in detail(site.owner, site.first)["comments"]] == [("Yes", None), ("In 1978", None)]
+    hidden = site.ids["scan_0147.jpg"] and next(i for i in site.ids.values() if i not in (site.first, site.second))
+    assert comment(site.carol, hidden, "x").status_code == 404
+    assert site.carol.get(f"/api/photos/{hidden}/comments").status_code == 404
+    assert site.carol.post(f"/api/photos/{hidden}/comments/seen", json={"last": 1}).status_code == 404
+    assert site.owner.get("/api/users/1/comments").status_code == 404
+
+
+def test_undo_leaves_comments_alone(site):
+    change = site.owner.post("/api/photos/change", json={"ids": [site.first], "description": "Dock"}).json()["changes"][0]
+    comment(site.carol, site.first, "Nice")
+    assert site.owner.post("/api/undo", json={"ids": [change]}).status_code == 200
+    assert [c["text"] for c in detail(site.owner, site.first)["comments"]] == ["Nice"]
+
+
+def test_a_suggested_description_replaces_the_old_one(site):
+    site.owner.post("/api/photos/change", json={"ids": [site.first], "description": "A lake"})
+    suggest(site.carol, site.first, "description", "The lake")
+    suggest(site.carol, site.first, "description", "The lake near Dayton")
+    suggest(site.ray, site.first, "description", "Our lake")
+    assert suggest(site.ray, site.first, "description", "A lake").status_code == 400  # it says that already
+    assert suggest(site.ray, site.first, "description", " ").status_code == 400
+    waiting = detail(site.owner, site.first)["suggestions"]
+    assert [s["label"] for s in waiting] == ["The lake near Dayton", "Our lake"]
+    assert site.owner.post(f"/api/photos/{site.first}/approve", json={"ids": [s["id"] for s in waiting]}).status_code == 400
+    assert decide(site.owner, waiting[0]).status_code == 200
+    after = detail(site.owner, site.first)
+    assert after["description"] == tags(site.library / "Undated/scan_0147.jpg")["XMP-dc:Description"] == "The lake near Dayton"
+    assert [s["status"] for s in after["suggestions"]] == ["approved", "pending"]  # what Ray wrote is not lost
+
+
+def test_album_details_and_comments(site):
+    url = f"/api/albums/{site.album}"
+    assert site.owner.patch(url, json={"details": " Summers at the lake "}).status_code == 200
+    assert site.carol.patch(url, json={"details": "x"}).status_code in (403, 404)
+    first = comment(site.carol, site.album, "Who took these?", place="albums").json()["id"]
+    comment(site.owner, site.album, "Grandpa", first, "albums")
+    album = site.ray.get(url).json()
+    assert album["details"] == "Summers at the lake" and [c["text"] for c in album["comments"]] == ["Who took these?", "Grandpa"]
+    assert not detail(site.ray, site.first)["comments"]
+    assert site.ray.get("/api/library").json()["albums"][0]["new"] == site.ray.get("/api/alerts").json()["comments"] == 2
+    site.ray.post(url + "/comments/seen", json={"last": first + 1})
+    assert site.ray.get("/api/library").json()["albums"][0]["new"] == 0
+
+    other = site.owner.post("/api/albums", json={"name": "Private"}).json()["id"]
+    assert site.carol.get(f"/api/albums/{other}").status_code == 404
+    assert comment(site.carol, other, "x", place="albums").status_code == 404
+    comment(site.owner, other, "Only for me", place="albums")
+    assert site.ray.get("/api/alerts").json() == {"comments": 0}
+    assert site.owner.delete(url).status_code == 200
+    assert site.owner.get(url).status_code == 404
+
+
+def test_comments_from_before_become_messages(site):
+    """They used to wait for approval, and approving one added it to the description."""
+    ids = [site.first, site.second]
+    with sqlite3.connect(site.data / "photocollab.db") as con:
+        con.executemany("INSERT INTO suggestions (photo_id, user_id, kind, value, status, created_at) VALUES (?, ?, 'comment', ?, ?, ?)",
+                        [(photo, site.users["Carol"], json.dumps(text), status, time.time()) for photo, text, status in
+                         ((ids[0], "Grüße", "approved"), (ids[0], "No", "declined"), (ids[1], "Wait", "pending"))])
+    con.close()
+    for _ in range(2):  # a second start changes nothing more
+        app = create_app(Config(source=site.source, data=site.data, scan_minutes=0))
+    owner = TestClient(app, headers=HEADERS)
+    owner.post("/api/login", json={"username": "Owner", "password": "long enough"})
+    assert [(c["text"], c["by"], c["new"]) for c in detail(owner, ids[0])["comments"]] == [("Grüße", "Carol", False), ("No", "Carol", False)]
+    assert [(c["text"], c["new"]) for c in detail(owner, ids[1])["comments"]] == [("Wait", True)]  # not looked at yet
+    assert not detail(owner, ids[0])["suggestions"] and owner.get("/api/library").json()["review"] == 0
