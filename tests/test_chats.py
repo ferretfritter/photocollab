@@ -111,6 +111,15 @@ def test_what_is_refused(site):
     assert [person["name"] for person in site.carol.get("/api/chats/people").json()] == ["Owner"]
 
 
+def test_answers(site):
+    chat = start(site.carol, [site.users["Ray"]], "Who is this?").json()["id"]
+    other = start(site.carol, [1], "Elsewhere").json()["id"]
+    asked, elsewhere = (site.carol.get(f"/api/chats/{one}").json()["messages"][0]["id"] for one in (chat, other))
+    answer = lambda to: site.ray.post(f"/api/chats/{chat}/messages", json={"text": "Uncle Frank", "reply_to": to}).status_code
+    assert (answer(asked), answer(elsewhere), answer(999)) == (200, 400, 400)
+    assert [message["reply_to"] for message in site.carol.get(f"/api/chats/{chat}").json()["messages"]] == [None, asked]
+
+
 def test_long_conversations_come_in_parts(site):
     chat = start(site.carol, [site.users["Ray"]], "0").json()["id"]
     for number in range(1, 120):

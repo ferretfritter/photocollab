@@ -185,6 +185,14 @@ def sidecar(path: Path) -> Path:
     return path.with_name(path.name + ".xmp")
 
 
+def without_notes(path: Path) -> None:
+    """Take what is known about people besides their names out of a file."""
+    done = subprocess.run(["exiftool", "-m", "-charset", "filename=utf8", "-overwrite_original", "-XMP-iptcExt:PersonInImageWDetails=",
+                           str(path)], capture_output=True, text=True, timeout=120)
+    if done.returncode:
+        raise MetadataError(done.stderr.strip() or "ExifTool could not write the photo")
+
+
 def write(path: Path, date: dict | None, people: list[str], description: str, source: str,
           clear_date: bool = False, place: dict | None = None, moved: bool = False, details: list[dict] = (),
           faces: list[dict] = (), size: tuple[int, int] = (0, 0), regions: dict | None = None) -> None:

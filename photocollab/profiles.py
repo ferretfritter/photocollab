@@ -7,7 +7,7 @@ from PIL import Image, ImageOps
 from .library import Refused, clean_text
 
 NAMES = {"first_name": "first name", "middle_name": "middle name", "last_name": "last name"}
-PERMISSIONS = ("can_suggest", "can_comment")
+PERMISSIONS = ("can_suggest", "can_comment", "can_make_albums", "all_photos")
 # What others see: the first and last name, or the username while those are empty.
 SHOWN_NAME = "coalesce(nullif(trim(first_name || ' ' || last_name), ''), username)"
 PICTURE_BYTES, PICTURE_PIXELS, PICTURE_SIZE = 20_000_000, 60_000_000, 256

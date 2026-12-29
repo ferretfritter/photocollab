@@ -5,7 +5,7 @@ import time
 import numpy as np
 
 from photocollab import history, locate
-from tests.test_app import detail, suggest
+from tests.test_app import comment, detail, suggest
 from tests.test_faces import JUN, MARY, faces, like, site  # noqa: F401
 
 BOX = {"x": .7, "y": .6, "w": .2, "h": .3}
@@ -25,10 +25,15 @@ def columns(con, table):
     return [row["name"] for row in con.execute(f"PRAGMA table_info({table})") if row["name"] not in skipped]
 
 
+def rounded(line):
+    """SQLite keeps 15 digits of a number in JSON, so a time can differ by less than a millionth of a second."""
+    return tuple(round(value, 5) if isinstance(value, float) else value for value in line)
+
+
 def everything(site):
     """All that is in the database now, as far as the history keeps it."""
     with site.app.state.db.read() as con:
-        return {table: sorted((tuple(row) for row in con.execute(f"SELECT {', '.join(columns(con, table))} FROM {table}")), key=repr)
+        return {table: sorted((rounded(row) for row in con.execute(f"SELECT {', '.join(columns(con, table))} FROM {table}")), key=repr)
                 for table in history.KEPT}
 
 
@@ -40,16 +45,16 @@ def taken_back(site, since):
     for row in rows(site, "SELECT * FROM history WHERE id > ? ORDER BY id DESC", since):
         table, here = now[row["item"]], names[row["item"]]
         before, after = (json.loads(row[key]) if row[key] else None for key in ("before", "after"))
-        old = tuple(before.get(name) for name in here) if before else None
+        old = rounded(before.get(name) for name in here) if before else None
         if "id" in here and row["change"] != "removed":
             (at,) = [i for i, line in enumerate(table) if line[here.index("id")] == row["row_id"]]
             line = table.pop(at)
             if before is not None:
-                assert all(line[here.index(name)] == value for name, value in after.items() if name in here and (row["item"], name) not in history.SECRET)
-                table.append(tuple(before.get(name, value) for name, value in zip(here, line)))
+                assert all(line[here.index(name)] == rounded([value])[0] for name, value in after.items() if name in here and (row["item"], name) not in history.SECRET)
+                table.append(rounded(before.get(name, value) for name, value in zip(here, line)))
         else:
             if after:
-                table.remove(tuple(after.get(name) for name in here))
+                table.remove(rounded(after.get(name) for name in here))
             if old:
                 table.append(old)
     return {table: sorted(lines, key=repr) for table, lines in now.items()}
@@ -83,8 +88,12 @@ def steps(site):
     yield "decide", owner, lambda: do(site, owner, "post", f"suggestions/{last(site, 'suggestions')}/decide", {"approve": True})
     yield "undo", owner, lambda: do(site, owner, "post", "undo", {"ids": [last(site, "changes")]})
     yield "decide", owner, lambda: do(site, owner, "post", f"suggestions/{last(site, 'suggestions')}/decide", {"approve": False})
-    yield "suggest", carol, lambda: do(site, carol, "post", f"photos/{two}/suggestions/comment", {"value": "At the lake"})
+    yield "suggest", carol, lambda: do(site, carol, "post", f"photos/{two}/suggestions/description", {"value": "At the lake"})
     yield "withdraw", carol, lambda: do(site, carol, "delete", f"suggestions/{last(site, 'suggestions')}")
+    yield "add_comment", carol, lambda: do(site, carol, "post", f"photos/{two}/comments", {"text": "Who is this?"})
+    yield "add_comment", owner, lambda: do(site, owner, "post", f"photos/{two}/comments", {"text": "Jun", "reply_to": last(site, "comments")})
+    yield "delete_comment", carol, lambda: do(site, carol, "delete", f"comments/{last(site, 'comments') - 1}")
+    yield "download", carol, lambda: carol.get(f"/api/photos/{one}/file").raise_for_status()
     face = lambda photo, at=0: faces(owner, photo)[at]["id"]
     yield "suggest", carol, lambda: do(site, carol, "post", f"photos/{two}/suggestions/person", {"value": "Jun", "face": face(two, 1)})
     yield "approve_all", owner, lambda: do(site, owner, "post", f"photos/{two}/approve", {"ids": [last(site, "suggestions")]})
@@ -120,7 +129,7 @@ def steps(site):
     yield "rename_person", owner, lambda: do(site, owner, "patch", f"people/{person('Maria')}", {"name": "Jun"})
     yield "add_album", owner, lambda: do(site, owner, "post", "albums", {"name": "Box 2"})
     yield "change_album", owner, lambda: do(site, owner, "patch", f"albums/{album}", {"name": "Lakes", "add": [three], "remove": [two], "users": []})
-    yield "change_user", owner, lambda: do(site, owner, "patch", f"users/{user}", {"albums": [album], "can_comment": False, "password": "another one"})
+    yield "change_user", owner, lambda: do(site, owner, "patch", f"users/{user}", {"albums": [album], "can_comment": False, "all_photos": True, "password": "another one"})
     yield "delete_album", owner, lambda: do(site, owner, "delete", f"albums/{album}")
     yield "add_user", owner, lambda: do(site, owner, "post", "users", {"username": "Ray", "password": "long enough"})
     group = lambda: last(site, "chats")
@@ -164,7 +173,7 @@ def test_everything_anyone_does_is_kept_and_can_be_taken_back(site, monkeypatch)
         changed = rows(site, "SELECT * FROM history WHERE id > ?", since)
         assert all(abs(row["at"] - time.time()) < 60 and (row["action_id"] == new[0]["id"] or kind in ("find_more_faces", "scan", "retry"))
                    for row in changed)
-        assert changed or kind in ("login", "logout", "find_location", "scan", "retry"), kind
+        assert changed or kind in ("login", "logout", "download", "find_location", "scan", "retry"), kind
         done.add(kind)
     assert done == set(history.ACTIONS), "add a step above for each new action"
 
@@ -172,7 +181,7 @@ def test_everything_anyone_does_is_kept_and_can_be_taken_back(site, monkeypatch)
 def test_every_request_and_table_is_known(site):
     """A new request that changes something belongs in history.ACTIONS, and a new table in history.KEPT, or in the lists beside them."""
     asked = {route.endpoint.__name__ for route in site.app.routes if getattr(route, "methods", None) and route.methods - {"GET", "HEAD"}}
-    assert asked == set(history.ACTIONS) | history.QUESTIONS
+    assert asked | {"download"} == set(history.ACTIONS) | history.QUESTIONS
     tables = {row["name"] for row in rows(site, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%'")}
     assert tables == set(history.KEPT) | history.NOT_KEPT and not set(history.KEPT) & history.NOT_KEPT
 
@@ -199,10 +208,12 @@ def test_what_did_not_happen_is_not_kept(site):
     before = last(site, "actions"), last(site, "history")
     photo = site.ids[1]
     assert site.owner.post("/api/photos/change", json={"ids": [photo], "date": {"k": "year", "y": 1}}).status_code == 400
-    assert site.owner.post(f"/api/photos/{photo}/suggestions/comment", json={"value": " "}).status_code == 400
+    assert site.owner.post(f"/api/photos/{photo}/comments", json={"text": " "}).status_code == 400
     assert site.carol.post("/api/photos/delete", json={"ids": [photo]}).status_code == 403
     assert site.carol.post("/api/login", json={"username": "Carol", "password": "wrong password"}).status_code == 401
     assert site.owner.post(f"/api/photos/{photo}/path", json={"value": {"k": "year", "y": 1970}}).status_code == 200  # only a question
+    assert site.carol.get(f"/api/photos/{photo}/file/1.jpg", params={"v": "1"}).status_code == 200  # only gets ready for a drag
+    assert site.carol.get(f"/api/photos/{photo}/file", headers={"Range": "bytes=5-"}).status_code == 206  # the rest of a download
     assert (last(site, "actions"), last(site, "history")) == before
 
 
@@ -216,13 +227,13 @@ def test_undoing_says_what_it_undid(site):
 def test_no_secrets_and_nothing_about_photos_deleted_for_good(site):
     photo = site.ids[1]
     site.owner.post("/api/photos/change", json={"ids": [photo], "description": "Very private", "add_person": "Zoe"})
-    suggest(site.carol, photo, "comment", "Also private")
+    comment(site.carol, photo, "Also private")
     site.owner.post("/api/photos/delete", json={"ids": [photo]})
     site.owner.post("/api/tasks/erase", json={"ids": [photo]})
     site.app.state.tasks.look()
     kept = rows(site, "SELECT * FROM history JOIN actions ON actions.id = action_id")
     about = [row for row in kept if row["photo_id"] == photo]
-    assert {row["kind"] for row in about} >= {"change_photos", "suggest", "delete_photos", "erase_photos"}
+    assert {row["kind"] for row in about} >= {"change_photos", "add_comment", "delete_photos", "erase_photos"}
     (gone,) = [json.loads(row["before"]) for row in about if row["before"]]
     assert gone["original"] == "1.jpg" and not any(row["after"] for row in about)
     text = json.dumps(kept)

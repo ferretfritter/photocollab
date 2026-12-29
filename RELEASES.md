@@ -2,12 +2,53 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.43 (2026-12-29)
+
+### New
+- **Messages**, in the menu under your picture. Write to one person or to a group, reply to a message, or delete your own.
+  They show at once and need no approval.
+- The number on your picture now counts new messages as well as new comments. It appears by itself, without loading the page again.
+- Only the people in a conversation can read it. That also goes for the owner, who does not see conversations between others.
+- Anyone in a group can name it, add people, or leave. People who are added see what is written from then on.
+- The record of who did what says who sent a message and when, but not what it said.
+
+## 0.9.42 (2026-12-29)
+
+### New
+- The **description** of a photo has its own box, above the comments. It is what is written into the photo.
+- Users can **suggest a description**. It replaces the one in the photo once the owner approves it.
+- **Comments** are now a conversation, like text messages. They show at once, need no approval and are never written into
+  a photo. Reply to a message, or delete your own. Messages from others appear by themselves while you look at a photo.
+- **Albums** can have **details** and comments too. Open an album and press **Details and comments**. Neither is written into photos.
+- A number on your account button says how many new comments there are, and its menu leads to them. The new **Comments** page has
+  every photo that people talked about, the newest conversation first.
+
+### Changed
+- Comments that waited for approval are now part of the conversation. Descriptions that came from approved comments stay in
+  the photos.
+
+## 0.9.41 (2026-12-29)
+
+### New
+- You can share **all photos** with a user, not only albums. Open **Users** in the settings, open the user and tick
+  **All photos**. This includes photos added later, but not deleted ones. It is off for everyone until you turn it on.
+- Users can make **their own albums** from photos they can see. They choose **Select**, click photos, and choose
+  **New album**. They can rename, change and delete only the albums they made.
+- You see every album and who made it, and **Album settings** lets you show it to others. An album that a user made never
+  gives anyone a photo that you did not share with them.
+- A new album needs no approval. When its maker changes an album that you showed to others, they do not see it until you
+  look at it and save its **Album settings** again.
+- **Make their own albums** in the settings of a user turns this off for that user. It is on for everyone at first.
+
+### Changed
+- Two people can each have an album with the same name.
+
 ## 0.9.40 (2026-12-29)
 
 ### New
 - PhotoCollab now keeps a record of everything that you and the other users do: who did it, at what moment, and how things
   were before and after. That covers suggestions, comments, approvals, dates, places, names, faces, people's details,
-  albums, users, deleting, undoing, and signing in and out. What PhotoCollab does by itself, such as recognizing a face,
+  albums, users, deleting, undoing, downloading photos, and signing in and out. What PhotoCollab does by itself, such as recognizing a face,
   is kept apart from what people do.
 - There is no page to see it yet. It is there so that a history and more ways to undo can be added later. The record
   starts with this version, so what was done before is not in it.
@@ -17,6 +58,9 @@ The newest release is first. The version that is running is shown at the bottom 
 ## 0.9.39 (2026-12-29)
 
 ### New
+- Everyone can now use **Download photo** in the details, not only the owner. It always gives the full-quality file, however
+  slow the connection is, and a download that breaks off can go on where it was. Users can only download photos they can
+  see. The notes you wrote about people are left out of files that other users download.
 - Larger thumbnails, which are used when the size slider is past the middle on a sharp screen, are now made for all photos
   ahead of time. The lower left corner shows this as **Preparing larger thumbnails**. After this update it runs once for
   the whole library, which can take a while and uses about 0.1 MB of disk space for each photo. New photos follow by themselves.
@@ -24,6 +68,11 @@ The newest release is first. The version that is running is shown at the bottom 
 ### Changed
 - A photo you click is marked at once, and its details follow. Until they are there, the details of the previous photo
   are dimmed and cannot be used, so that nothing is saved to the wrong photo.
+- PhotoCollab sends much less over the internet to people outside your home. The pages are compressed and only fetched
+  again after an update. An enlarged photo comes in the size that the screen can show, so phones often fetch a smaller one.
+- An enlarged photo shows its thumbnail until it is loaded, and the next photo is loaded ahead, so that **Next** is quick.
+- In Safari and Firefox, rest the pointer on a photo a little longer before dragging it to your computer. The full photo is
+  then no longer fetched each time the pointer passes.
 - Scrolling, selecting photos and saving something no longer draw all photos on the page again. This makes the most
   difference in long lists, such as All photos and Undated.
 - Thumbnails take less work for the server, more photos are loaded ahead while you scroll, and browsers keep thumbnails for

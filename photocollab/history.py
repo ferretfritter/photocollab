@@ -25,11 +25,13 @@ ACTIONS = {
     "setup": "Set up PhotoCollab", "login": "Signed in", "logout": "Signed out", "change_password": "Changed their password",
     "change_profile": "Changed their profile", "set_picture": "Set their picture", "remove_picture": "Removed their picture",
     "add_user": "Added a user", "change_user": "Changed a user",
-    "suggest": "Made a suggestion or comment", "withdraw": "Withdrew a suggestion or comment",
+    "suggest": "Made a suggestion", "withdraw": "Withdrew a suggestion",
+    "add_comment": "Wrote a comment", "delete_comment": "Deleted their comment",
     "decide": "Approved or declined a suggestion", "approve_all": "Approved the suggestions for a photo",
     "change_photos": "Changed photos", "change_many": "Changed many photos", "undo": "Undid a change",
     "tend_task": "Undid, stopped, tried again or closed a change of many photos",
     "delete_photos": "Deleted photos", "restore_photos": "Restored photos", "erase_photos": "Deleted photos for good",
+    "download": "Downloaded a photo",
     "name_face": "Named a face", "unname_face": "Took the name off a face", "reject_name": "Said who a face is not",
     "unreject_name": "Took back who a face is not", "clear_guesses": "Cleared the suggested names",
     "suggest_again": "Let names be suggested again", "hide_face": "Left a face without a name", "show_faces": "Brought back faces",
@@ -42,21 +44,22 @@ ACTIONS = {
     "change_chat": "Changed a group conversation", "leave_chat": "Left a group conversation",
     "event_done": "Answered an event", "event_again": "Took back the answer to an event",
     "find_location": "Asked Claude where a photo was taken", "scan": "Looked for new photos", "retry": "Tried failed files again"}
-# These requests change nothing, or only what someone has read.
-QUESTIONS = {"would_be", "find_address", "read_messages"}
+# These requests only work something out or remember what was read, and change nothing for others.
+QUESTIONS = {"would_be", "find_address", "comments_seen", "read_messages"}
 # What the app does by itself.
 BY_ITSELF = {"import": "Copied in photos and read their files", "faces": "Found and recognized faces", "app": "Something else"}
 
 # The tables whose changes are kept, with the columns that are not: those that follow from others, and technical ones.
 KEPT = {"users": {"created_at"}, "people": set(), "photo_people": set(), "family": set(), "albums": {"created_at"},
-        "album_photos": set(), "album_users": set(), "suggestions": set(), "deleted": set(), "face_rejects": set(), "event_answers": set(),
+        "album_photos": set(), "album_users": set(), "suggestions": set(), "comments": set(), "deleted": set(),
+        "face_rejects": set(), "event_answers": set(),
         "chats": {"created_at"}, "chat_users": {"read_id"}, "chat_messages": {"at"},
         "photos": {"sha256", "name", "width", "height", "date_label", "taken", "year", "added_at", "modified_at", "location_label",
                    "location_checked", "unwritten", "replacing"},
         "faces": {"score", "look", "turn", "unseen"}}
 # The others: who is signed in, pictures of users, what the jobs have done, and what is only there for a while.
 NOT_KEPT = {"sessions", "user_pictures", "seen_files", "erased", "changes", "tasks", "task_items", "face_scans", "contents",
-            "locations_found", "actions", "history"}
+            "locations_found", "comment_reads", "actions", "history"}
 # Only that it changed. What people write to each other is only for them, so the record says who wrote and when.
 SECRET = {("users", "password"), ("chat_messages", "text"), ("chats", "name")}
 # Groups of faces are made and joined all the time, so that alone is only kept when a person does it.

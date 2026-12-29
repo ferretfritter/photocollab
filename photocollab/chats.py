@@ -18,6 +18,10 @@ class NewMessage(BaseModel):
     text: str
 
 
+class Answer(NewMessage):
+    reply_to: int | None = Field(None, ge=0, lt=2**63)
+
+
 class NewChat(NewMessage):
     users: list[int] = Field(min_length=1, max_length=1000)
     name: str = ""
@@ -66,11 +70,12 @@ def join(con, chat_id: int, ids) -> None:
         raise Refused(f"A group can have up to {LARGEST} people.")
 
 
-def write(con, chat_id: int, user_id: int, text: str) -> int:
+def write(con, chat_id: int, user_id: int, text: str, reply_to: int | None = None) -> int:
     if not con.execute("SELECT 1 FROM chat_users JOIN users ON users.id = user_id WHERE chat_id = ? AND user_id != ? AND active",
                        (chat_id, user_id)).fetchone():
         raise Refused("There is no one here who can read this.")
-    return con.execute("INSERT INTO chat_messages (chat_id, user_id, text, at) VALUES (?, ?, ?, ?)", (chat_id, user_id, text, time.time())).lastrowid
+    return con.execute("INSERT INTO chat_messages (chat_id, user_id, text, at, reply_to) VALUES (?, ?, ?, ?, ?)",
+                       (chat_id, user_id, text, time.time(), reply_to)).lastrowid
 
 
 UNREAD = "m.id > max(c.since_id, c.read_id) AND m.user_id != c.user_id"
@@ -137,17 +142,20 @@ def add_routes(app: FastAPI, db, signed_in) -> None:
         limit = max(1, min(limit, 100_000))
         with db.read() as con:
             mine = member(con, chat_id, user["id"])
-            rows = con.execute(f"SELECT m.id, m.text, m.at, m.user_id, {SHOWN_NAME} AS name FROM chat_messages m JOIN users ON users.id = m.user_id"
+            rows = con.execute(f"SELECT m.id, m.text, m.at, m.reply_to, m.user_id, {SHOWN_NAME} AS name FROM chat_messages m JOIN users ON users.id = m.user_id"
                                " WHERE chat_id = ? AND m.id > ? ORDER BY m.id DESC LIMIT ?", (chat_id, mine["since_id"], limit + 1)).fetchall()
-            messages = [{"id": row["id"], "text": row["text"], "at": row["at"], "by": row["name"], "mine": row["user_id"] == user["id"]} for row in reversed(rows[:limit])]
+            messages = [{"id": row["id"], "text": row["text"], "at": row["at"], "by": row["name"], "reply_to": row["reply_to"], "mine": row["user_id"] == user["id"]} for row in reversed(rows[:limit])]
             return {**listed(con, user, chat_id)[0], "messages": messages, "more": len(rows) > limit}
 
     @app.post("/api/chats/{chat_id}/messages")
-    def send_message(chat_id: int, body: NewMessage, user=Depends(signed_in)):
+    def send_message(chat_id: int, body: Answer, user=Depends(signed_in)):
         text = clean_message(body.text)
         with db.write() as con:
-            member(con, chat_id, user["id"])
-            return {"id": write(con, chat_id, user["id"], text)}
+            mine = member(con, chat_id, user["id"])
+            if body.reply_to is not None and not con.execute("SELECT 1 FROM chat_messages WHERE id = ? AND chat_id = ? AND id > ?",
+                                                             (body.reply_to, chat_id, mine["since_id"])).fetchone():
+                raise Refused("The message you are answering is gone.")
+            return {"id": write(con, chat_id, user["id"], text, body.reply_to)}
 
     @app.delete("/api/chats/{chat_id}/messages/{message_id}")
     def delete_message(chat_id: int, message_id: int, user=Depends(signed_in)):
