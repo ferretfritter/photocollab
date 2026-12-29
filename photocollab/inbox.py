@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import history, metadata, problems
-from .background import THREADS, Job, ahead
+from .background import WORKERS, Job, ahead
 from .config import Config
 from .db import Database
 from .library import FORMATS, Library, Refused, digest_of, to_disk
@@ -29,7 +29,6 @@ QUIET = 60  # seconds in which nothing may arrive in the import folder before fo
 LEFTOVERS = {".ds_store", "thumbs.db", "desktop.ini"}  # what computers put in folders by themselves, besides ._ files
 ASIDE = "Not imported"
 ALREADY, DELETED = "Already in PhotoCollab", "Deleted for good before"
-WORKERS = min(16, THREADS)  # how many photos to copy and look at together; most of the time goes to the processor
 ITSELF = "The import folder"  # what it is called in the list of problems
 
 

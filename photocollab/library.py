@@ -18,7 +18,7 @@ from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 
 from . import dates, history, metadata, places, problems
-from .background import THREADS, Job, ahead, turn
+from .background import WORKERS, Job, ahead, turn
 from .config import Config
 from .db import Database
 
@@ -437,6 +437,8 @@ class Library:
         if not target.exists():
             partial = target.with_name(f"{target.stem}-{threading.get_ident()}.tmp")
             with Image.open(self.config.library / path) as image:
+                # A JPEG can be opened smaller, which is faster. At twice the size that is needed, nobody sees a difference.
+                image.draft("RGB", [max(1, 2 * SIZES[size] * side // max(image.size)) for side in image.size])
                 image = ImageOps.exif_transpose(image.convert("RGB") if image.mode not in ("RGB", "RGBA") else image)
                 image.thumbnail((SIZES[size],) * 2)
                 image.convert("RGB").save(partial, "WEBP", quality=85)
@@ -912,7 +914,7 @@ class PictureMaker(Job):
         made = {path.name for path in self.library.config.cache.glob(f"*/*-{self.size}.webp")} if photos else ()
         missing = [photo for photo in photos if f"{photo['id']}-{self.size}.webp" not in made]
         self.status.update(running=bool(missing), done=0, total=len(missing))
-        for photo, making in ahead(self._make, missing, min(2, THREADS)):
+        for photo, making in ahead(self._make, missing, WORKERS):
             if stopping and stopping.is_set():
                 return
             self.status["file"] = photo["path"]

@@ -1909,3 +1909,18 @@ def test_the_size_of_the_file_is_shown(site):
     assert detail(site.owner, site.first)["bytes"] == detail(site.carol, site.first)["bytes"] == path.stat().st_size
     path.unlink()
     assert detail(site.owner, site.first)["bytes"] is None  # the rest can still be seen
+
+
+@pytest.mark.parametrize("size", [(3000, 2000), (2000, 3000), (700, 500), (4000, 9)])
+def test_a_photo_opened_smaller_looks_the_same(site, tmp_path, size):
+    across = np.linspace(0, 6, size[0]) + np.linspace(0, 4, size[1])[:, None]
+    shades = np.stack([np.sin(across * step) * 100 + 128 for step in (1, 2, 3)], 2).astype(np.uint8)
+    exif = Image.Exif()
+    exif[0x0112] = 6  # it was scanned sideways
+    Image.fromarray(shades).save(site.library / "turned.jpg", quality=95, exif=exif)
+    whole = Image.fromarray(shades).rotate(-90, expand=True)
+    whole.thumbnail((1000, 1000))
+    with Image.open(site.app.state.library.picture(999, "turned.jpg", "medium")) as made:
+        assert made.size == whole.size
+        if min(made.size) > 2:  # WebP itself blurs the colours of a picture this narrow
+            assert np.abs(np.asarray(made.convert("RGB"), int) - np.asarray(whole, int)).mean() < 4
