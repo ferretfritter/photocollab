@@ -361,7 +361,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     def listed(user: dict) -> str:
         """SQL for the albums a user may open: their own and those shared with them. The owner sees all."""
         return "1" if user["role"] == "owner" else (
-            f"(albums.user_id = {int(user['id'])} OR albums.id IN (SELECT album_id FROM album_users WHERE user_id = {int(user['id'])}))")
+            f"(albums.user_id = {int(user['id'])} OR albums.approved AND albums.id IN"
+            f" (SELECT album_id FROM album_users WHERE user_id = {int(user['id'])}))")
 
     def find(con, user: dict, photo_id: int, deleted: bool = False):
         """A photo the user may see. With `deleted` the owner also finds deleted ones."""
@@ -534,14 +535,14 @@ def create_app(config: Config | None = None) -> FastAPI:
                 return con.execute(f"SELECT count(*) FROM photos p WHERE {where} AND {extra}", args).fetchone()[0]
 
             albums = [dict(row) for row in con.execute(
-                "SELECT id, name, user_id AS maker, (SELECT count(*) FROM album_photos a WHERE a.album_id = albums.id"
+                "SELECT id, name, user_id AS maker, approved, (SELECT count(*) FROM album_photos a WHERE a.album_id = albums.id"
                 f" AND {visible(user, 'a.photo_id')[0]}) AS count,"
                 f" (SELECT {profiles.SHOWN_NAME} FROM users WHERE users.id = albums.user_id) AS by"
                 f" FROM albums WHERE {listed(user)} ORDER BY albums.name, albums.id", args)]
             for album in albums:
                 album["mine"] = album["maker"] == (None if is_owner else user["id"])
                 if not is_owner:
-                    del album["maker"]
+                    del album["maker"], album["approved"]
                 else:
                     album["users"] = [row[0] for row in con.execute(
                         "SELECT user_id FROM album_users WHERE album_id = ?", (album["id"],))]
@@ -1584,6 +1585,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             fill_album(con, user, album_id, body.add)
             con.executemany("DELETE FROM album_photos WHERE album_id = ? AND photo_id = ?",
                             [(album_id, photo_id) for photo_id in body.remove])
+            # What a user changes waits for the owner, who approves it by saving who sees the album.
+            if user["role"] != "owner" or body.users is not None:
+                con.execute("UPDATE albums SET approved = ? WHERE id = ?", (user["role"] == "owner", album_id))
 
     @app.delete("/api/albums/{album_id}")
     def delete_album(album_id: int, user=Depends(album_maker)):

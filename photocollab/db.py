@@ -48,10 +48,11 @@ CREATE TABLE IF NOT EXISTS family (
   person_id INTEGER NOT NULL REFERENCES people ON DELETE CASCADE, other_id INTEGER NOT NULL REFERENCES people ON DELETE CASCADE,
   kind TEXT NOT NULL, PRIMARY KEY (person_id, other_id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS family_other ON family (other_id);
--- An album with a `user_id` was made by that user. It never gives anyone a photo that is not shared with them.
+-- An album with a `user_id` was made by that user. It never gives anyone a photo that is not shared with them. When its
+-- maker changes it, it is not `approved` until the owner saves its settings, and others do not see it meanwhile.
 CREATE TABLE IF NOT EXISTS albums (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE, created_at REAL NOT NULL,
-  user_id INTEGER REFERENCES users);
+  user_id INTEGER REFERENCES users, approved INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS album_photos (
   album_id INTEGER NOT NULL REFERENCES albums ON DELETE CASCADE,
   photo_id INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE, PRIMARY KEY (album_id, photo_id));
@@ -157,7 +158,7 @@ class Database:
             made = con.execute("SELECT sql FROM sqlite_master WHERE name = 'albums'").fetchone()["sql"]
             if "UNIQUE" in made:  # two users may each have an album with the same name
                 con.execute("CREATE TABLE albums_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE,"
-                            " created_at REAL NOT NULL, user_id INTEGER REFERENCES users)")
+                            " created_at REAL NOT NULL, user_id INTEGER REFERENCES users, approved INTEGER NOT NULL DEFAULT 1)")
                 con.execute("INSERT INTO albums_new (id, name, created_at) SELECT id, name, created_at FROM albums")
                 con.execute("DROP TABLE albums")
                 con.execute("ALTER TABLE albums_new RENAME TO albums")

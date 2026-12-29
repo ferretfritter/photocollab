@@ -61,7 +61,8 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
   then **Album settings** to choose who sees it. To share every photo with someone, also the ones added later, tick
   **All photos** for them under **Users** in the settings.
 - Users can make their own albums from photos they can see: **Select**, then **New album**. The owner sees these too, and
-  can show them to others. An album that a user made never gives anyone a photo that is not shared with them.
+  can show them to others. An album that a user made never gives anyone a photo that is not shared with them. When
+  its maker changes it, the others do not see it until the owner saves its **Album settings** again.
 - To choose several photos, hold Command on a Mac, or Ctrl on Windows and Linux, and click them. With Shift, a click
   chooses everything in between. **Select** does the same without a key.
 - While photos are selected, the details show what can be changed in all of them together: date, place, people, album

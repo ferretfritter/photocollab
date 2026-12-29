@@ -466,7 +466,7 @@ function renderNav() {
 function sharedWith(album) {
   const names = (album?.users || []).map((id) => state.names?.[id]).filter(Boolean);
   const shared = names.length ? 'shared with ' + new Intl.ListFormat('en').format(names) : album?.users.length ? 'shared' : album.by ? 'not shared with others' : 'not shared as an album';
-  return album.by ? `made by ${album.by}, ${shared}` : shared;
+  return album.by ? `made by ${album.by}, ${shared}${album.users.length && !album.approved ? ', changed since and hidden from them until you save its settings' : ''}` : shared;
 }
 
 function renderMain() {
@@ -2314,7 +2314,8 @@ const albumDialog = (album) => attempt(async () => {
     await api('DELETE', '/albums/' + album.id); box.close(); state.library = await api('GET', '/library'); await go('all');
   }), 'button.danger');
   const box = dialog('Album settings', labelled('Name', name), isOwner() && h('strong', {}, 'Who can see this album?'),
-    album.by && h('p.small.muted', {}, isOwner() ? `${album.by} made this album. Others you choose see only the photos in it that you also share with them in another way.` : 'The owner also sees this album, and can show it to others.'),
+    isOwner() && album.by && album.users.length > 0 && !album.approved && h('p', { role: 'status' }, `${album.by} changed this album after you shared it. The others see it again once you save.`),
+    album.by && h('p.small.muted', {}, isOwner() ? `${album.by} made this album. Others you choose see only the photos in it that you also share with them in another way.` : 'The owner also sees this album, and can show it to others. If you change it, they see it again after the owner approves.'),
     !isOwner() ? null : users.length ? h('ul', {}, users.map((u) => h('li', {}, h('label.check', {}, h('input', { type: 'checkbox', checked: chosen.has(u.id), onchange: (e) => (e.target.checked ? chosen.add(u.id) : chosen.delete(u.id)) }), u.name, !u.active && h('span.muted', {}, 'no access'))))) : h('p.muted', {}, 'Add users in Settings first. Open it from your picture at the top.'),
     error, h('.row', {}, button('Save', async () => { try { await api('PATCH', '/albums/' + album.id, { name: name.value, ...(isOwner() && { users: [...chosen] }) }); box.close(); await refresh(); } catch (e) { error.textContent = e.message; } }, 'button.primary'), h('span.grow'), remove));
 });

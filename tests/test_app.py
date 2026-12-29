@@ -1410,6 +1410,16 @@ def test_users_make_albums_of_photos_they_see(site):
     assert albums(site.ray)["Best"]["count"] == albums(site.carol)["Best"]["count"] == 1
     assert inside(site.ray, mine) == inside(site.carol, mine) == {site.second} and inside(site.owner, mine) == {site.second, hidden}
     assert site.ray.get(f"/api/photos/{hidden}/image").status_code == site.carol.get(f"/api/photos/{hidden}/image").status_code == 404
+
+    # What its maker changes later waits for the owner, but not for the maker.
+    site.carol.patch(address, json={"name": "Finest"})
+    assert "Finest" in albums(site.carol) and not albums(site.owner)["Finest"]["approved"]
+    assert "Finest" not in albums(site.ray) and inside(site.ray, mine) == set()
+    site.owner.patch(address, json={"name": "Best"})  # only saving who sees it approves
+    assert "Best" not in albums(site.ray)
+    site.owner.patch(address, json={"users": list(site.users.values())})
+    assert albums(site.owner)["Best"]["approved"] and inside(site.ray, mine) == {site.second}
+
     site.owner.patch(f"/api/users/{site.users['Carol']}", json={"albums": [mine]})  # nor does one's own album
     assert site.carol.get("/api/library").json()["all"] == 0 and albums(site.carol)["Best"]["count"] == 0
 

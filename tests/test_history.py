@@ -121,7 +121,7 @@ def steps(site):
     yield "rename_person", owner, lambda: do(site, owner, "patch", f"people/{person('Maria')}", {"name": "Jun"})
     yield "add_album", owner, lambda: do(site, owner, "post", "albums", {"name": "Box 2"})
     yield "change_album", owner, lambda: do(site, owner, "patch", f"albums/{album}", {"name": "Lakes", "add": [three], "remove": [two], "users": []})
-    yield "change_user", owner, lambda: do(site, owner, "patch", f"users/{user}", {"albums": [album], "can_comment": False, "password": "another one"})
+    yield "change_user", owner, lambda: do(site, owner, "patch", f"users/{user}", {"albums": [album], "can_comment": False, "all_photos": True, "password": "another one"})
     yield "delete_album", owner, lambda: do(site, owner, "delete", f"albums/{album}")
     yield "add_user", owner, lambda: do(site, owner, "post", "users", {"username": "Ray", "password": "long enough"})
     yield "event_done", owner, lambda: do(site, owner, "post", "events/done", {"ids": [one, two]})
