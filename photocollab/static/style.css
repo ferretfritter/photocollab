@@ -163,6 +163,8 @@ body:has(.app:not(.below) .big) #toast { bottom: 66px; } /* above the buttons */
 .right .few img, .few span { width: 100%; height: 52px; border-radius: 4px; object-fit: cover; }
 .few span { display: grid; place-items: center; background: var(--well); color: var(--muted); font-weight: 600; }
 .right section { display: flex; flex-direction: column; gap: 12px; padding: 18px 20px; border-top: 1px solid var(--line); }
+.right section.file { padding-top: 0; border-top: 0; } /* it belongs to the photo right above it */
+.app:not(.below) .file h3 { display: none; }
 .right section.review { background: var(--peach); border: 0; }
 .card { display: flex; flex-direction: column; gap: 9px; padding: 13px 14px; border-radius: 8px; background: var(--paper); }
 .who { border: 1px solid var(--line); }
@@ -417,6 +419,7 @@ legend { padding: 0; font-size: 17px; font-weight: 600; }
   .below .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); align-items: start; }
   .below .column { display: block; }
   .below .right section { gap: 8px; padding: 12px 18px; border: 0; }
+  .below .right section.file { padding-top: 12px; }
   .below .fields h3 { line-height: 33px; }
   .below .right section.review { margin: 12px 0 0 18px; padding: 0 10px 10px; border-radius: 8px; }
 }

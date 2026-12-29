@@ -1344,7 +1344,12 @@ async function choose(id, event) {
   renderAround(id);
 }
 
-// Deleted photos wait in Recently deleted, so this does not ask first.
+function deleteDialog(count, remove) {
+  const what = count === 1 ? 'this photo' : plural(count, 'photo');
+  const box = dialog(`Delete ${what}?`, h('p', {}, `${count === 1 ? 'It moves' : 'They move'} to Recently deleted, where you can restore ${count === 1 ? 'it' : 'them'}. The original${count === 1 ? ' stays' : 's stay'} in your photo folder.`),
+    h('.row', {}, button('Delete', () => { box.close(); return attempt(remove); }, 'button.danger'), button('Cancel', () => box.close())));
+}
+
 async function deletePhotos(ids) {
   const { ids: gone } = await api('POST', '/photos/delete', { ids }), undo = () => api('POST', '/photos/restore', { ids: gone });
   return [`${gone.length === 1 ? 'The photo was' : `${plural(gone.length, 'photo')} were`} moved to Recently deleted.`, undo];
@@ -1418,10 +1423,10 @@ function selectedDetails() {
   if (!isOwner()) return [top, h('.fields', {}, albumPart)];
   return [top, h('.fields', {},
     section('Date taken', button('Set date', () => bulkDate(ids, given, start))),
-    section('Place', button('Set place', () => bulkPlace(ids, given)), button('Remove place', (e) => removePlaces(ids, given, e.target))),
     section('People', button('Tag person', () => bulkPerson(ids, given))),
+    section('Place', button('Set place', () => bulkPlace(ids, given)), button('Remove place', (e) => removePlaces(ids, given, e.target))),
     albumPart,
-    section('Delete', button(`Delete ${many}`, () => attempt(async () => done(...await deletePhotos(ids))), 'button.danger')))];
+    section('Delete', button(`Delete ${many}`, () => deleteDialog(count, async () => done(...await deletePhotos(ids))), 'button.danger')))];
 }
 
 async function showBig(id) { if ((state.wanted || id !== state.photo?.id) && !await loadPhoto(id)) return; state.big = true; $('.right').classList.remove('open'); render(); }
@@ -2079,15 +2084,15 @@ function renderDetails() {
   }
   if (!photo) { pane.classList.remove('open'); return pane.replaceChildren(h('p.muted.nothing', {}, 'Choose a photo to see its details here.')); }
   const pending = photo.suggestions.filter((s) => s.status === 'pending');
+  const problems = photo.problems?.length > 0 && h('section.stack', { style: 'gap: 8px' }, h('h3', {}, 'Problems with this file'), photo.problems.map((one) => problemLine({ ...one, file: null })));
   const before = [...pane.childNodes], map = $('#satellite iframe');
   pane.append(...[
     h('.photo', {}, button('Back to photos', () => pane.classList.remove('open'), 'button.phone'),
       withFaces(photo, h('img', { src: `/api/photos/${photo.id}/image`, ...asFile(photo), width: photo.width, height: photo.height, style: 'width: auto; height: auto', alt: photo.description || photo.name })),
-      h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), button('Enlarge', () => showBig(photo.id), 'link')),
-      !photo.deleted && h('.row', { style: 'gap: 0 18px' }, !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'), boxesButton(photo, 'link'))),
-    ...(!photo.problems?.length ? [] : [h('section.stack', { style: 'gap: 8px' }, h('h3', {}, 'Problems with this file'), photo.problems.map((one) => problemLine({ ...one, file: null })))]),
-    ...(photo.deleted ? [deletedSection(photo)] : [
-    h('.fields', {}, isOwner() && pending.length > 0 && reviewSection(photo, pending), h('.column', {}, dateSection(photo, pending), placeSection(photo, pending)), peopleSection(photo, pending), h('.column', {}, descriptionSection(photo, pending), talkSection('photo', photo), fileSection(photo)))])]);
+      h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), photo.deleted && button('Enlarge', () => showBig(photo.id), 'link')),
+      !photo.deleted && h('.row', { style: 'gap: 0 18px' }, button('Enlarge', () => showBig(photo.id), 'link'), !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'), boxesButton(photo, 'link'), h('a.link', { href: `/api/photos/${photo.id}/file`, download: photo.name }, 'Download'))),
+    ...(photo.deleted ? [problems, deletedSection(photo)].filter(Boolean) : [
+    h('.fields', {}, fileSection(photo), problems, isOwner() && pending.length > 0 && reviewSection(photo, pending), h('.column', {}, dateSection(photo, pending), peopleSection(photo, pending)), placeSection(photo, pending), h('.column', {}, descriptionSection(photo, pending), talkSection('photo', photo)), isOwner() && h('.column', {}, sourceSection(photo), deleteSection(photo)))])]);
   // A map of the same spot moves along, where the browser can do that, so that it does not load again after every change.
   const next = [...pane.querySelectorAll('#satellite iframe')].at(-1);
   if (map && next && map !== next && map.src === next.src && next.parentNode.moveBefore) { next.parentNode.moveBefore(map, next); next.remove(); }
@@ -2458,12 +2463,16 @@ function albumDetails(album) {
 function fileSection(photo) {
   const day = (seconds) => new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
   const facts = [['Folder', photo.folder], ['Size', `${photo.width} × ${photo.height}`], ['Added', day(photo.added_at)], ['Changed', day(photo.modified_at)], isOwner() && ['Original', `${photo.original}, never changed`]].filter(Boolean);
-  const source = h('input.field', { id: 'source', defaultValue: photo.source, maxLength: 20 });
-  return h('section', {}, h('h3', {}, 'File'), h('dl.facts', {}, facts.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
-    isOwner() && h('form.row', { style: 'align-items: flex-end', onsubmit: (e) => { e.preventDefault(); act(() => api('POST', '/photos/change', { ids: [photo.id], source: source.value }), 'Source saved.'); } }, h('label.grow', {}, 'Source, added to the filename', source), h('button.button', { type: 'submit' }, 'Save')),
-    h('a.link', { href: `/api/photos/${photo.id}/file`, download: photo.name }, 'Download photo'),
-    isOwner() && button('Delete photo', () => attempt(() => deleteOne(photo)), 'link.danger', { style: 'align-self: flex-start' }));
+  return h('section.file', {}, h('h3', {}, 'File'), h('dl.facts', {}, facts.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])));
 }
+
+function sourceSection(photo) {
+  const source = h('input.field', { id: 'source', defaultValue: photo.source, maxLength: 20 });
+  return h('section', {}, h('h3', {}, 'Source'), h('form.row', { style: 'align-items: flex-end', onsubmit: (e) => { e.preventDefault(); act(() => api('POST', '/photos/change', { ids: [photo.id], source: source.value }), 'Source saved.'); } },
+    h('label.grow', {}, 'Added to the filename', source), h('button.button', { type: 'submit' }, 'Save')));
+}
+
+const deleteSection = (photo) => h('section', {}, button('Delete photo', () => deleteDialog(1, () => deleteOne(photo)), 'button.danger', { style: 'align-self: flex-start' }));
 
 // ---- dialogs --------------------------------------------------------------
 

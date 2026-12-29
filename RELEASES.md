@@ -37,6 +37,11 @@ The newest release is first. The version that is running is shown at the bottom 
 - If work in the background stops, you can click that message to see the error. You no longer need the container log.
 - Only you see file names, folders and errors. Other users only read that something did not work, and why if it is known.
 
+### Changed
+- The details of a photo are now in this order: the photo with its buttons and file information, date, people, place,
+  description, comments, source, and delete.
+- Deleting photos asks for confirmation first. Deleted photos still wait in **Recently deleted**.
+
 ### Fixed
 - If the date, place and people in new photos could not be read, the photos were copied without them and nobody was told.
   Now each photo is tried again by itself. One that still cannot be read is not copied, and is listed as a problem.
