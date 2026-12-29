@@ -1,4 +1,5 @@
 """The web server: sign-in, the photo library, suggestions and review."""
+import hashlib
 import json
 import logging
 import re
@@ -10,9 +11,10 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
@@ -26,6 +28,7 @@ from .library import SIZES, DetailsWriter, Library, PictureMaker, Refused, clean
 from .tasks import Item, Tasks
 
 COOKIE = "photocollab"
+FOREVER = "public, max-age=31536000, immutable"
 KEEP = "private, max-age=2592000, immutable"  # for pictures that never change, as no number is used twice
 STATIC = Path(__file__).parent / "static"
 # What Google says its map needs: https://developers.google.com/maps/documentation/javascript/content-security-policy
@@ -278,6 +281,9 @@ def create_app(config: Config | None = None) -> FastAPI:
     async def refused(_, error):
         return JSONResponse({"detail": str(error)}, 400)
 
+    # The page asks for its files with what is in them as a version, so that a browser keeps them until an update.
+    versions = {f"/{file}": "v=" + hashlib.sha256((STATIC / file).read_bytes()).hexdigest()[:12] for file in ("app.js", "theme.js", "style.css")}
+
     def protected(app):
         """What every request and answer goes through. It is plain ASGI, as the middleware of FastAPI takes as long as
         looking up a thumbnail does."""
@@ -297,7 +303,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                         headers["Referrer-Policy"] = "strict-origin-when-cross-origin"  # Google checks which site uses the key
                         headers["Content-Security-Policy"] = GOOGLE_MAP
                     # The pages ask each time whether they changed, so that an update is seen at once.
-                    headers.setdefault("Cache-Control", "no-store" if scope["path"].startswith("/api/") else "no-cache")
+                    headers.setdefault("Cache-Control", "no-store" if scope["path"].startswith("/api/")
+                                       else FOREVER if scope["query_string"].decode("latin-1") == versions.get(scope["path"]) else "no-cache")
                 await send(message)
 
             # Another site can make a browser send the cookie, but not this header.
@@ -308,6 +315,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         return protect
 
     app.add_middleware(protected)
+    # Text gets three to ten times smaller. Pictures would not, and downloads have to be able to go on after a break.
+    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5, exclude_content_types=("image/*", "application/octet-stream"))
 
     # ---- who is asking ---------------------------------------------------
 
@@ -859,14 +868,15 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.get("/api/photos/{photo_id}/file")
     @app.get("/api/photos/{photo_id}/file/{name}")  # some browsers name a dragged photo after its address
-    def download(photo_id: int, name: str = "", v: str = "", user=Depends(owner)):
-        """The photo's own file. With `v`, which is new each time, a browser may use what it loaded a moment ago."""
+    def download(photo_id: int, name: str = "", v: str = "", user=Depends(signed_in)):
+        """The photo's own file, for everyone who may see the photo. It is never made smaller, and a download that was
+        broken off can go on. With `v`, which is new each time, a browser may use what it loaded a moment ago."""
         with db.read() as con:
             row = find(con, user, photo_id)
         if row["unwritten"] == 1:  # someone was named a moment ago
             library.write_file(photo_id)
-        return FileResponse(config.library / row["path"], filename=row["name"],
-                            headers={"Cache-Control": "private, max-age=600" if v else "no-store"})
+        file = config.library / row["path"] if user["role"] == "owner" else library.file_to_give(photo_id, row["path"])
+        return FileResponse(file, filename=row["name"], headers={"Cache-Control": "private, max-age=600" if v else "private, no-cache"})
 
     # ---- faces -----------------------------------------------------------
 
@@ -1526,6 +1536,13 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.get("/healthz")
     def health():
         return {"ok": True}
+
+    @app.get("/")
+    def page():
+        text = (STATIC / "index.html").read_text()
+        for file, version in versions.items():
+            text = text.replace(f'"{file[1:]}"', f'"{file[1:]}?{version}"')
+        return HTMLResponse(text)
 
     app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
     return app
