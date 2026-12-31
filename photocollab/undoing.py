@@ -27,7 +27,7 @@ USER = {"suggest", "change_album", "delete_album", "edit_person", "set_birth_dat
 FINAL = {"add_album"}  # of what users do, this is final at once, so the owner can undo it
 # Not in the list: messages are only for who is in them, and an account is only its user's own business.
 PRIVATE = {"setup", "login", "logout", "change_password", "change_profile", "set_picture", "remove_picture", "forgot_password",
-           "make_reset_link", "ignore_reset", "reset_password", "download", "start_chat", "send_message", "delete_message", "change_chat", "leave_chat"}
+           "make_reset_link", "ignore_reset", "reset_password", "download", "download_many", "start_chat", "send_message", "delete_message", "change_chat", "leave_chat"}
 UNDOING = ("undo", "tend_task", "undo_action", "undo_import")
 MOVES = {"rename_person", "combine_people", "decide_person"}  # these give someone's photos to a person with another number
 ANSWERS = {"decide", "approve_all", "decide_person", "decide_album", "decide_event"}

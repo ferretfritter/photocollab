@@ -173,7 +173,6 @@ const SAVED = 'Saved. The owner still has to approve it.'; // what users change 
 const seesFamily = () => isOwner() || state.user.can_family; // birth and death dates, relationships and notes
 const mayFamily = () => seesFamily() && maySuggest();
 const mayMakeAlbums = () => isOwner() || state.user.can_make_albums;
-const mayChoose = () => mayMakeAlbums() || maySuggest(); // for an album or an event
 const mayChange = (album) => isOwner() || (album.mine && mayMakeAlbums());
 const albumTitle = (album) => (album.by && !album.mine ? `${album.name} (${album.by})` : album.name); // two people can use the same name
 const onSettings = () => state.view === 'settings' && !state.q;
@@ -380,13 +379,24 @@ function signIn(setup) {
   const submit = async (event) => {
     event.preventDefault();
     error.textContent = '';
-    try { await api('POST', setup ? '/setup' : '/login', { username: username.value, password: password.value }); await boot(); } catch (e) { error.replaceChildren(...errorText(e)); }
+    try {
+      const answer = await api('POST', setup ? '/setup' : '/login', { username: username.value, password: password.value });
+      if (answer?.choose_password) choosePassword(username.value, password.value); else await boot();
+    } catch (e) { error.replaceChildren(...errorText(e)); }
   };
   $('#root').replaceChildren(h('.signin', {}, h('form.stack', { onsubmit: submit }, h('h1', {}, logo()),
     h('p.muted', {}, setup ? 'Create the owner account. The owner approves every change and decides who sees what.' : 'Sign in to see the family photos.'),
     labelled('Username', username), passwordNode, error,
     h('button.button.primary', { type: 'submit' }, setup ? 'Create owner account' : 'Sign in'), !setup && button('Forgot password?', forgotPassword, 'link', { style: 'align-self: flex-start' }))));
   username.focus();
+}
+
+// The owner asked for a new password, so this comes between signing in and the photos.
+function choosePassword(username, password) {
+  const { input, node } = passwordBox('New password, at least 8 characters', { id: 'chosen', autocomplete: 'new-password', minLength: 8 });
+  signedOutPage('Choose a new password', async () => { await api('POST', '/login', { username, password, new: input.value }); await boot(); toast('Your new password is saved.'); }, 'Save and sign in',
+    h('p', {}, 'The owner asks you to choose a new password for the username ', h('strong.login', {}, username), '. Nobody else can see it, and you use it from now on.'), h('input', { type: 'text', autocomplete: 'username', value: username, hidden: true }), node);
+  input.focus();
 }
 
 // A page like the one for signing in, with one form.
@@ -767,7 +777,7 @@ function renderMain() {
       album && mayChange(album) && button('Album settings', () => albumDialog(album)),
       !state.q && state.view === 'unplaced' && isOwner() && state.total > 0 && !state.selecting && button(state.total === 1 ? 'Set place' : `Set the place of all ${state.total.toLocaleString()}`, placeGroup, 'button.primary'),
       !state.q && state.view === 'place' && isOwner() && state.total > 0 && !state.selecting && button('Edit place', editPlace),
-      mayChoose() && state.total > 0 && !onUnnamed() && !state.selecting && button('Select', () => { stopSelecting(); state.selecting = true; renderMain(); }),
+      state.total > 0 && !onUnnamed() && !state.selecting && button('Select', () => { stopSelecting(); state.selecting = true; renderMain(); }),
       onUnnamed() ? unnamedTools() : onEvent() ? eventTools() : onSimilar() ? similarTools() : onComments() ? '' : [!state.q && state.view === 'placeless' && placelessTools(), h('label.row', {}, 'Sort by', sort)],
       !onUnnamed() && !onEvent() && !onSimilar() && !onComments() && sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
     !state.q && state.view === 'face' && state.face && !state.face.name ? h('.whois', {}, faceForm(state.face, { everyone: true })) : null,
@@ -1756,7 +1766,7 @@ function letGo(event) {
 
 // Command on a Mac, where Ctrl and a click open the right-click menu, and Ctrl elsewhere.
 const onMac = /Mac|iPhone|iPad/.test(navigator.platform);
-const picking = (event) => mayChoose() && (onMac ? event.metaKey : event.ctrlKey);
+const picking = (event) => (onMac ? event.metaKey : event.ctrlKey);
 
 // Draws the photos again with this one staying where it is, since the bar above them comes or goes.
 function renderAround(id) {
@@ -1849,7 +1859,7 @@ function selectionBar() {
 // Takes the place of the details while photos are being selected, so that nothing there is about only one of them.
 function selectedDetails() {
   const chosen = state.photos.filter((p) => state.selected.has(p.id)).map((p) => p.id), ids = [...state.selected], count = ids.length, many = plural(count, 'photo');
-  if (!count) return [h('p.muted.nothing.together', {}, isOwner() ? 'Select one or more photos. What you can change in them shows up here.' : `Select one or more photos to ${[maySuggest() && 'make an event of them', mayMakeAlbums() && 'add them to an album'].filter(Boolean).join(' or ')}.`)];
+  if (!count) return [h('p.muted.nothing.together', {}, isOwner() ? 'Select one or more photos. What you can do with them shows up here.' : `Select one or more photos to ${[maySuggest() && 'make an event of them', mayMakeAlbums() && 'add them to an album', 'download them'].filter(Boolean).join(' or ')}.`)];
   const album = !state.q && state.view === 'album' && state.library.albums.find((a) => a.id === +state.value && mayChange(a));
   const done = async (text, undo) => { stopSelecting(); await refresh(); toast(text, undo); };
   const given = () => { stopSelecting(); renderMain(); }; // the rest is a task
@@ -1873,12 +1883,26 @@ function selectedDetails() {
   const moment = theMoment();
   const eventPart = maySuggest() && section('Event', button('New event', () => newMoment(ids, done)), button('Add to an event', () => toMoment(ids, done)),
     moment && button('Remove from this event', () => attempt(async () => { await api('PATCH', `/timeline/${moment.id}`, { remove: ids }); await done(eventNote(`Removed ${many} from the event.`), () => api('PATCH', `/timeline/${moment.id}`, { add: ids })); })));
-  if (!isOwner()) return [top, h('.fields', {}, eventPart, mayMakeAlbums() && albumPart)];
+  const downloadPart = section('Download', button('Download Full Quality', (e) => downloadFiles(ids, e.target), 'button', { title: count === 1 ? 'Save the full-quality file on this device' : 'Save the full-quality files on this device, together in one zip file' }));
+  if (!isOwner()) return [top, h('.fields', {}, eventPart, mayMakeAlbums() && albumPart, downloadPart)];
   return [top, h('.fields', {}, eventPart,
     section('Date taken', button('Set date', () => bulkDate(ids, given, start))),
     section('Place', button('Set place', () => bulkPlace(ids, given)), button('Remove place', (e) => removePlaces(ids, given, e.target))),
-    albumPart,
+    albumPart, downloadPart,
     section('Delete', button(`Delete ${many}`, () => deleteDialog(count, async () => done(...await deletePhotos(ids))), 'button.danger')))];
+}
+
+// Saves the files of the selected photos and videos, which stay selected. More than one come as one zip file.
+async function downloadFiles(ids, pressed) {
+  const save = (url) => h('a', { href: url, download: '' }).click();
+  if (ids.length === 1) return save(`/api/photos/${ids[0]}/file`);
+  pressed.disabled = true;
+  await attempt(async () => {
+    const { key, size } = await api('POST', '/photos/download', { ids });
+    save(`/api/downloads/${key}`);
+    toast(`Downloading ${plural(ids.length, 'file')} (${sizeText(size)}) as one zip file. Your browser shows when it is done.`);
+  });
+  pressed.disabled = false;
 }
 
 async function showBig(id) { if ((state.wanted || id !== state.photo?.id) && !await loadPhoto(id)) return; state.big = true; $('.right').classList.remove('open'); render(); }
@@ -3513,12 +3537,24 @@ function profileSettings() {
       h('input', { type: 'text', autocomplete: 'username', value: user.username, hidden: true }), current.node, next.node))];
 }
 
+// Whether someone has to choose a new password at their next sign-in.
+const renewBox = (checked, onchange) => h('label.check', {}, h('input', { type: 'checkbox', checked, onchange }), 'Ask for a new password at their next sign-in');
+
+function renewSection(user) {
+  const box = renewBox(user.renew_password, (event) => attempt(async () => {
+    const input = event.target, on = input.checked;
+    input.disabled = true;
+    try { await api('PATCH', '/users/' + user.id, { renew_password: on }); user.renew_password = on; toast(on ? `${user.username} will be asked for a new password.` : `${user.username} keeps the password they have.`); } finally { input.checked = user.renew_password; input.disabled = false; }
+  }));
+  return h('div', {}, box, h('p.small.muted', {}, 'They sign in with the password they have, and then have to choose another one. Where they are signed in already, they stay signed in until they sign out.'));
+}
+
 // What someone signs in with. The password itself is not kept, only a scrambled form that cannot be turned back.
 const signInSection = (user, redraw) => h('.stack.signs-in', {}, h('h3', {}, 'Signing in'),
   h('dl.facts', {}, h('dt', {}, 'Username'), h('dd.login', {}, h('strong', {}, user.username)), h('dt', {}, 'Password'), h('dd', {}, h('span.muted', {}, 'Nobody can look it up, not even you. If they forgot it, send them a reset link or set a new one.'))),
   user.asked && h('.asked-reset', {}, h('p', { role: 'status' }, `Someone asked for a new password for this account on ${new Date(user.asked * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}. If it was them, send them a reset link. If not, ignore it.`),
     button('Ignore', () => attempt(async () => { await api('DELETE', `/users/${user.id}/reset`); await afterReset(redraw); }))),
-  h('.row', {}, user.active && button('Create reset link', () => attempt(() => resetLink(user, redraw)), user.asked ? 'button.primary' : 'button'), button('Set a new password', () => newPasswordDialog(user, redraw))));
+  h('.row', {}, user.active && button('Create reset link', () => attempt(() => resetLink(user, redraw)), user.asked ? 'button.primary' : 'button'), button('Set a new password', () => newPasswordDialog(user, redraw))), renewSection(user));
 
 async function afterReset(redraw) {
   await countNew();
@@ -3536,11 +3572,11 @@ async function resetLink(user, redraw) {
 }
 
 function newPasswordDialog(user, redraw) {
-  const { input, node } = newPasswordBox('New password, at least 8 characters', { id: 'answer' }), error = h('p.error', { role: 'alert' });
+  const { input, node } = newPasswordBox('New password, at least 8 characters', { id: 'answer' }), error = h('p.error', { role: 'alert' }), renew = renewBox(user.renew_password);
   const box = dialog('New password', h('form.stack', { onsubmit: async (event) => {
     event.preventDefault();
-    try { await api('PATCH', '/users/' + user.id, { password: input.value }); box.close(); toast(`${user.username} has a new password.`); await afterReset(redraw); } catch (x) { error.textContent = x.message; }
-  } }, h('p', {}, 'For the username ', h('strong.login', {}, user.username), '. They are signed out everywhere, and sign in again with this password.'), node, error, h('.row', {}, h('button.button.primary', { type: 'submit' }, 'Save password'))));
+    try { await api('PATCH', '/users/' + user.id, { password: input.value, renew_password: renew.firstChild.checked }); box.close(); toast(`${user.username} has a new password.`); await afterReset(redraw); } catch (x) { error.textContent = x.message; }
+  } }, h('p', {}, 'For the username ', h('strong.login', {}, user.username), '. They are signed out everywhere, and sign in again with this password.'), node, renew, error, h('.row', {}, h('button.button.primary', { type: 'submit' }, 'Save password'))));
   input.focus();
 }
 
@@ -3589,16 +3625,16 @@ async function showUsers(open) {
 }
 
 function usersSettings() {
-  const username = h('input.field', { id: 'new-username', autocomplete: 'off', autocapitalize: 'none', required: true, maxLength: 100 }), password = newPasswordBox('First password, at least 8 characters', { id: 'new-password' });
+  const username = h('input.field', { id: 'new-username', autocomplete: 'off', autocapitalize: 'none', required: true, maxLength: 100 }), password = newPasswordBox('First password, at least 8 characters', { id: 'new-password' }), renew = renewBox(false);
   attempt(showUsers);
   return [h('p.muted', {}, 'Each user signs in with their own username and password, and sees all photos or only the albums you share.'), h('.stack', { id: 'users' }),
     h('section.card', {}, h('h3', {}, 'Add a user'), settingsForm(async (form) => {
-      const { id } = await api('POST', '/users', { username: username.value, password: password.input.value });
+      const { id } = await api('POST', '/users', { username: username.value, password: password.input.value, renew_password: renew.firstChild.checked });
       form.reset();
       password.reset();
       await showUsers(id);
       return 'Added. Now choose above what they can see.';
-    }, 'Add user', labelled('Username', username), password.node))];
+    }, 'Add user', labelled('Username', username), password.node, renew))];
 }
 
 // Whether the graphics card is used, in one line and an explanation.

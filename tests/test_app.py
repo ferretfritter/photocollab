@@ -5,6 +5,7 @@ import shutil
 import sqlite3
 import subprocess
 import time
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from photocollab import addresses, dates, history, main, maps, metadata, places
+from photocollab import addresses, bundle, dates, history, main, maps, metadata, places
 from photocollab.config import Config
 from photocollab.main import create_app
 
@@ -1474,6 +1475,41 @@ def token_in(text):
     return text.split("#reset=")[1].split()[0]
 
 
+def test_the_owner_asks_for_a_new_password_at_the_next_sign_in(site):
+    carol, owner = site.users["Carol"], site.owner
+    asked = lambda: {user["id"]: user["renew_password"] for user in owner.get("/api/users").json()}[carol]
+    ask = lambda on=True: owner.patch(f"/api/users/{carol}", json={"renew_password": on}).status_code
+
+    def enter(password, new=None):
+        client = site.client(None)
+        answer = client.post("/api/login", json={"username": "Carol", "password": password, **({"new": new} if new else {})})
+        return answer.status_code, answer.json(), client.get("/api/library").status_code
+
+    assert not asked() and enter("long enough") == (200, None, 200)
+    assert site.ray.patch(f"/api/users/{carol}", json={"renew_password": True}).status_code == 403
+    assert ask() == 200 and asked()
+    assert site.carol.get("/api/library").status_code == 200  # until they sign out
+    assert enter("long enough") == (200, {"choose_password": True}, 401)
+    assert enter("wrong password", "my own password")[::2] == (401, 401)
+    assert enter("long enough", "short")[::2] == (400, 401) and enter("long enough", "long enough")[::2] == (400, 401)
+    assert asked() and enter("long enough", "my own password") == (200, None, 200)
+    assert not asked() and enter("long enough")[0] == 401 and enter("my own password") == (200, None, 200)
+    assert site.carol.get("/api/library").status_code == 401  # like after any new password
+
+    assert ask() == 200 and ask(False) == 200 and enter("my own password") == (200, None, 200)
+    # Any password that they choose themselves will do, but not one from the owner.
+    assert ask() == 200 and owner.patch(f"/api/users/{carol}", json={"password": "from the owner"}).status_code == 200 and asked()
+    link = owner.post(f"/api/users/{carol}/reset").json()["link"]
+    assert site.client(None).post("/api/reset", json={"token": link.split("=")[1], "password": "from the link"}).status_code == 200 and not asked()
+    client = site.client(None)
+    client.post("/api/login", json={"username": "Carol", "password": "from the link"})
+    assert ask() == 200 and client.post("/api/password", json={"current": "from the link", "new": "in the settings"}).status_code == 200 and not asked()
+
+    new = owner.post("/api/users", json={"username": "Dan", "password": "first one", "renew_password": True}).json()["id"]
+    assert {user["id"]: user["renew_password"] for user in owner.get("/api/users").json()}[new]
+    assert site.client(None).post("/api/login", json={"username": "Dan", "password": "first one"}).json() == {"choose_password": True}
+
+
 def test_forgotten_password_goes_through_the_owner(site):
     carol, visitor = site.users["Carol"], site.client(None)
     asked = lambda: {user["username"] for user in site.owner.get("/api/users").json() if user["asked"]}
@@ -1882,6 +1918,71 @@ def test_notes_about_people_are_not_given_to_others(site):
     note("")  # it is still in the file until that is written again
     assert b"secret" not in download(site.carol)[1]
     assert not list((site.data / "cache").glob("*/*.tmp"))
+
+
+def together(person, ids):
+    """The files that someone gets as one zip file, by their names."""
+    ready = person.post("/api/photos/download", json={"ids": ids})
+    assert ready.status_code == 200, ready.text
+    answer = person.get(f"/api/downloads/{ready.json()['key']}", headers={"Accept-Encoding": "gzip"})
+    assert answer.headers["content-type"] == "application/zip" and "content-encoding" not in answer.headers
+    with zipfile.ZipFile(io.BytesIO(answer.content)) as made:
+        assert made.testzip() is None
+        return {name: made.read(name) for name in made.namelist()}, ready.json()
+
+
+def test_several_files_are_downloaded_together(site):
+    ids, hidden = [site.first, site.second], site.ids["19811225_091500_sc.jpg"]
+    with site.app.state.db.read() as con:
+        paths = {row["name"]: site.library / row["path"] for row in con.execute("SELECT name, path FROM photos WHERE id IN (?, ?)", ids)}
+    assert len(paths) == 2
+    for person in (site.owner, site.carol):
+        got, ready = together(person, ids + ids[:1])  # each only once
+        assert got == {name: path.read_bytes() for name, path in paths.items()} and ready["size"] == sum(map(len, got.values()))
+    # nobody gets what they cannot see, nor what someone else asked for
+    assert site.carol.post("/api/photos/download", json={"ids": [*ids, hidden]}).status_code == 404
+    assert site.client(None).post("/api/photos/download", json={"ids": ids}).status_code == 401
+    key = site.carol.post("/api/photos/download", json={"ids": ids}).json()["key"]
+    assert site.owner.get(f"/api/downloads/{key}").status_code == site.owner.get("/api/downloads/x").status_code == 404
+    assert site.client(None).get(f"/api/downloads/{key}").status_code == 401
+    # what is not there any more by then is named
+    site.owner.post("/api/photos/delete", json={"ids": [site.second]})
+    with zipfile.ZipFile(io.BytesIO(site.carol.get(f"/api/downloads/{key}").content)) as made:
+        assert len(made.namelist()) == 2 and f"Photo {site.second}" in made.read("Not included.txt").decode()
+
+
+def test_files_downloaded_together_have_the_notes_only_for_the_owner(site):
+    tag(site.app.state, site.first, "Mary")
+    mary = site.owner.get("/api/library").json()["people"][0]["id"]
+    site.owner.put(f"/api/people/{mary}/details", json={"description": "A secret", "links": []}).raise_for_status()
+    ids = [site.first, site.second]
+    theirs, mine = together(site.carol, ids)[0], together(site.owner, ids)[0]
+    assert theirs.keys() == mine.keys() and not any(b"secret" in file for file in theirs.values())
+    assert any(b"secret" in file for file in mine.values())
+    assert not list((site.data / "cache").glob("*/*.tmp"))
+
+
+def test_others_can_download_a_file_with_its_details_beside_it(site):
+    make_photo(site.source / "box2/old.bmp", 90)
+    site.app.state.library.scan()
+    old = next(p["id"] for p in site.owner.get("/api/photos").json()["photos"] if p["name"] == "old.bmp")
+    site.owner.patch(f"/api/albums/{site.album}", json={"add": [old]})
+    tag(site.app.state, old, "Mary")
+    mary = site.owner.get("/api/library").json()["people"][0]["id"]
+    site.owner.put(f"/api/people/{mary}/details", json={"description": "A secret", "links": []}).raise_for_status()
+    whole = (site.source / "box2/old.bmp").read_bytes()
+    assert site.carol.get(f"/api/photos/{old}/file").content == whole == together(site.carol, [old, site.first])[0]["old.bmp"]
+
+
+def test_files_with_the_same_name_are_all_in_the_zip_file(tmp_path):
+    for number in "123":
+        (tmp_path / number).write_bytes(number.encode() * 3_000_000)
+    files = [(name, (tmp_path / number).open("rb")) for name, number in (("a.jpg", "1"), ("A.jpg", "2"), ("a.jpg", "3"))]
+    parts = list(bundle.zipped([*files, ("b.jpg", None)], "Gone:"))
+    assert max(map(len, parts)) < 2_000_000 and all(file.closed for _, file in files)  # never a whole file in memory
+    with zipfile.ZipFile(io.BytesIO(b"".join(parts))) as made:
+        assert made.namelist() == ["a.jpg", "A (2).jpg", "a (3).jpg", "Not included.txt"]
+        assert made.read("a (3).jpg") == b"3" * 3_000_000 and "b.jpg" in made.read("Not included.txt").decode()
 
 
 def test_little_is_sent(site):
