@@ -437,6 +437,10 @@ class Library:
         folder.mkdir(exist_ok=True)
         return folder / f"{photo_id}-{size}.webp"
 
+    def copy_to_play(self, photo_id: int) -> Path:
+        """Where the copy is of a video that browsers do not play themselves; see playing.py."""
+        return self._cache_path(photo_id, "play").with_suffix(".mp4")
+
     def picture(self, photo_id: int, path: str, size: str, waiting: bool = False) -> Path:
         """A web copy of a photo, made the first time it is asked for. While a person is `waiting` for it, the work in
         the background makes room."""
@@ -808,6 +812,8 @@ class Library:
         """The photo's file for someone who is not the owner: without the notes about people, which only the owner sees.
         All else is the same, and the photo itself is not touched."""
         file = self.config.library / path
+        if file.suffix.lower() in metadata.SIDECAR_ONLY:  # what we know is never in these files themselves
+            return file
         with self.db.read() as con:
             noted = any(person["description"] or person["links"] for person in self.details_of(con, photo_id))
             written = con.execute("SELECT NOT unwritten FROM photos WHERE id = ?", (photo_id,)).fetchone()
@@ -845,9 +851,15 @@ class Library:
         working = self._working(photo_id, path)
         making = working.with_name(f".{photo_id}.working.next{working.suffix}")
         try:
-            shutil.copyfile(self.config.library / path, making)
-            metadata.write(making, **contents, **(metadata.differs(making, contents) if videos.is_video(path) else {}))
-            to_disk(making)
+            current = self.config.library / path
+            if videos.is_video(path) and making.suffix.lower() in metadata.SIDECAR_ONLY:  # only the file beside it is made
+                current.stat()
+                metadata.write(making, **contents)
+                to_disk(metadata.sidecar(making))
+            else:
+                shutil.copyfile(current, making)
+                metadata.write(making, **contents, **(metadata.differs(making, contents) if videos.is_video(path) else {}))
+                to_disk(making)
             with self.change() as con:
                 photo = con.execute(waiting, (photo_id,)).fetchone()
                 if not photo or photo["path"] != path or self._contents(con, photo_id) != contents:

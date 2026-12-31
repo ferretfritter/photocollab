@@ -504,8 +504,13 @@ BMP cannot hold any, so its details go in an `.xmp` file beside it.
 
 MP4 and M4V videos get the same XMP tags, and also `Keys:CreationDate`, `Keys:Description` and `Keys:GPSCoordinates`, which phones
 and other programs read. They are written in the background, because the whole file is made again. The pictures and the sound
-stay exactly as they were. Videos are never converted, so whether one plays depends on the browser: H.264 plays in all of them.
+stay exactly as they were. They are not converted, so whether one plays depends on the browser: H.264 plays in all of them.
 Faces are not looked for in videos.
+
+MKV videos cannot hold any of this, so their details go in an `.xmp` file beside them, and a downloaded MKV does not have them.
+Safari cannot play MKV files and other browsers only play some, so PhotoCollab makes a second copy of each as an MP4, only to play
+it in the page. H.264 and HEVC go into that copy as they are, and anything else, such as MPEG-2 from a DVD, is converted to H.264.
+These copies are in `data/cache`, take about as much room as the videos themselves, and are made again if they are deleted.
 
 What a file already said in `PersonInImageWDetails` is kept, beside or together with yours, unless you take that
 person off the photo. Names in it are put on the photo when it is copied in, also without a face.
@@ -580,7 +585,7 @@ Needs [uv](https://docs.astral.sh/uv/) and ExifTool.
 
 ```sh
 uv run python photocollab/models.py models   # once, about 730 MB
-uv pip install --no-deps --require-hashes -r requirements-claude.txt
+uv pip install --no-deps --require-hashes -r requirements-claude.txt -r requirements-video.txt
 uv run pytest -n 4
 SOURCE_DIR=./photos DATA_DIR=./data uv run uvicorn photocollab.main:create_app --factory --reload
 ```

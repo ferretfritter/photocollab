@@ -486,7 +486,7 @@ function buildShell() {
 
 // ---- videos ----------------------------------------------------------------
 
-const VIDEOS = ['mp4', 'm4v'];
+const VIDEOS = { mp4: 'mp4', m4v: 'mp4', mkv: 'x-matroska' };
 const isVideo = (photo) => photo.seconds !== null && photo.seconds !== undefined;
 const kindOf = (photo) => (isVideo(photo) ? 'video' : 'photo');
 const lengthText = (seconds) => { // such as 0:07 or 1:02:30
@@ -498,9 +498,11 @@ const videoMark = (photo) => isVideo(photo) && h('span.length', { 'aria-hidden':
 // The video that is open. It stays the same one when the page is drawn again, so that it plays on while a date or a
 // comment is saved.
 let player = null;
+const elsewhere = (photo) => [h('a.link', { href: `/api/photos/${photo.id}/file`, download: photo.name }, 'Download it'), ' to watch it on your computer'];
 function videoStage(photo) {
   if (player?.id !== photo.id || player.failed) {
     closePlayer();
+    if (photo.playing && photo.playing !== 'ready') return waitToPlay(photo);
     const video = h('video', { controls: true, playsInline: true, preload: 'metadata', poster: copyOf(photo, 'large'), 'aria-label': photo.description || photo.name, style: `--ratio: ${photo.width / photo.height}` });
     const stage = h('.stage.video', {}, video), mine = player = { id: photo.id, video, stage, failed: false };
     const load = (at = 0, play = false) => {
@@ -511,7 +513,7 @@ function videoStage(photo) {
       mine.failed = true;
       video.pause();
       stage.replaceChildren(h('.stack.unshown', { role: 'alert' }, h('p', {}, 'This browser could not play this video. It may be recorded in a way that only some browsers know, such as HEVC.'),
-        h('p', {}, h('a.link', { href: `/api/photos/${photo.id}/file`, download: photo.name }, 'Download it'), ' to watch it on your computer, or try another browser.')));
+        h('p', {}, elsewhere(photo), ', or try another browser.')));
     };
     let at = 0, playing = false, again = 0;
     for (const event of ['timeupdate', 'seeking', 'play', 'pause']) video.addEventListener(event, () => { if (!video.error) { at = video.currentTime; playing = !video.paused; } });
@@ -528,6 +530,26 @@ function videoStage(photo) {
   return player.stage;
 }
 
+// Browsers cannot play some videos, such as MKV files, until PhotoCollab has made a copy that they can.
+function waitToPlay(photo) {
+  const failed = photo.playing === 'failed';
+  const mine = player = { id: photo.id, failed, stage: h('.stage.video', {}, h('.stack.unshown', { role: failed ? 'alert' : 'status' },
+    h('p', {}, failed ? 'PhotoCollab could not make this video ready to play.' : 'This video is being made ready to play. It starts to show here by itself, which can take some minutes for a long one.'), !failed && h('progress', { 'aria-hidden': 'true' }),
+    h('p', {}, elsewhere(photo), failed ? '.' : ' if you do not want to wait.'))) };
+  const look = async () => {
+    if (player !== mine) return;
+    const now = await api('GET', `/photos/${photo.id}/video/state`).catch(() => null); // the next time may work again
+    if (player !== mine) return;
+    if (!now || now.playing === 'waiting') { setTimeout(look, 3000); return; }
+    if (state.photo?.id === photo.id) state.photo.playing = now.playing;
+    photo.playing = now.playing;
+    closePlayer();
+    renderMain();
+  };
+  if (!failed) look();
+  return mine.stage;
+}
+
 // Stops the video and fetching more of it.
 function closePlayer() {
   const video = player?.video;
@@ -539,7 +561,7 @@ function closePlayer() {
 }
 
 // Opens a video and plays it.
-const playVideo = (id) => attempt(async () => { await showBig(id); if (player?.id === id) player.video.play().catch(() => {}); });
+const playVideo = (id) => attempt(async () => { await showBig(id); if (player?.id === id) player.video?.play().catch(() => {}); });
 
 // ---- dragging a photo to the computer --------------------------------------
 
@@ -587,7 +609,7 @@ document.addEventListener('dragstart', (event) => {
   if (fetchesOnDrop) {
     const url = new URL(image.dataset.file, location.href).href, name = image.dataset.filename.replaceAll(':', '-'), kind = name.split('.').at(-1).toLowerCase();
     event.dataTransfer.items.clear(); // the small copy, which clearData leaves
-    event.dataTransfer.setData('DownloadURL', `${VIDEOS.includes(kind) ? 'video/mp4' : `image/${{ jpg: 'jpeg', tif: 'tiff' }[kind] || kind}`}:${name}:${url}`);
+    event.dataTransfer.setData('DownloadURL', `${VIDEOS[kind] ? `video/${VIDEOS[kind]}` : `image/${{ jpg: 'jpeg', tif: 'tiff' }[kind] || kind}`}:${name}:${url}`);
     event.dataTransfer.setData('text/uri-list', url);
     event.dataTransfer.effectAllowed = 'copy';
   } else if (resting?.image !== image || resting.state !== 'ready') { // better than saving the small copy
@@ -3849,7 +3871,7 @@ function timeLines(task, list) {
 
 // The work PhotoCollab does by itself. `part` is how much is done, from 0 to 1.
 function tasks() {
-  const { scan, inbox, pictures, enlarged, contents, finder, writer, all } = state.library;
+  const { scan, inbox, pictures, enlarged, contents, finder, writer, playing, all } = state.library;
   const list = state.again.map((one) => ({ name: 'Looking again for faces', now: 'Looking again for faces', job: { running: !one.result, file: one.name }, part: one.result ? 1 : null, result: one.result, photo: one.name, detail: [one.result && `${one.name}: ${one.result}`] }));
   list.push({ name: 'Copying photos', now: scan.step, job: scan, copies: true, part: !scan.running ? 1 : scan.total ? scan.done / scan.total : null,
     detail: [scan.running && scan.total > 0 && `${scan.done.toLocaleString()} of ${plural(scan.total, 'new photo')} looked at`, (scan.running || scan.added > 0) && `${scan.added.toLocaleString()} copied`,
@@ -3865,6 +3887,10 @@ function tasks() {
   if (writer.left || writer.running || writer.total || writer.error) {
     list.push({ name: 'Writing details into files', now: 'Writing details into files', job: writer, part: writer.running ? writer.done / writer.total : writer.left ? 0 : 1,
       detail: [(writer.running || !writer.left) && `${(writer.done - writer.problems).toLocaleString()} of ${plural(writer.total, 'photo')} written`, writer.problems > 0 && `${plural(writer.problems, 'file')} could not be written`] });
+  }
+  if (playing.left || playing.running || playing.done || playing.error) {
+    list.push({ name: 'Making videos ready to play', now: 'Making videos ready to play', job: playing, part: playing.left ? playing.done / (playing.done + playing.left) : 1,
+      detail: [`${playing.done.toLocaleString()} of ${plural(playing.done + playing.left, 'video')} done`] });
   }
   for (const task of list) task.state = task.job.error ? 'Stopped' : task.job.running ? 'Working' : task.part < 1 ? 'Waiting' : 'Done';
   return list;
@@ -3944,7 +3970,7 @@ function failedDetails() {
     files.map(problemLine), moreProblems(count - files.length))];
 }
 
-const STORED = { photos: 'Photos in full size', thumb: 'Thumbnails', medium: 'Larger thumbnails', large: 'Enlarged photos', full: 'Photos opened for zooming in', faces: 'Pictures of faces', database: 'Database', backups: 'Daily copies of the database', import: 'Import folder', other: 'Other files' };
+const STORED = { photos: 'Photos in full size', thumb: 'Thumbnails', medium: 'Larger thumbnails', large: 'Enlarged photos', full: 'Photos opened for zooming in', play: 'Copies of MKV videos to play', faces: 'Pictures of faces', database: 'Database', backups: 'Daily copies of the database', import: 'Import folder', other: 'Other files' };
 
 // A size like the ones that a computer shows, in steps of 1,000.
 function sizeText(bytes) {
@@ -3979,7 +4005,7 @@ async function watchScan() {
   if (watching || !isOwner()) return;
   watching = true;
   loadNames().then(() => { if (!onSettings() && !onMessages()) renderMain(); }).catch(() => {});
-  const lists = () => JSON.stringify({ ...state.library, scan: 0, finder: 0, contents: 0, inbox: 0, pictures: 0, enlarged: 0, writer: 0, tasks: 0, storage: 0 });
+  const lists = () => JSON.stringify({ ...state.library, scan: 0, finder: 0, contents: 0, inbox: 0, pictures: 0, enlarged: 0, writer: 0, playing: 0, tasks: 0, storage: 0 });
   while (state.user) {
     const busy = tasks().some((task) => task.state === 'Working' || task.state === 'Waiting');
     await new Promise((resolve) => { wake = resolve; setTimeout(resolve, $('#task-details') && $('#dialog').open || state.library.tasks.some((task) => !task.said) ? 1000 : state.library.scan.running ? 2000 : busy ? 5000 : 30000); });
