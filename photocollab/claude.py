@@ -11,7 +11,7 @@ import threading
 
 from PIL import Image, ImageOps
 
-from . import problems
+from . import problems, videos
 from .config import Config
 
 log = logging.getLogger("photocollab")
@@ -23,7 +23,7 @@ LONGEST, HEAVIEST = 2576, 7_000_000
 
 def picture_of(path) -> bytes:
     """A JPEG made from the full photo, with as much detail as Claude can use."""
-    with Image.open(path) as image:
+    with videos.still(path) if videos.is_video(path) else Image.open(path) as image:
         image = ImageOps.exif_transpose(image).convert("RGB")
     image.info = {}  # such as a comment in the file, which would be saved again
     image.thumbnail((LONGEST, LONGEST), Image.Resampling.LANCZOS)

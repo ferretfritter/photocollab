@@ -63,7 +63,7 @@ KEPT = {"users": {"created_at"}, "people": set(), "photo_people": set(), "family
         "face_rejects": set(), "event_answers": set(), "events": {"created_at"}, "event_photos": set(), "event_changes": set(),
         "chats": {"created_at"}, "chat_users": {"read_id"}, "chat_messages": {"at"},
         "photos": {"sha256", "name", "width", "height", "date_label", "taken", "year", "added_at", "modified_at", "location_label",
-                   "location_checked", "unwritten", "replacing", "moved"},
+                   "location_checked", "unwritten", "replacing", "moved", "seconds"},
         "faces": {"score", "look", "turn", "unseen"}}
 # The others: who is signed in, pictures of users, what the jobs have done, and what is only there for a while.
 NOT_KEPT = {"sessions", "reset_links", "reset_asked", "user_pictures", "seen_files", "erased", "changes", "tasks", "task_items", "face_scans", "contents", "errors",

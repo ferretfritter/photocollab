@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import threading
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -17,7 +17,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 
-from . import dates, history, metadata, places, problems
+from . import dates, history, metadata, places, problems, videos
 from .background import WORKERS, Job, Pace, ahead, turn
 from .config import Config
 from .db import Database
@@ -26,7 +26,7 @@ register_heif_opener()
 Image.MAX_IMAGE_PIXELS = 400_000_000  # large TIFF scans are expected here
 log = logging.getLogger("photocollab")
 
-FORMATS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".heic", ".heif", ".gif", ".bmp"}
+FORMATS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".heic", ".heif", ".gif", ".bmp"} | videos.FORMATS
 SIZES = {"thumb": 480, "medium": 1000, "large": 2000, "full": 16000}  # `full` is for zooming in, and WebP can be no larger
 
 
@@ -78,6 +78,7 @@ class Library:
         self.config, self.db = config, db
         self.scan_lock = threading.Lock()
         self.pace = Pace()  # of copying new photos
+        self.writing = defaultdict(threading.Lock)  # one for each photo, so that no two make a new version of its file at once
         self.unwritten = threading.Event()  # tells `DetailsWriter` that there is a file to write
         self.status = {"running": False, "done": 0, "total": 0, "added": 0, "problems": 0, "finished_at": None, "note": None, "step": "", "file": None,
                        "error": None, "details": None, "failed_at": None}
@@ -196,7 +197,7 @@ class Library:
             # Files the system would not let us copy are tried again, because that is usually fixed without changing them.
             seen = {row["original"]: (row["size"], row["mtime"]) for row in con.execute(
                 "SELECT * FROM seen_files WHERE problem IS NULL OR problem NOT LIKE '[Errno%'")}
-        found, blocked, others, visited, photos, looked, trouble = [], [], Counter(), set(), 0, 0, []
+        found, blocked, others, visited, photos, films, looked, trouble = [], [], Counter(), set(), 0, 0, 0, []
 
         def cannot_open(error: OSError) -> None:
             log.warning("Could not open %s: %s", error.filename, error.strerror)
@@ -223,7 +224,10 @@ class Library:
                 if path.suffix.lower() not in FORMATS:
                     others[path.suffix.lower() or "no extension"] += 1
                     continue
-                photos += 1
+                if videos.is_video(file):
+                    films += 1
+                else:
+                    photos += 1
                 try:
                     stat = path.stat()
                     name = str(path.relative_to(self.config.source))
@@ -240,12 +244,12 @@ class Library:
             problems.clear(con, "look", "folder")
             for kind, name, error in trouble:
                 problems.keep(con, kind, name, error)
-        self.status["note"] = self._describe(looked, photos, blocked, others)
-        log.info("Looked in %d folders: %d photos, %d new", looked, photos, len(found))
+        self.status["note"] = self._describe(looked, photos, films, blocked, others)
+        log.info("Looked in %d folders: %d photos and %d videos, %d new", looked, photos, films, len(found))
         return found
 
     @staticmethod
-    def _describe(folders: int, photos: int, blocked: list[str], others: Counter) -> str:
+    def _describe(folders: int, photos: int, films: int, blocked: list[str], others: Counter) -> str:
         """What the last look at the source folder found, in words that help fix a wrong setup."""
         if not folders and not blocked:
             return "The photo folder is missing. Check the line ending in :/photos in the compose file."
@@ -253,8 +257,9 @@ class Library:
             return (f"PhotoCollab is not allowed to open the photo folder. Give user {os.getuid()} "
                     "permission to read it and the folders inside it.")
         parts = []
-        if photos:
-            parts.append(f"Found {photos:,} photo{'s' * (photos != 1)} in {folders:,} folder{'s' * (folders != 1)}.")
+        if photos or films:
+            kinds = [f"{count:,} {kind}{'s' * (count != 1)}" for count, kind in ((photos, "photo"), (films, "video")) if count]
+            parts.append(f"Found {' and '.join(kinds)} in {folders:,} folder{'s' * (folders != 1)}.")
         elif others:
             kinds = ", ".join(kind for kind, _ in others.most_common(4))
             parts.append(f"No photos in {folders:,} folder{'s' * (folders != 1)}, only other files ({kinds}).")
@@ -356,9 +361,10 @@ class Library:
     def _guess_date(self, name: str, tags: dict) -> tuple[dict | None, str | None]:
         """A date from the filename or folder, or one in the file that is more exact and not just the scan date."""
         date, source = dates.from_path(name)
+        recorded = videos.recorded(tags) if videos.is_video(name) else None
         try:
-            when = datetime.strptime(str(tags.get("DateTimeOriginal", ""))[:19], "%Y:%m:%d %H:%M:%S")
-            if when.year >= 2000 and not self.config.trust_exif_dates:
+            when = recorded or datetime.strptime(str(tags.get("DateTimeOriginal", ""))[:19], "%Y:%m:%d %H:%M:%S")
+            if when.year >= 2000 and not recorded and not self.config.trust_exif_dates:
                 return date, source
             exact = dates.from_moment(when)
         except ValueError:
@@ -377,7 +383,7 @@ class Library:
     @staticmethod
     def preview(path: Path) -> tuple[int, int, bytes]:
         """The width and height of a photo as it is shown, and its small thumbnail. This is the slowest part of `add`."""
-        with Image.open(path) as image:
+        with videos.still(path) if videos.is_video(path) else Image.open(path) as image:
             preview = ImageOps.exif_transpose(image.convert("RGB") if image.mode not in ("RGB", "RGBA") else image)
             width, height = preview.size
             preview.thumbnail((SIZES["thumb"],) * 2)
@@ -408,11 +414,11 @@ class Library:
             photo_id = self.new_id(con, "photo")
             con.execute(
                 "INSERT INTO photos (id, sha256, original, path, name, width, height, date, date_label, taken, year, source,"
-                " description, added_at, modified_at, location, location_label, location_checked, people_found, regions_found, moved)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
+                " description, added_at, modified_at, location, location_label, location_checked, people_found, regions_found, moved, seconds)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?)",
                 (photo_id, digest, name, path, Path(path).name, width, height, *self._date_columns(date), source,
                  description, now, now, *self._location_columns(metadata.location(tags)),
-                 json.dumps(details, ensure_ascii=False), json.dumps(boxes, ensure_ascii=False), moved))
+                 json.dumps(details, ensure_ascii=False), json.dumps(boxes, ensure_ascii=False), moved, videos.seconds(name, tags)))
             self._set_people(con, photo_id, [str(p) for p in people])
             placed = self.config.library / path
             self._moving(placed)
@@ -440,7 +446,7 @@ class Library:
                 return self.picture(photo_id, path, size)
         if not target.exists():
             partial = target.with_name(f"{target.stem}-{threading.get_ident()}.tmp")
-            with Image.open(self.config.library / path) as image:
+            with videos.still(self.config.library / path) if videos.is_video(path) else Image.open(self.config.library / path) as image:
                 # A JPEG can be opened smaller, which is faster. At twice the size that is needed, nobody sees a difference.
                 image.draft("RGB", [max(1, 2 * SIZES[size] * side // max(image.size)) for side in image.size])
                 image = ImageOps.exif_transpose(image.convert("RGB") if image.mode not in ("RGB", "RGBA") else image)
@@ -753,6 +759,20 @@ class Library:
             return path
 
         current, final = self.config.library / photo["path"], self.config.library / path
+        if photo["seconds"] is not None:  # writing a large video takes long, so `DetailsWriter` does that and nobody waits
+            if final != current:
+                self._moving(final, current)
+                try:
+                    os.link(current, final)
+                except OSError:  # this disk has no second names for a file
+                    try:
+                        shutil.copyfile(current, final)
+                    except OSError as error:
+                        raise Refused("The video could not be moved to its new folder, so nothing was changed.", dict(photo)) from error
+                    to_disk(final)
+            con.execute("UPDATE photos SET unwritten = 1 WHERE id = ?", (photo_id,))
+            self._later = True
+            return path
         final.parent.mkdir(parents=True, exist_ok=True)
         working = self._working(photo_id, path)
         try:
@@ -793,22 +813,27 @@ class Library:
             written = con.execute("SELECT NOT unwritten FROM photos WHERE id = ?", (photo_id,)).fetchone()
         if not noted and written and written[0]:
             return file
-        times = file.stat()
         target = self._cache_path(photo_id, "given").with_suffix(file.suffix)
-        if not target.exists() or target.stat().st_mtime_ns != times.st_mtime_ns:
-            partial = target.with_name(f"{target.stem}-{threading.get_ident()}.tmp")
-            try:
-                shutil.copyfile(file, partial)
-                metadata.without_notes(partial)
-                os.utime(partial, ns=(times.st_atime_ns, times.st_mtime_ns))  # also lets a download go on after a break
-                os.replace(partial, target)
-            finally:
-                partial.unlink(missing_ok=True)
+        with self.writing[photo_id]:  # a browser asks for several parts of a video at once
+            times = file.stat()
+            if not target.exists() or target.stat().st_mtime_ns != times.st_mtime_ns:
+                partial = target.with_name(f"{target.stem}-{threading.get_ident()}.tmp")
+                try:
+                    shutil.copyfile(file, partial)
+                    metadata.without_notes(partial, metadata.patience(file))
+                    os.utime(partial, ns=(times.st_atime_ns, times.st_mtime_ns))  # also lets a download go on after a break
+                    os.replace(partial, target)
+                finally:
+                    partial.unlink(missing_ok=True)
         return target
 
     def write_file(self, photo_id: int) -> None:
         """Bring the file of a photo marked `unwritten` up to date. The slow part is done without keeping others from
         making changes. If this photo is changed meanwhile, it stays marked, to be written again."""
+        with self.writing[photo_id]:
+            self._write_file(photo_id)
+
+    def _write_file(self, photo_id: int) -> None:
         waiting = "SELECT path FROM photos WHERE id = ? AND unwritten = 1"
         with self.change() as con:
             photo = con.execute(waiting, (photo_id,)).fetchone()
@@ -821,7 +846,7 @@ class Library:
         making = working.with_name(f".{photo_id}.working.next{working.suffix}")
         try:
             shutil.copyfile(self.config.library / path, making)
-            metadata.write(making, **contents)
+            metadata.write(making, **contents, **(metadata.differs(making, contents) if videos.is_video(path) else {}))
             to_disk(making)
             with self.change() as con:
                 photo = con.execute(waiting, (photo_id,)).fetchone()
@@ -945,7 +970,7 @@ class PictureMaker(Job):
 class DetailsWriter(Job):
     """Brings files up to date after what is written about their people changed, such as someone's details."""
 
-    problem = "Writing people into photos stopped and will be tried again."
+    problem = "Writing details into files stopped and will be tried again."
 
     def __init__(self, db: Database, library: Library):
         super().__init__()

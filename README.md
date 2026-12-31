@@ -502,6 +502,11 @@ Nothing is written until a change is approved or saved. Then the file gets:
 JPEG, PNG, TIFF, WebP, HEIC, GIF and BMP are supported. GIF gets only the XMP tags, and
 BMP cannot hold any, so its details go in an `.xmp` file beside it.
 
+MP4 and M4V videos get the same XMP tags, and also `Keys:CreationDate`, `Keys:Description` and `Keys:GPSCoordinates`, which phones
+and other programs read. They are written in the background, because the whole file is made again. The pictures and the sound
+stay exactly as they were. Videos are never converted, so whether one plays depends on the browser: H.264 plays in all of them.
+Faces are not looked for in videos.
+
 What a file already said in `PersonInImageWDetails` is kept, beside or together with yours, unless you take that
 person off the photo. Names in it are put on the photo when it is copied in, also without a face.
 
