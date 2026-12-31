@@ -1475,6 +1475,41 @@ def token_in(text):
     return text.split("#reset=")[1].split()[0]
 
 
+def test_the_owner_asks_for_a_new_password_at_the_next_sign_in(site):
+    carol, owner = site.users["Carol"], site.owner
+    asked = lambda: {user["id"]: user["renew_password"] for user in owner.get("/api/users").json()}[carol]
+    ask = lambda on=True: owner.patch(f"/api/users/{carol}", json={"renew_password": on}).status_code
+
+    def enter(password, new=None):
+        client = site.client(None)
+        answer = client.post("/api/login", json={"username": "Carol", "password": password, **({"new": new} if new else {})})
+        return answer.status_code, answer.json(), client.get("/api/library").status_code
+
+    assert not asked() and enter("long enough") == (200, None, 200)
+    assert site.ray.patch(f"/api/users/{carol}", json={"renew_password": True}).status_code == 403
+    assert ask() == 200 and asked()
+    assert site.carol.get("/api/library").status_code == 200  # until they sign out
+    assert enter("long enough") == (200, {"choose_password": True}, 401)
+    assert enter("wrong password", "my own password")[::2] == (401, 401)
+    assert enter("long enough", "short")[::2] == (400, 401) and enter("long enough", "long enough")[::2] == (400, 401)
+    assert asked() and enter("long enough", "my own password") == (200, None, 200)
+    assert not asked() and enter("long enough")[0] == 401 and enter("my own password") == (200, None, 200)
+    assert site.carol.get("/api/library").status_code == 401  # like after any new password
+
+    assert ask() == 200 and ask(False) == 200 and enter("my own password") == (200, None, 200)
+    # Any password that they choose themselves will do, but not one from the owner.
+    assert ask() == 200 and owner.patch(f"/api/users/{carol}", json={"password": "from the owner"}).status_code == 200 and asked()
+    link = owner.post(f"/api/users/{carol}/reset").json()["link"]
+    assert site.client(None).post("/api/reset", json={"token": link.split("=")[1], "password": "from the link"}).status_code == 200 and not asked()
+    client = site.client(None)
+    client.post("/api/login", json={"username": "Carol", "password": "from the link"})
+    assert ask() == 200 and client.post("/api/password", json={"current": "from the link", "new": "in the settings"}).status_code == 200 and not asked()
+
+    new = owner.post("/api/users", json={"username": "Dan", "password": "first one", "renew_password": True}).json()["id"]
+    assert {user["id"]: user["renew_password"] for user in owner.get("/api/users").json()}[new]
+    assert site.client(None).post("/api/login", json={"username": "Dan", "password": "first one"}).json() == {"choose_password": True}
+
+
 def test_forgotten_password_goes_through_the_owner(site):
     carol, visitor = site.users["Carol"], site.client(None)
     asked = lambda: {user["username"] for user in site.owner.get("/api/users").json() if user["asked"]}

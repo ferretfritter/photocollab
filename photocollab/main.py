@@ -56,6 +56,14 @@ class Credentials(BaseModel):
     password: str = Field(max_length=200)
 
 
+class SignIn(Credentials):
+    new: str | None = Field(None, max_length=200)  # the password they choose, if the owner asked for a new one
+
+
+class NewUser(Credentials):
+    renew_password: bool = False
+
+
 class PasswordChange(BaseModel):
     current: str = Field(max_length=200)
     new: str = Field(max_length=200)
@@ -86,6 +94,7 @@ class NewPassword(ResetToken):
 
 class UserChange(Profile):
     password: str | None = Field(None, max_length=200)
+    renew_password: bool | None = None
     active: bool | None = None
     can_suggest: bool | None = None
     can_comment: bool | None = None
@@ -556,7 +565,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             sign_in(request, response, con, user_id)
 
     @app.post("/api/login")
-    def login(body: Credentials, request: Request, response: Response):
+    def login(body: SignIn, request: Request, response: Response):
         name = body.username.strip().lower()
         address = f"{request.client.host if request.client else ''} {name}"
         if by_address.blocked(address) or by_name.blocked(name):
@@ -568,8 +577,19 @@ def create_app(config: Config | None = None) -> FastAPI:
             by_name.failed(name)
             raise HTTPException(401, "That username and password do not match.")
         by_address.clear(address)
+        if body.new is None and user["renew_password"]:
+            return {"choose_password": True}  # they are not signed in before they have
+        if body.new is not None and body.new == body.password:
+            raise Refused("Choose a password that is not the one you have now.")
+        password = new_password(body.new) if body.new is not None else None
         history.by(user["id"])
         with db.write() as con:
+            if password:
+                if not con.execute("UPDATE users SET password = ?, renew_password = 0 WHERE id = ? AND active AND password = ?",
+                                   (password, user["id"], user["password"])).rowcount:
+                    raise HTTPException(401, "Your account was changed just now. Sign in again.")
+                con.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
+                resets.clear(con, user["id"])
             sign_in(request, response, con, user["id"])
 
     @app.post("/api/forgot")
@@ -603,7 +623,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         with db.write() as con:
             user = reset_user(con, body.token)  # again, because a link works once
             history.by(user["id"])
-            con.execute("UPDATE users SET password = ? WHERE id = ?", (password, user["id"]))
+            con.execute("UPDATE users SET password = ?, renew_password = 0 WHERE id = ?", (password, user["id"]))
             con.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
             resets.clear(con, user["id"])
             sign_in(request, response, con, user["id"])
@@ -634,7 +654,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise Refused("The current password is not right.")
         password = new_password(body.new)
         with db.write() as con:
-            con.execute("UPDATE users SET password = ? WHERE id = ?", (password, user["id"]))
+            con.execute("UPDATE users SET password = ?, renew_password = 0 WHERE id = ?", (password, user["id"]))
             con.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
             resets.clear(con, user["id"])
             sign_in(request, response, con, user["id"])
@@ -682,18 +702,18 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.get("/api/users")
     def users(_=Depends(owner)):
         with db.read() as con:
-            return [{**profiles.details(row), "active": bool(row["active"]), "name": row["name"], "asked": row["asked"]} for row in con.execute(
+            return [{**profiles.details(row), "active": bool(row["active"]), "name": row["name"], "asked": row["asked"], "renew_password": bool(row["renew_password"])} for row in con.execute(
                 f"SELECT *, {profiles.SHOWN_NAME} AS name, (SELECT at FROM reset_asked WHERE user_id = users.id) AS asked FROM users WHERE role = 'relative'"
                 " AND deleted IS NULL ORDER BY name COLLATE NOCASE")]
 
     @app.post("/api/users")
-    def add_user(body: Credentials, _=Depends(owner)):
+    def add_user(body: NewUser, _=Depends(owner)):
         name, password = clean_name(body.username), new_password(body.password)
         with db.write() as con:
             if con.execute("SELECT 1 FROM users WHERE username = ?", (name,)).fetchone():
                 raise Refused("That username is already in use.")
-            return {"id": con.execute("INSERT INTO users (username, role, password, created_at)"
-                                      " VALUES (?, 'relative', ?, ?)", (name, password, time.time())).lastrowid}
+            return {"id": con.execute("INSERT INTO users (username, role, password, created_at, renew_password)"
+                                      " VALUES (?, 'relative', ?, ?, ?)", (name, password, time.time(), body.renew_password)).lastrowid}
 
     def find_user(con, user_id: int) -> None:
         if not con.execute("SELECT 1 FROM users WHERE id = ? AND role = 'relative' AND deleted IS NULL", (user_id,)).fetchone():
@@ -730,6 +750,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             find_user(con, user_id)
             if password:
                 con.execute("UPDATE users SET password = ? WHERE id = ?", (password, user_id))
+            if body.renew_password is not None:
+                con.execute("UPDATE users SET renew_password = ? WHERE id = ?", (body.renew_password, user_id))
             if body.active is not None:
                 con.execute("UPDATE users SET active = ? WHERE id = ?", (body.active, user_id))
             if password or body.active is not None:

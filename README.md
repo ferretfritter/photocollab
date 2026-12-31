@@ -171,6 +171,10 @@ name, or the username while those are empty. Only that person and the owner see 
 middle name and picture are deleted, and what they did stays under their name. You are asked whether to delete their
 comments and replies, and their messages, as well. What others answered stays.
 
+**Ask for a new password at their next sign-in**, under **Signing in** of each user, lets someone in with the password they have
+only after they choose another one. You can also tick it when you add a user or set a new password for one, so that nobody
+keeps using a password that you know. Where they are signed in already, they stay signed in until they sign out.
+
 ### Forgotten passwords
 
 Passwords are kept in a scrambled form that cannot be turned back, so nobody can look one up. With **Forgot password?** on the
