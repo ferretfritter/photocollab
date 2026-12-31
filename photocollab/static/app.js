@@ -484,11 +484,68 @@ function buildShell() {
   drawAccount();
 }
 
+// ---- videos ----------------------------------------------------------------
+
+const VIDEOS = ['mp4', 'm4v'];
+const isVideo = (photo) => photo.seconds !== null && photo.seconds !== undefined;
+const kindOf = (photo) => (isVideo(photo) ? 'video' : 'photo');
+const lengthText = (seconds) => { // such as 0:07 or 1:02:30
+  const all = Math.max(1, Math.round(seconds)), parts = [Math.floor(all / 3600), Math.floor(all / 60) % 60, all % 60].slice(all < 3600 ? 1 : 0);
+  return parts.map((part, at) => (at ? String(part).padStart(2, '0') : part)).join(':');
+};
+const videoMark = (photo) => isVideo(photo) && h('span.length', { 'aria-hidden': 'true' }, photo.seconds ? `▶ ${lengthText(photo.seconds)}` : '▶');
+
+// The video that is open. It stays the same one when the page is drawn again, so that it plays on while a date or a
+// comment is saved.
+let player = null;
+function videoStage(photo) {
+  if (player?.id !== photo.id || player.failed) {
+    closePlayer();
+    const video = h('video', { controls: true, playsInline: true, preload: 'metadata', poster: copyOf(photo, 'large'), 'aria-label': photo.description || photo.name, style: `--ratio: ${photo.width / photo.height}` });
+    const stage = h('.stage.video', {}, video), mine = player = { id: photo.id, video, stage, failed: false };
+    const load = (at = 0, play = false) => {
+      video.src = `/api/photos/${photo.id}/video?v=${Date.now()}`;
+      if (at) video.addEventListener('loadedmetadata', () => { video.currentTime = at; if (play) video.play().catch(() => {}); }, { once: true });
+    };
+    const fail = () => {
+      mine.failed = true;
+      video.pause();
+      stage.replaceChildren(h('.stack.unshown', { role: 'alert' }, h('p', {}, 'This browser could not play this video. It may be recorded in a way that only some browsers know, such as HEVC.'),
+        h('p', {}, h('a.link', { href: `/api/photos/${photo.id}/file`, download: photo.name }, 'Download it'), ' to watch it on your computer, or try another browser.')));
+    };
+    let at = 0, playing = false, again = 0;
+    for (const event of ['timeupdate', 'seeking', 'play', 'pause']) video.addEventListener(event, () => { if (!video.error) { at = video.currentTime; playing = !video.paused; } });
+    // Writing a new date or place into the file moves everything in it, and then the browser has to open it again.
+    video.addEventListener('error', () => {
+      if (player !== mine || !video.getAttribute('src')) return;
+      if (!at || performance.now() - again < 3000) return fail();
+      again = performance.now();
+      load(at, playing);
+    });
+    video.addEventListener('loadedmetadata', () => { if (!video.videoWidth) fail(); else preload(photo, stage); }); // only the sound can be played
+    load();
+  }
+  return player.stage;
+}
+
+// Stops the video and fetching more of it.
+function closePlayer() {
+  const video = player?.video;
+  player = null;
+  if (!video) return;
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+}
+
+// Opens a video and plays it.
+const playVideo = (id) => attempt(async () => { await showBig(id); if (player?.id === id) player.video.play().catch(() => {}); });
+
 // ---- dragging a photo to the computer --------------------------------------
 
 // Dragging a picture out of the page saves the photo's own file, not the small copy that is shown. Some browsers have to
 // load that file first, which is a lot for the internet connection, so other users have Download Full Quality for it.
-const asFile = (photo) => isOwner() && !onDeleted() && !photo.deleted && { 'data-file': `/api/photos/${photo.id}/file/${encodeURIComponent(photo.name)}`, 'data-filename': photo.name };
+const asFile = (photo) => (isVideo(photo) && !fetchesOnDrop ? { draggable: false } : isOwner() && !onDeleted() && !photo.deleted && { 'data-file': `/api/photos/${photo.id}/file/${encodeURIComponent(photo.name)}`, 'data-filename': photo.name });
 
 // Chrome and browsers made from it fetch the file when it is dropped. Safari and Firefox can only save the picture that
 // is shown, so there the file takes the place of the small copy while the pointer rests on it.
@@ -530,7 +587,7 @@ document.addEventListener('dragstart', (event) => {
   if (fetchesOnDrop) {
     const url = new URL(image.dataset.file, location.href).href, name = image.dataset.filename.replaceAll(':', '-'), kind = name.split('.').at(-1).toLowerCase();
     event.dataTransfer.items.clear(); // the small copy, which clearData leaves
-    event.dataTransfer.setData('DownloadURL', `image/${{ jpg: 'jpeg', tif: 'tiff' }[kind] || kind}:${name}:${url}`);
+    event.dataTransfer.setData('DownloadURL', `${VIDEOS.includes(kind) ? 'video/mp4' : `image/${{ jpg: 'jpeg', tif: 'tiff' }[kind] || kind}`}:${name}:${url}`);
     event.dataTransfer.setData('text/uri-list', url);
     event.dataTransfer.effectAllowed = 'copy';
   } else if (resting?.image !== image || resting.state !== 'ready') { // better than saving the small copy
@@ -681,6 +738,7 @@ function renderMain() {
     return main.replaceChildren(h('.titlebar', {}, h('div', {}, backButton(), h('h2', {}, title()))), h('.empty', { role: 'status' }, state.loading === 'wait'
       ? h('.stack.waiting', {}, h('strong', {}, 'Loading...'), h('progress', { 'aria-hidden': 'true' })) : h('.stack.waiting', {}, h('strong', {}, 'This page could not be loaded'), button('Try again', () => state.retry()))));
   }
+  if (!state.big || !state.photo || !isVideo(state.photo)) closePlayer();
   if (state.big && state.photo) return main.replaceChildren(bigView());
   if (onSettings()) return main.replaceChildren(settingsView());
   if (onMessages()) { if ($('.messages')?.dataset.chat !== state.value) main.replaceChildren(messagesView()); return; } // it keeps itself up to date
@@ -938,7 +996,7 @@ const typeNameOf = (id) => document.querySelector(`.big .tag[data-face="${id}"] 
 
 // Below an enlarged photo, for faces that were not found: draw a frame, or look again.
 function missingFaces(photo) {
-  if (!isOwner() || !state.library.finder || photo.deleted) return '';
+  if (!isOwner() || !state.library.finder || photo.deleted || isVideo(photo)) return '';
   const row = h('.row.missing'), looking = state.again.some((one) => one.id === photo.id && !one.result);
   const rest = () => row.replaceChildren(h('span.muted', {}, 'Is a face missing?'), button('Draw a frame', draw, 'button', { disabled: looking }), button('Look again', () => lookAgain(photo), 'button', { disabled: looking }));
   const draw = () => {
@@ -1612,10 +1670,10 @@ const pointOut = (face) => [h('span.spot', { style: place(face) }),
 function tile(photo) {
   const whole = photo.face && photo.width / photo.height; // the whole photo is shown, so that the face is never cut off
   const ratio = Math.min(2.4, Math.max(.6, photo.width / photo.height));
-  const alt = `${photo.date_label || 'No date yet'}, ${photo.name}`;
+  const alt = `${isVideo(photo) ? 'Video, ' : ''}${photo.date_label || 'No date yet'}, ${photo.name}`;
   return mark(h('.tile', { style: whole ? `flex: none; width: min(100%, ${Math.round(230 * whole)}px * var(--size))` : `--ratio: ${ratio}; flex-grow: ${ratio}`, 'data-id': photo.id },
     h('button', { type: 'button', style: whole ? `height: auto; aspect-ratio: ${whole}` : null, 'aria-label': alt, onclick: (e) => choose(photo.id, e), ondblclick: (e) => !state.selecting && !picking(e) && showBig(photo.id), oncontextmenu: (e) => photoMenu(e, photo.id) },
-      h('img', { src: pictureOf(photo.id), 'data-photo': photo.id, ...asFile(photo), alt: '', loading: 'lazy', decoding: 'async' }), photo.face && pointOut(photo.face),
+      h('img', { src: pictureOf(photo.id), 'data-photo': photo.id, ...asFile(photo), alt: '', loading: 'lazy', decoding: 'async' }), photo.face && pointOut(photo.face), videoMark(photo),
       (photo.pending > 0 || photo.new > 0) && h('span.badge', {}, [photo.pending > 0 && plural(photo.pending, 'change'), photo.new > 0 && plural(photo.new, 'new comment')].filter(Boolean).join(', '))),
     h('p', {}, photo.date_label || 'No date yet', photo.age && `, ${photo.age}`), onSimilar() && photo.box && h('p.small.muted.from', {}, photo.box)));
 }
@@ -1955,7 +2013,7 @@ function zoomable(photo) {
 }
 
 function bigView() {
-  const { stage, bar } = zoomable(state.photo), under = () => h('.row', {}, bar, missingFaces(state.photo));
+  const { stage, bar } = isVideo(state.photo) ? { stage: videoStage(state.photo), bar: '' } : zoomable(state.photo), under = () => h('.row', {}, bar, missingFaces(state.photo));
   if (onUnnamed() && state.queue) {
     const place = state.queue.indexOf(state.photo.id);
     const once = (action) => (event) => { event.target.disabled = true; return attempt(action).finally(() => { event.target.disabled = false; }); };
@@ -2283,7 +2341,7 @@ function placeSection(photo, pending) {
     place ? h('div', {}, h('p.value.wrap', {}, place.label), placeDetail(place), mapLink(place)) : h('p.value', {}, 'No place yet'),
     place && satellite(place),
     waitingFor(photo, pending, 'location', (s) => (s.value ? s.label : 'no place')),
-    editing && editor.node, editing && h('.row', {}, button('Save to photo', save, 'button.primary'), button('Cancel', () => edit(null))));
+    editing && editor.node, editing && h('.row', {}, button(`Save to ${kindOf(photo)}`, save, 'button.primary'), button('Cancel', () => edit(null))));
 }
 
 // ---- asking Claude for the place --------------------------------------------
@@ -2464,7 +2522,7 @@ function findLocation(photo) {
   const settle = h('.stack', { hidden: true }, beside, where, labelled('Name, if you want one', name), h('.row', {}, use, back));
   box.append(h('.stack', {}, h('.spread', {}, h('h2', {}, 'Find location'), button('Close', () => box.close(), 'link')),
     h('.asked', {}, h('.stack', {}, told, error, settle), picture), rest,
-    h('p.small.muted', {}, 'This sends the photo, its date and what you type here to Anthropic, the maker of Claude, and is paid from your account there. Nothing is saved to the photo until you accept a place.')));
+    h('p.small.muted', {}, `This sends ${isVideo(photo) ? 'one still picture from the video' : 'the photo'}, its date and what you type here to Anthropic, the maker of Claude, and is paid from your account there. Nothing is saved to the photo until you accept a place.`)));
   box.addEventListener('close', () => { open = false; search.stop(); map?.close(); box.remove(); });
   document.body.append(box);
   box.showModal();
@@ -2538,7 +2596,7 @@ function askClaude(photo, first) {
   box.append(h('.stack', {}, h('.spread', {}, h('h2', {}, 'Ask Claude'), button('Close', () => box.close(), 'link')),
     h('.sides', {}, h('.stack', {}, list, error, h('.choices', { role: 'group', 'aria-label': 'Ready questions' }, ready),
       h('form.stack', { onsubmit: (event) => { event.preventDefault(); return ask(input.value); } }, labelled('Your question about this photo', input), h('.row', {}, send)),
-      h('p.small.muted', {}, 'This sends the photo, its date, and your questions with the answers to Anthropic, the maker of Claude, and is paid from your account there. Only you see the answers. Nothing is saved to the photo until you use a date.')),
+      h('p.small.muted', {}, `This sends ${isVideo(photo) ? 'one still picture from the video' : 'the photo'}, its date, and your questions with the answers to Anthropic, the maker of Claude, and is paid from your account there. Only you see the answers. Nothing is saved to the photo until you use a date.`)),
     h('img', { src: `/api/photos/${photo.id}/image`, alt: photo.description || photo.name }))));
   box.addEventListener('close', () => { open = false; box.remove(); });
   document.body.append(box);
@@ -2548,6 +2606,8 @@ function askClaude(photo, first) {
 }
 
 // ---- photo details --------------------------------------------------------
+
+const enlarge = (photo) => (isVideo(photo) ? button('Play', () => playVideo(photo.id), 'link') : button('Enlarge', () => showBig(photo.id), 'link'));
 
 function renderDetails() {
   const pane = $('.right'), photo = state.photo, top = pane.scrollTop;
@@ -2566,9 +2626,9 @@ function renderDetails() {
   const before = [...pane.childNodes], map = $('#satellite iframe');
   pane.append(...[
     h('.photo', {}, button('Back to photos', () => pane.classList.remove('open'), 'button.phone'),
-      withFaces(photo, h('img', { src: `/api/photos/${photo.id}/image`, ...asFile(photo), width: photo.width, height: photo.height, style: 'width: auto; height: auto', alt: photo.description || photo.name })),
-      h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), photo.deleted && button('Enlarge', () => showBig(photo.id), 'link')),
-      !photo.deleted && h('.row', { style: 'gap: 0 18px' }, button('Enlarge', () => showBig(photo.id), 'link'), isOwner() && button('Ask Claude', () => askClaude(photo), 'link', { title: 'Ask Claude something about this photo' }), !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'), boxesButton(photo, 'link'), h('a.link', { href: `/api/photos/${photo.id}/file`, download: photo.name }, 'Download Full Quality'))),
+      (isVideo(photo) ? (_, image) => h('.film', {}, image, h('button.play', { type: 'button', title: 'Play', 'aria-label': 'Play this video', onclick: () => playVideo(photo.id) }, '▶')) : withFaces)(photo, h('img', { src: `/api/photos/${photo.id}/image`, ...asFile(photo), width: photo.width, height: photo.height, style: 'width: auto; height: auto', alt: photo.description || photo.name })),
+      h('.spread', { style: 'margin-top: 10px' }, h('strong.wrap', {}, photo.name), photo.deleted && enlarge(photo)),
+      !photo.deleted && h('.row', { style: 'gap: 0 18px' }, enlarge(photo), isOwner() && button('Ask Claude', () => askClaude(photo), 'link', { title: 'Ask Claude something about this photo' }), !inAllPhotos() && button('Show in all photos', () => showInAll(photo.id), 'link'), state.library.similar && button('Find similar photos', () => attempt(() => findSimilar(photo.id)), 'link'), boxesButton(photo, 'link'), h('a.link', { href: `/api/photos/${photo.id}/file`, download: photo.name }, 'Download Full Quality'))),
     ...(photo.deleted ? [problems, deletedSection(photo)].filter(Boolean) : [
     h('.fields', {}, fileSection(photo), problems, isOwner() && pending.length > 0 && reviewSection(photo, pending), h('.column', {}, dateSection(photo, pending), momentSection(photo, pending), peopleSection(photo, pending)), placeSection(photo, pending), h('.column', {}, descriptionSection(photo, pending), talkSection('photo', photo)), isOwner() && h('.column', {}, sourceSection(photo), deleteSection(photo)))])]);
   // A map of the same spot moves along, where the browser can do that, so that it does not load again after every change.
@@ -2635,7 +2695,7 @@ function dateSection(photo, pending) {
     isOwner() && button('Find date', () => askClaude(photo, WHEN), 'link', { title: 'Ask Claude when this photo was taken' }))),
     h('p.value', {}, photo.date_label || 'No date yet'),
     waitingFor(photo, pending, 'date', (s) => s.label),
-    editing && editor.node, editing && h('.row', {}, button('Save to photo', save, 'button.primary'), button('Cancel', () => edit(null)),
+    editing && editor.node, editing && h('.row', {}, button(`Save to ${kindOf(photo)}`, save, 'button.primary'), button('Cancel', () => edit(null)),
       isOwner() && photo.date && button('Remove date', () => act(() => api('POST', '/photos/change', { ids: [photo.id], clear_date: true }), 'The date was removed.'), 'button.danger')));
 }
 
@@ -3068,8 +3128,8 @@ function peopleSection(photo, pending) {
       unnamed.filter((f) => f !== chosen).map((f) => h('span.person.unnamed', { 'data-face': f.id }, faceImage(f.id), button(f.guess ? `${f.guess}?` : 'Who is this?', () => edit({ face: f.id }), ''), f.guess && yesOrNo(f, false)))),
     photo.people.includes(state.edit?.who) && personCard(photo, state.edit.who), mayFamily() && !state.edit?.who && !chosen && moreAboutThem(photo), chosen && faceForm(chosen, { cancel: () => edit(null) }),
     waitingFor(photo, pending, 'person', (s) => s.label, true), waitingFor(photo, pending, 'age', (s) => s.label, true),
-    !photo.people.length && !photo.faces.length && h('p.muted', {}, 'No faces found in this photo.'),
-    isOwner() && state.library.finder && !photo.deleted && button('Draw a frame around a missing face', drawInBig, 'link', { style: 'align-self: flex-start' }));
+    !photo.people.length && !photo.faces.length && h('p.muted', {}, isVideo(photo) ? 'Faces are not looked for in videos.' : 'No faces found in this photo.'),
+    isOwner() && state.library.finder && !photo.deleted && !isVideo(photo) && button('Draw a frame around a missing face', drawInBig, 'link', { style: 'align-self: flex-start' }));
 }
 
 function descriptionSection(photo, pending) {
@@ -3078,7 +3138,7 @@ function descriptionSection(photo, pending) {
   const save = () => (isOwner() ? act(() => api('POST', '/photos/change', { ids: [photo.id], description: input.value }), 'Description saved.')
     : act(() => api('POST', `/photos/${photo.id}/suggestions/description`, { value: input.value }), SAVED));
   return h('section' + (editing ? '.editing' : ''), {}, h('.spread', {}, h('h3', {}, 'Description'), !editing && maySuggest() && button(photo.description ? 'Edit' : 'Add', () => { edit({ description: true }); $('#description').focus(); }, 'link')),
-    editing ? h('.stack', {}, labelled(isOwner() ? 'Written into the photo' : 'Written into the photo once the owner approves', input), h('.row', {}, button('Save to photo', save, 'button.primary'), button('Cancel', () => edit(null))))
+    editing ? h('.stack', {}, labelled(isOwner() ? `Written into the ${kindOf(photo)}` : `Written into the ${kindOf(photo)} once the owner approves`, input), h('.row', {}, button(`Save to ${kindOf(photo)}`, save, 'button.primary'), button('Cancel', () => edit(null))))
       : h('p.wrap.written' + (photo.description ? '' : '.muted'), {}, photo.description || 'No description yet'),
     waitingFor(photo, pending, 'description', (s) => `“${s.label}”`));
 }
@@ -3274,7 +3334,7 @@ function albumDetails(album) {
 function fileSection(photo) {
   const at = (seconds) => new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   const megabytes = photo.bytes / 1e6, digits = megabytes < 1 ? 2 : 1;
-  const facts = [['Image size', `${photo.width} × ${photo.height} pixels`], photo.bytes !== null && ['File size', `${megabytes.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })} MB`],
+  const facts = [isVideo(photo) && photo.seconds > 0 && ['Length', lengthText(photo.seconds)], [isVideo(photo) ? 'Picture size' : 'Image size', `${photo.width} × ${photo.height} pixels`], photo.bytes !== null && ['File size', `${megabytes.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })} MB`],
     ['Added', at(photo.added_at)], ['Modified', at(photo.modified_at)], isOwner() && [photo.moved ? 'Imported as' : 'Original', photo.original, photo.moved ? 'It was moved in from the import folder' : 'This file is never changed'], ['Modified', `${photo.folder}/${photo.name}`, photo.moved ? 'The file that PhotoCollab changes' : 'The copy that PhotoCollab changes']].filter(Boolean);
   return h('section.file', {}, h('h3', {}, 'File'), h('dl.facts', {}, facts.map(([name, value, about]) => [h('dt', {}, name), h('dd', { title: about }, value)])));
 }
@@ -3285,7 +3345,7 @@ function sourceSection(photo) {
     h('label.grow', {}, 'Added to the filename', source), h('button.button', { type: 'submit' }, 'Save')));
 }
 
-const deleteSection = (photo) => h('section', {}, button('Delete photo', () => deleteDialog(1, () => deleteOne(photo)), 'button.danger', { style: 'align-self: flex-start' }));
+const deleteSection = (photo) => h('section', {}, button(`Delete ${kindOf(photo)}`, () => deleteDialog(1, () => deleteOne(photo)), 'button.danger', { style: 'align-self: flex-start' }));
 
 // ---- dialogs --------------------------------------------------------------
 
@@ -3802,7 +3862,7 @@ function tasks() {
     if (job) list.push({ name, now: name, job, turns: true, part: all ? Math.max(0, 1 - job.left / all) : 1, detail: [`${(all - job.left).toLocaleString()} of ${plural(all, 'photo')} done`, runsOn(job.processor)] });
   }
   if (writer.left || writer.running || writer.total || writer.error) {
-    list.push({ name: 'Writing people into photos', now: 'Writing people into photos', job: writer, part: writer.running ? writer.done / writer.total : writer.left ? 0 : 1,
+    list.push({ name: 'Writing details into files', now: 'Writing details into files', job: writer, part: writer.running ? writer.done / writer.total : writer.left ? 0 : 1,
       detail: [(writer.running || !writer.left) && `${(writer.done - writer.problems).toLocaleString()} of ${plural(writer.total, 'photo')} written`, writer.problems > 0 && `${plural(writer.problems, 'file')} could not be written`] });
   }
   for (const task of list) task.state = task.job.error ? 'Stopped' : task.job.running ? 'Working' : task.part < 1 ? 'Waiting' : 'Done';

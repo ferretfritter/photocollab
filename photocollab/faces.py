@@ -335,7 +335,7 @@ class FaceFinder(Job):
         self.engine = self.engine or Engine(self.config.models)
         self.status["processor"] = self.engine.processor
 
-    WAITING = "FROM photos WHERE id NOT IN (SELECT photo_id FROM face_scans) AND id NOT IN (SELECT photo_id FROM deleted)"
+    WAITING = "FROM photos WHERE seconds IS NULL AND id NOT IN (SELECT photo_id FROM face_scans) AND id NOT IN (SELECT photo_id FROM deleted)"
 
     def left(self, con) -> int:
         return con.execute(f"SELECT count(*) {self.WAITING}").fetchone()[0]

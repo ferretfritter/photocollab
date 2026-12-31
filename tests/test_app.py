@@ -1117,8 +1117,8 @@ def test_death_dates(site):
     set_died = lambda died, client=site.owner: client.put(f"/api/people/{mary}/died", json={"died": died})
     set_born(site, "Mary", BORN)
     assert "before the birth date" in set_died({"k": "year", "y": 1949}).json()["detail"]
-    assert "death date is in the future" in set_died({"k": "day", "y": datetime.now().year, "m": 12, "d": 31}).json()["detail"] \
-        or datetime.now().strftime("%m%d") == "1231"
+    assert datetime.now().strftime("%m%d") == "1231" \
+        or "death date is in the future" in set_died({"k": "day", "y": datetime.now().year, "m": 12, "d": 31}).json()["detail"]
     assert set_died({"k": "year", "y": 1977}).status_code == 200
     assert person(site.owner, "Mary")["died_label"] == "1977"
     assert set_born(site, "Mary", {"k": "year", "y": 1978}).status_code == 400

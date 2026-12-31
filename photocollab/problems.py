@@ -16,13 +16,17 @@ LONGEST = 4000  # how much of an error is kept
 KINDS = {"copy": "Not copied", "import": "Not moved in from the import folder", "look": "Not looked at", "folder": "Folder not opened",
          "read": "Date, place and people in the file not read", "picture": "Could not be shown",
          "faces": "Not searched for faces", "contents": "Not included in search by what photos show",
-         "write": "People not written into the file", "task": "Not changed", "change": "Not changed"}
+         "write": "Details not written into the file", "task": "Not changed", "change": "Not changed"}
 
 AGAIN = "PhotoCollab tries again when you press Try again, and each time it starts."
 # Signs in an error, what they mean, and what the owner can do about it.
 SIGNS = (
     ("cannot identify image", "The file is damaged or is not really a photo.",
      "Open the original on your computer. If it does not open there either, replace it with a good copy. " + AGAIN),
+    ("cannot identify video", "The file is damaged or is not really a video.",
+     "Open the original on your computer. If it does not play there either, replace it with a good copy. " + AGAIN),
+    ("cannot read the pictures", "The video is damaged, or was recorded in a way that PhotoCollab does not know.",
+     "Open the original on your computer. If it plays there, save it again as an MP4 with H.264 and use that copy. " + AGAIN),
     ("truncated", "The file is damaged: its end is missing.",
      "It was probably not copied completely. Copy the original to the photo folder again. " + AGAIN),
     ("broken data stream", "The file is damaged.", "Replace the original with a good copy. " + AGAIN),

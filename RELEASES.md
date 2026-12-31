@@ -2,6 +2,24 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.73 (2026-12-31)
+
+### New
+- **Videos: MP4 and M4V.** They are copied in from the photo folder and moved in from the import folder like photos, and are shown
+  between them with a play mark and their length. Click **Play** to watch one in the page, also from anywhere in it.
+- Videos can have comments, a date, a place and a description, and can be put in albums and events and be downloaded, by the same
+  people and with the same approval as photos. Dates, places and descriptions are written into PhotoCollab's copy of the video.
+- **Videos that are in your photo folder already are copied in after this update**, which can take a lot of room. PhotoCollab cannot
+  leave them out, so move those you do not want elsewhere before you update.
+
+### Good to know
+- PhotoCollab does not convert videos. If a browser cannot play one, such as some HEVC videos, it says so and offers the download.
+- Faces are not looked for in videos, so people cannot be named in them yet.
+- The day that a tape was copied to a file is not used as its date. The day that a phone or camera recorded a video is.
+
+### Changed
+- "Writing people into photos" is now called "Writing details into files", because it also writes into videos.
+
 ## 0.9.72 (2026-12-29)
 
 ### Changed

@@ -4,7 +4,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import dates, maps, places
+from . import dates, maps, places, videos
 
 APPROXIMATE = "Approximate date: "  # keyword that keeps the wording of an inexact date
 SIDECAR_ONLY = {".bmp"}  # ExifTool cannot write these, so their metadata goes beside them
@@ -31,7 +31,10 @@ def read(paths: list[Path]) -> dict[str, dict]:
     out = _run(["-json", "-struct", "-fast", "-EXIF:DateTimeOriginal", "-XMP-dc:Description", "-EXIF:ImageDescription",
                 "-XMP-iptcExt:PersonInImage", "-XMP-iptcExt:PersonInImageWDetails",
                 "-XMP-mwg-rs:RegionInfo", "-GPSLatitude#", "-GPSLongitude#", "-Location", "-Sub-location", "-City",
-                "-State", "-Province-State", "-Country", "-Country-PrimaryLocationName", *map(str, paths)], timeout=600)
+                "-State", "-Province-State", "-Country", "-Country-PrimaryLocationName",
+                # For videos, which can have these from a phone or camera.
+                "-Duration#", "-Keys:Description", "-ItemList:Description", "-CreationDate", "-Keys:Make", "-Keys:Model", "-UserData:Make", "-UserData:Model",
+                *map(str, paths)], timeout=600)
     return {row["SourceFile"]: row for row in json.loads(out or "[]")}
 
 
@@ -185,10 +188,23 @@ def sidecar(path: Path) -> Path:
     return path.with_name(path.name + ".xmp")
 
 
-def without_notes(path: Path) -> None:
+def patience(path: Path) -> int:
+    """The seconds that writing into a file may take. The whole file is made again, and videos can be very large."""
+    return 120 + path.stat().st_size // 10_000_000
+
+
+def differs(path: Path, contents: dict) -> dict:
+    """What `write` has to know to bring a video up to date: whether its file has a date that is not there any more, and
+    whether it has another place."""
+    tags = read([path]).get(str(path), {})
+    return {"clear_date": not contents["date"] and bool(json.loads(_run(["-json", "-XMP-exif:DateTimeOriginal", str(path)]))[0].get("DateTimeOriginal")),
+            "moved": location(tags) != contents["place"]}
+
+
+def without_notes(path: Path, timeout: int = 120) -> None:
     """Take what is known about people besides their names out of a file."""
-    done = subprocess.run(["exiftool", "-m", "-charset", "filename=utf8", "-overwrite_original", "-XMP-iptcExt:PersonInImageWDetails=",
-                           str(path)], capture_output=True, text=True, timeout=120)
+    done = subprocess.run(["exiftool", "-m", "-api", "LargeFileSupport=1", "-charset", "filename=utf8", "-overwrite_original",
+                           "-XMP-iptcExt:PersonInImageWDetails=", str(path)], capture_output=True, text=True, timeout=timeout)
     if done.returncode:
         raise MetadataError(done.stderr.strip() or "ExifTool could not write the photo")
 
@@ -224,7 +240,10 @@ def write(path: Path, date: dict | None, people: list[str], description: str, so
     boxes = region_info(faces, size, regions or {}, orientation)
     args.append(f"-XMP-mwg-rs:RegionInfo={_struct(boxes) if boxes else ''}")
     args += [f"-XMP-dc:Subject={word}" for word in keywords] or ["-XMP-dc:Subject="]
-    exif = not beside and path.suffix.lower() != ".gif"
+    video = videos.is_video(path)
+    exif = not beside and not video and path.suffix.lower() != ".gif"
+    if video:
+        args.append(f"-Keys:Description={description}")
     if exif:
         args.append(f"-EXIF:ImageDescription={description}")
     if date or clear_date:
@@ -233,10 +252,15 @@ def write(path: Path, date: dict | None, people: list[str], description: str, so
         args.append(f"-XMP-exif:DateTimeOriginal={when}")
         if exif:
             args.append(f"-EXIF:DateTimeOriginal={when}")
+        if video:  # programs change this one to the time of their own place, and with noon it stays the same day
+            args.append(f"-Keys:CreationDate={when if not when or date.get('t') else when[:11] + '12:00:00'}")
     if moved or beside:
-        args += _location_args(place, exif, beside)
+        args += _location_args(place, exif, beside or video)
+        if video:
+            pin = f"{place['lat']}, {place['lon']}" if place and place["lat"] is not None else ""
+            args += ["-ItemList:GPSCoordinates=", f"-Keys:GPSCoordinates={pin}", f"-UserData:GPSCoordinates={pin}"]
     options = [] if beside else ["-overwrite_original"]
-    done = subprocess.run(["exiftool", "-m", "-charset", "filename=utf8", "-charset", "exif=utf8",
-                           *options, *args, str(target)], capture_output=True, text=True, timeout=120)
+    done = subprocess.run(["exiftool", "-m", "-api", "LargeFileSupport=1", "-charset", "filename=utf8", "-charset", "exif=utf8",
+                           *options, *args, str(target)], capture_output=True, text=True, timeout=patience(path))
     if done.returncode:
         raise MetadataError(done.stderr.strip() or "ExifTool could not write the photo")

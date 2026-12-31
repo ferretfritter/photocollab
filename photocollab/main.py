@@ -457,7 +457,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     app.add_middleware(protected)
     # Text gets three to ten times smaller. Pictures would not, and downloads have to be able to go on after a break.
-    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5, exclude_content_types=("image/*", "application/octet-stream"))
+    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5, exclude_content_types=("image/*", "video/*", "application/octet-stream"))
 
     # ---- who is asking ---------------------------------------------------
 
@@ -932,7 +932,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                     where += " AND p.id IN (SELECT photo_id FROM hinted)"
             total = con.execute(f"SELECT count(*) FROM photos p WHERE {where}", args).fetchone()[0]
             rows = con.execute(
-                "SELECT p.id, p.name, p.original, p.width, p.height, p.date, p.date_label, p.year, (SELECT count(*) FROM suggestions s"
+                "SELECT p.id, p.name, p.original, p.width, p.height, p.seconds, p.date, p.date_label, p.year, (SELECT count(*) FROM suggestions s"
                 f" WHERE s.photo_id = p.id AND s.status = 'pending') AS pending, (SELECT count(*) FROM comments c WHERE c.photo_id = p.id AND {comments.new('photo', user['id'])})"
                 f" AS new FROM photos p WHERE {where}"
                 f" ORDER BY {order} LIMIT ? OFFSET ?", [*args, *order_args, max(1, min(limit, 500)), max(0, offset)])
@@ -1111,7 +1111,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         is_owner = user["role"] == "owner"
         with seen_by(user) as con:
             row = find(con, user, photo_id, deleted=True)
-            result = {key: row[key] for key in ("id", "name", "width", "height", "date_label", "source", "description",
+            result = {key: row[key] for key in ("id", "name", "width", "height", "seconds", "date_label", "source", "description",
                                                 "added_at", "modified_at")}
             result["date"] = json.loads(row["date"]) if row["date"] else None
             if result["date"] and not is_owner:  # these days would give away a birthday
@@ -1239,6 +1239,29 @@ def create_app(config: Config | None = None) -> FastAPI:
             with db.write():  # only for the history
                 pass
         return FileResponse(file, filename=row["name"], headers={"Cache-Control": "private, max-age=600" if v else "private, no-cache"})
+
+    @app.get("/api/photos/{photo_id}/video")
+    def play(photo_id: int, user=Depends(signed_in)):
+        """A video to watch in the page, which asks for it in parts. The same file as in `download`."""
+        with db.read() as con:
+            row = find(con, user, photo_id, deleted=True)
+        if row["seconds"] is None:
+            raise HTTPException(404, "That is not a video.")
+        for path in (row["path"], None):
+            try:
+                if not path:  # it was filed under another date just now
+                    with db.read() as con:
+                        path = find(con, user, photo_id, deleted=True)["path"]
+                file = config.library / path if user["role"] == "owner" else library.file_to_give(photo_id, path)
+                # Browsers know both kinds by this name.
+                return FileResponse(file, media_type="video/mp4", headers={"Cache-Control": "private, no-cache"}, stat_result=file.stat())
+            except FileNotFoundError:
+                pass
+        raise HTTPException(404, "The video's file is missing.")
+
+    def without_faces(photo) -> None:
+        if photo["seconds"] is not None:
+            raise Refused("Faces can only be marked in photos, not in videos.")
 
     # ---- faces -----------------------------------------------------------
 
@@ -1447,6 +1470,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         """Add a face that was not found, in a box that the owner drew. It is not recognized yet, so that this is quick."""
         with db.read() as con:
             photo = find(con, user, photo_id)
+        without_faces(photo)
         w, h = min(box.w, 1 - box.x), min(box.h, 1 - box.y)
         if min(w * photo["width"], h * photo["height"]) < 10:
             raise Refused("That frame is too small.")
@@ -1466,7 +1490,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         """Look for faces in one photo again, harder than before."""
         shown = "SELECT id FROM faces WHERE photo_id = ? AND NOT hidden"
         with db.read() as con:
-            find(con, user, photo_id)
+            without_faces(find(con, user, photo_id))
             before = {row[0] for row in con.execute(shown, (photo_id,))}
         finder.find_more(photo_id)
         with db.read() as con:

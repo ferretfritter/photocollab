@@ -88,9 +88,9 @@ def test_photos_that_are_not_taken_in_are_put_aside(site, drop):
     for name in ("one.jpg", "box/one.jpg"):
         (drop / name).parent.mkdir(exist_ok=True)
         shutil.copy(twin, drop / name)
-    (drop / "film.mp4").write_bytes(b"x")
+    (drop / "film.avi").write_bytes(b"x")
     now = look(site)
-    assert left(drop) == ["Not imported/Already in PhotoCollab/box/one.jpg", "Not imported/Already in PhotoCollab/one.jpg", "film.mp4"]
+    assert left(drop) == ["Not imported/Already in PhotoCollab/box/one.jpg", "Not imported/Already in PhotoCollab/one.jpg", "film.avi"]
     assert now["all"] == 5 and now["inbox"]["moved"] == 0
     shutil.copy(twin, drop / "one.jpg")
     look(site)
