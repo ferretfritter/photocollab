@@ -797,7 +797,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                      | {"pin": places.pin_label(spot), "central": bool(places.town_at(spot))} for spot in used_places(con, user)]
             result = {"albums": albums, "people": people, "relatives": others, "years": years, "places": spots, "all": count(),
                       "lookup": bool(lookup.service), "map": pin_map,
-                      "undated": count("p.date IS NULL"), "similar": config.find_contents,
+                      "undated": count("p.date IS NULL"), "videos": count("p.seconds IS NOT NULL"), "similar": config.find_contents,
                       "unnamed": count(f"p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"), "review": count(PENDING) + (len(review.albums(con)) + len(waits) + len(imports.waiting(con, user["id"])) + len(timeline.to_review(con)) if is_owner else 0),
                       "timeline": con.execute(f"SELECT count(*) FROM events WHERE {timeline.shown_to(user, visible(user, 'photo_id')[0])}",
                                               [] if is_owner else args).fetchone()[0],
@@ -895,7 +895,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         elif view == "unnamed":  # photos with faces to name, or with `guesses` only those with a suggested name
             where = f"{where} AND p.id IN (SELECT photo_id FROM faces WHERE {to_name(user)})"
         else:
-            extra = {"all": "1", "review": PENDING, "comments": TALKED, "undated": "p.date IS NULL", "placeless": "p.location IS NULL",
+            extra = {"all": "1", "review": PENDING, "comments": TALKED, "undated": "p.date IS NULL", "videos": "p.seconds IS NOT NULL", "placeless": "p.location IS NULL",
                      "album": f"p.id IN (SELECT photo_id FROM album_photos JOIN albums ON albums.id = album_id WHERE album_id = ? AND {listed(user)})",
                      "year": "p.year = ?",
                      "decade": "p.year / 10 = ? / 10",  # 1960 for the 1960s

@@ -2,6 +2,12 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.74 (2026-12-31)
+
+### New
+- **Videos in the left pane.** It shows only your videos, with how many there are. They also stay in All photos, between the photos
+  of the same time. Users see the videos that are shared with them there.
+
 ## 0.9.73 (2026-12-31)
 
 ### New

@@ -65,6 +65,10 @@ def test_copied_in_and_shown(site, film):
     assert detail(site.owner, site.first)["seconds"] is None
     listed = {p["id"]: p["seconds"] for p in site.owner.get("/api/photos").json()["photos"]}
     assert round(listed[film]) == 3 and listed[site.first] is None
+    assert [p["id"] for p in site.carol.get("/api/photos?view=videos").json()["photos"]] == [film]
+    site.owner.patch(f"/api/albums/{site.album}", json={"users": [site.users["Carol"]]})
+    assert [client.get("/api/library").json()["videos"] for client in (site.owner, site.carol, site.ray)] == [1, 1, 0]
+    assert site.ray.get("/api/photos?view=videos").json()["photos"] == []
     for size in ("thumb", "medium", "large"):
         assert site.carol.get(f"/api/photos/{film}/image?size={size}").headers["content-type"] == "image/webp"
     assert "5 photos" not in site.app.state.library.status["note"] and "1 video in" in site.app.state.library.status["note"]
