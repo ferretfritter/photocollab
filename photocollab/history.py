@@ -33,7 +33,7 @@ ACTIONS = {
     "change_photos": "Changed photos", "change_many": "Changed many photos", "undo": "Undid a change", "undo_action": "Undid something in the history",
     "tend_task": "Undid, stopped, tried again or closed a change of many photos",
     "delete_photos": "Deleted photos", "restore_photos": "Restored photos", "erase_photos": "Deleted photos for good",
-    "download": "Downloaded a photo",
+    "download": "Downloaded a photo", "download_many": "Downloaded several files",
     "name_face": "Named a face", "unname_face": "Took the name off a face", "reject_name": "Said who a face is not",
     "unreject_name": "Took back who a face is not", "clear_guesses": "Cleared the suggested names",
     "suggest_again": "Let names be suggested again", "hide_face": "Left a face without a name", "show_faces": "Brought back faces",
@@ -53,7 +53,7 @@ ACTIONS = {
     "event_done": "Answered a possible event", "event_again": "Took back the answer to a possible event",
     "find_location": "Asked Claude where a photo was taken", "ask_claude": "Asked Claude about a photo", "scan": "Looked for new photos", "retry": "Tried failed files again"}
 # These requests only work something out or remember what was read, and change nothing for others.
-QUESTIONS = {"would_be", "find_address", "comments_seen", "read_messages", "look_at_reset", "test_mail", "open_tree", "plan_import"}
+QUESTIONS = {"would_be", "find_address", "comments_seen", "read_messages", "look_at_reset", "test_mail", "open_tree", "plan_import", "prepare_download"}
 # What the app does by itself.
 BY_ITSELF = {"import": "Copied or moved in photos and read their files", "faces": "Found and recognized faces", "app": "Something else"}
 

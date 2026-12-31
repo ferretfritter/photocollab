@@ -17,6 +17,28 @@ The newest release is first. The version that is running is shown at the bottom 
   PhotoCollab keeps them in a small `.xmp` file beside its copy of the video.
 - **MKV files that are in your photo folder already are copied in after this update.**
 
+## 0.9.76 (2026-12-31)
+
+### New
+- **Download several photos and videos at once.** Select them and choose **Download Full Quality** in the details. They are saved
+  together in one zip file, each in full quality with its approved details. For one photo it is just the file.
+
+### Changed
+- **Everyone can select photos now**, because everyone can download those they see. Before, that needed permission to suggest
+  changes or to make albums.
+
+### Fixed
+- Users could not download a BMP photo of someone with notes.
+
+## 0.9.75 (2026-12-31)
+
+### New
+- **Ask for a new password at their next sign-in.** The owner can tick this for each user, under **Users** in the settings, and
+  also while adding a user or setting a new password for one. The user signs in with the password they have, and then has to
+  choose another one before they see anything. It is off until you tick it.
+- Where someone is signed in already, they stay signed in and are asked after they sign out. To ask sooner, set a new password
+  for them with the box ticked, which signs them out everywhere.
+
 ## 0.9.74 (2026-12-31)
 
 ### New

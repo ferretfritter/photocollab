@@ -9,10 +9,12 @@ import shutil
 import subprocess
 import threading
 import time
+import uuid
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import BinaryIO
 
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
@@ -812,12 +814,7 @@ class Library:
         """The photo's file for someone who is not the owner: without the notes about people, which only the owner sees.
         All else is the same, and the photo itself is not touched."""
         file = self.config.library / path
-        if file.suffix.lower() in metadata.SIDECAR_ONLY:  # what we know is never in these files themselves
-            return file
-        with self.db.read() as con:
-            noted = any(person["description"] or person["links"] for person in self.details_of(con, photo_id))
-            written = con.execute("SELECT NOT unwritten FROM photos WHERE id = ?", (photo_id,)).fetchone()
-        if not noted and written and written[0]:
+        if not self._may_have_notes(photo_id, file):
             return file
         target = self._cache_path(photo_id, "given").with_suffix(file.suffix)
         with self.writing[photo_id]:  # a browser asks for several parts of a video at once
@@ -832,6 +829,29 @@ class Library:
                 finally:
                     partial.unlink(missing_ok=True)
         return target
+
+    def _may_have_notes(self, photo_id: int, file: Path) -> bool:
+        if file.suffix.lower() in metadata.SIDECAR_ONLY:  # they are in the file beside it, which is not given
+            return False
+        with self.db.read() as con:
+            noted = any(person["description"] or person["links"] for person in self.details_of(con, photo_id))
+            written = con.execute("SELECT NOT unwritten FROM photos WHERE id = ?", (photo_id,)).fetchone()
+        return noted or not written or not written[0]
+
+    def open_to_give(self, photo_id: int, path: str, notes: bool) -> BinaryIO:
+        """The photo's file, opened to be sent with others. Without `notes` it is the same as in `file_to_give`, but no
+        copy is kept, because those of thousands of photos would take a lot of room."""
+        file = self.config.library / path
+        if notes or not self._may_have_notes(photo_id, file):
+            return file.open("rb")
+        copy = self._cache_path(photo_id, "given").with_name(f"{photo_id}-given-{uuid.uuid4().hex}.tmp")
+        try:
+            shutil.copyfile(file, copy)
+            metadata.without_notes(copy, metadata.patience(file))
+            shutil.copystat(file, copy)
+            return copy.open("rb")  # it can still be read after its name is gone
+        finally:
+            copy.unlink(missing_ok=True)
 
     def write_file(self, photo_id: int) -> None:
         """Bring the file of a photo marked `unwritten` up to date. The slow part is done without keeping others from

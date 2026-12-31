@@ -14,14 +14,14 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, backup, chats, combine, comments, dates, gedcom, history, imports, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, storage, timeline, tree, undoing, videos
+from . import __version__, addresses, auth, background, backup, bundle, chats, combine, comments, dates, gedcom, history, imports, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, storage, timeline, tree, undoing, videos
 from .claude import Claude
 from .config import Config
 from .contents import ContentFinder
@@ -57,6 +57,14 @@ class Credentials(BaseModel):
     password: str = Field(max_length=200)
 
 
+class SignIn(Credentials):
+    new: str | None = Field(None, max_length=200)  # the password they choose, if the owner asked for a new one
+
+
+class NewUser(Credentials):
+    renew_password: bool = False
+
+
 class PasswordChange(BaseModel):
     current: str = Field(max_length=200)
     new: str = Field(max_length=200)
@@ -87,6 +95,7 @@ class NewPassword(ResetToken):
 
 class UserChange(Profile):
     password: str | None = Field(None, max_length=200)
+    renew_password: bool | None = None
     active: bool | None = None
     can_suggest: bool | None = None
     can_comment: bool | None = None
@@ -459,7 +468,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     app.add_middleware(protected)
     # Text gets three to ten times smaller. Pictures would not, and downloads have to be able to go on after a break.
-    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5, exclude_content_types=("image/*", "video/*", "application/octet-stream"))
+    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5, exclude_content_types=("image/*", "video/*", "application/octet-stream", "application/zip"))
 
     # ---- who is asking ---------------------------------------------------
 
@@ -558,7 +567,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             sign_in(request, response, con, user_id)
 
     @app.post("/api/login")
-    def login(body: Credentials, request: Request, response: Response):
+    def login(body: SignIn, request: Request, response: Response):
         name = body.username.strip().lower()
         address = f"{request.client.host if request.client else ''} {name}"
         if by_address.blocked(address) or by_name.blocked(name):
@@ -570,8 +579,19 @@ def create_app(config: Config | None = None) -> FastAPI:
             by_name.failed(name)
             raise HTTPException(401, "That username and password do not match.")
         by_address.clear(address)
+        if body.new is None and user["renew_password"]:
+            return {"choose_password": True}  # they are not signed in before they have
+        if body.new is not None and body.new == body.password:
+            raise Refused("Choose a password that is not the one you have now.")
+        password = new_password(body.new) if body.new is not None else None
         history.by(user["id"])
         with db.write() as con:
+            if password:
+                if not con.execute("UPDATE users SET password = ?, renew_password = 0 WHERE id = ? AND active AND password = ?",
+                                   (password, user["id"], user["password"])).rowcount:
+                    raise HTTPException(401, "Your account was changed just now. Sign in again.")
+                con.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
+                resets.clear(con, user["id"])
             sign_in(request, response, con, user["id"])
 
     @app.post("/api/forgot")
@@ -605,7 +625,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         with db.write() as con:
             user = reset_user(con, body.token)  # again, because a link works once
             history.by(user["id"])
-            con.execute("UPDATE users SET password = ? WHERE id = ?", (password, user["id"]))
+            con.execute("UPDATE users SET password = ?, renew_password = 0 WHERE id = ?", (password, user["id"]))
             con.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
             resets.clear(con, user["id"])
             sign_in(request, response, con, user["id"])
@@ -636,7 +656,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise Refused("The current password is not right.")
         password = new_password(body.new)
         with db.write() as con:
-            con.execute("UPDATE users SET password = ? WHERE id = ?", (password, user["id"]))
+            con.execute("UPDATE users SET password = ?, renew_password = 0 WHERE id = ?", (password, user["id"]))
             con.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
             resets.clear(con, user["id"])
             sign_in(request, response, con, user["id"])
@@ -684,18 +704,18 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.get("/api/users")
     def users(_=Depends(owner)):
         with db.read() as con:
-            return [{**profiles.details(row), "active": bool(row["active"]), "name": row["name"], "asked": row["asked"]} for row in con.execute(
+            return [{**profiles.details(row), "active": bool(row["active"]), "name": row["name"], "asked": row["asked"], "renew_password": bool(row["renew_password"])} for row in con.execute(
                 f"SELECT *, {profiles.SHOWN_NAME} AS name, (SELECT at FROM reset_asked WHERE user_id = users.id) AS asked FROM users WHERE role = 'relative'"
                 " AND deleted IS NULL ORDER BY name COLLATE NOCASE")]
 
     @app.post("/api/users")
-    def add_user(body: Credentials, _=Depends(owner)):
+    def add_user(body: NewUser, _=Depends(owner)):
         name, password = clean_name(body.username), new_password(body.password)
         with db.write() as con:
             if con.execute("SELECT 1 FROM users WHERE username = ?", (name,)).fetchone():
                 raise Refused("That username is already in use.")
-            return {"id": con.execute("INSERT INTO users (username, role, password, created_at)"
-                                      " VALUES (?, 'relative', ?, ?)", (name, password, time.time())).lastrowid}
+            return {"id": con.execute("INSERT INTO users (username, role, password, created_at, renew_password)"
+                                      " VALUES (?, 'relative', ?, ?, ?)", (name, password, time.time(), body.renew_password)).lastrowid}
 
     def find_user(con, user_id: int) -> None:
         if not con.execute("SELECT 1 FROM users WHERE id = ? AND role = 'relative' AND deleted IS NULL", (user_id,)).fetchone():
@@ -732,6 +752,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             find_user(con, user_id)
             if password:
                 con.execute("UPDATE users SET password = ? WHERE id = ?", (password, user_id))
+            if body.renew_password is not None:
+                con.execute("UPDATE users SET renew_password = ? WHERE id = ?", (body.renew_password, user_id))
             if body.active is not None:
                 con.execute("UPDATE users SET active = ? WHERE id = ?", (body.active, user_id))
             if password or body.active is not None:
@@ -1244,6 +1266,70 @@ def create_app(config: Config | None = None) -> FastAPI:
             with db.write():  # only for the history
                 pass
         return FileResponse(file, filename=row["name"], headers={"Cache-Control": "private, max-age=600" if v else "private, no-cache"})
+
+    bundles: dict[str, tuple[int, list[int], float]] = {}  # who may download which photos together, and since when
+
+    @app.post("/api/photos/download")
+    def prepare_download(body: ManyIds, user=Depends(signed_in)):
+        """An address to download several files from as one zip file. A browser only saves large files well from an
+        address, which has no room for the numbers of thousands of photos."""
+        ids = list(dict.fromkeys(body.ids))
+        where, args = visible(user)
+        with db.read() as con:
+            paths = [row[0] for row in con.execute(
+                f"SELECT p.path FROM photos p WHERE p.id IN (SELECT value FROM json_each(?)) AND {where}", (json.dumps(ids), *args))]
+        if len(paths) < len(ids):
+            raise HTTPException(404, "Some of these photos are not there any more. Reload the page and select them again.")
+        size = 0
+        for path in paths:
+            try:
+                size += (config.library / path).stat().st_size
+            except OSError:  # it is named in the zip file
+                pass
+        now = time.time()
+        for old in [key for key, (_, _, since) in bundles.copy().items() if since < now - 3600]:
+            bundles.pop(old, None)
+        key = secrets.token_urlsafe(16)
+        bundles[key] = user["id"], ids, now
+        return {"key": key, "size": size}
+
+    @app.get("/api/downloads/{key}")
+    def download_many(key: str, user=Depends(signed_in)):
+        """The files of several photos as one zip file. Each is the same as in `download`."""
+        user_id, ids, _ = bundles.get(key, (None, [], 0))
+        if user_id != user["id"]:
+            raise HTTPException(404, "This download is not there any more. Select the photos again.")
+        history.start(history.Action("download_many", {"photo_ids": ids}))
+        history.by(user["id"])
+        with db.write():  # only for the history
+            pass
+
+        def files():
+            for photo_id in ids:
+                name = f"Photo {photo_id}"
+                for last in (False, True):
+                    try:
+                        with db.read() as con:
+                            row = find(con, user, photo_id)  # again, because a large download takes a while
+                        name = row["name"]
+                        if row["unwritten"] == 1:
+                            library.write_file(photo_id)
+                            with db.read() as con:
+                                row = find(con, user, photo_id)
+                        file = library.open_to_give(photo_id, row["path"], notes=user["role"] == "owner")
+                    except Exception as error:
+                        if isinstance(error, FileNotFoundError) and not last:  # it was filed under another date just now
+                            continue
+                        if not isinstance(error, HTTPException):
+                            log.warning("Photo %s could not be put in a download: %s", photo_id, error)
+                        file = None
+                    yield name, file
+                    break
+
+        note = "These files could not be read, or are not shared with you any more:"
+        return StreamingResponse(bundle.zipped(files(), note), media_type="application/zip", headers={
+            "Content-Disposition": f'attachment; filename="PhotoCollab, {len(ids)} files.zip"', "Cache-Control": "private, no-store",
+            "X-Accel-Buffering": "no"})
 
     @app.get("/api/photos/{photo_id}/video")
     def play(photo_id: int, user=Depends(signed_in)):

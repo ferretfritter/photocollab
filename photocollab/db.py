@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
   email TEXT NOT NULL DEFAULT '', picture TEXT,
   can_suggest INTEGER NOT NULL DEFAULT 1, can_comment INTEGER NOT NULL DEFAULT 1,
   can_make_albums INTEGER NOT NULL DEFAULT 1, all_photos INTEGER NOT NULL DEFAULT 0, can_family INTEGER NOT NULL DEFAULT 1,
+  renew_password INTEGER NOT NULL DEFAULT 0, -- whether they have to choose a new one at their next sign-in
   deleted REAL); -- when the owner deleted them; see profiles.delete
 CREATE TABLE IF NOT EXISTS user_pictures (
   user_id INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE, image BLOB NOT NULL);
@@ -186,6 +187,7 @@ ADDED = {"users": {**dict.fromkeys(("first_name", "middle_name", "last_name", "e
                    "picture": "TEXT",  # changes with each new picture, so that browsers fetch it
                    **dict.fromkeys(("can_suggest", "can_comment", "can_make_albums", "can_family"), "INTEGER NOT NULL DEFAULT 1"),
                    "all_photos": "INTEGER NOT NULL DEFAULT 0",  # sees every photo, not only those in shared albums
+                   "renew_password": "INTEGER NOT NULL DEFAULT 0",
                    "deleted": "REAL",
                    "layout": "TEXT NOT NULL DEFAULT 'right'"},  # where a photo's details are: right or below
          "suggestions": {"face_id": "INTEGER REFERENCES faces ON DELETE SET NULL",
