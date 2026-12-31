@@ -380,13 +380,24 @@ function signIn(setup) {
   const submit = async (event) => {
     event.preventDefault();
     error.textContent = '';
-    try { await api('POST', setup ? '/setup' : '/login', { username: username.value, password: password.value }); await boot(); } catch (e) { error.replaceChildren(...errorText(e)); }
+    try {
+      const answer = await api('POST', setup ? '/setup' : '/login', { username: username.value, password: password.value });
+      if (answer?.choose_password) choosePassword(username.value, password.value); else await boot();
+    } catch (e) { error.replaceChildren(...errorText(e)); }
   };
   $('#root').replaceChildren(h('.signin', {}, h('form.stack', { onsubmit: submit }, h('h1', {}, logo()),
     h('p.muted', {}, setup ? 'Create the owner account. The owner approves every change and decides who sees what.' : 'Sign in to see the family photos.'),
     labelled('Username', username), passwordNode, error,
     h('button.button.primary', { type: 'submit' }, setup ? 'Create owner account' : 'Sign in'), !setup && button('Forgot password?', forgotPassword, 'link', { style: 'align-self: flex-start' }))));
   username.focus();
+}
+
+// The owner asked for a new password, so this comes between signing in and the photos.
+function choosePassword(username, password) {
+  const { input, node } = passwordBox('New password, at least 8 characters', { id: 'chosen', autocomplete: 'new-password', minLength: 8 });
+  signedOutPage('Choose a new password', async () => { await api('POST', '/login', { username, password, new: input.value }); await boot(); toast('Your new password is saved.'); }, 'Save and sign in',
+    h('p', {}, 'The owner asks you to choose a new password for the username ', h('strong.login', {}, username), '. Nobody else can see it, and you use it from now on.'), h('input', { type: 'text', autocomplete: 'username', value: username, hidden: true }), node);
+  input.focus();
 }
 
 // A page like the one for signing in, with one form.
@@ -3512,12 +3523,24 @@ function profileSettings() {
       h('input', { type: 'text', autocomplete: 'username', value: user.username, hidden: true }), current.node, next.node))];
 }
 
+// Whether someone has to choose a new password at their next sign-in.
+const renewBox = (checked, onchange) => h('label.check', {}, h('input', { type: 'checkbox', checked, onchange }), 'Ask for a new password at their next sign-in');
+
+function renewSection(user) {
+  const box = renewBox(user.renew_password, (event) => attempt(async () => {
+    const input = event.target, on = input.checked;
+    input.disabled = true;
+    try { await api('PATCH', '/users/' + user.id, { renew_password: on }); user.renew_password = on; toast(on ? `${user.username} will be asked for a new password.` : `${user.username} keeps the password they have.`); } finally { input.checked = user.renew_password; input.disabled = false; }
+  }));
+  return h('div', {}, box, h('p.small.muted', {}, 'They sign in with the password they have, and then have to choose another one. Where they are signed in already, they stay signed in until they sign out.'));
+}
+
 // What someone signs in with. The password itself is not kept, only a scrambled form that cannot be turned back.
 const signInSection = (user, redraw) => h('.stack.signs-in', {}, h('h3', {}, 'Signing in'),
   h('dl.facts', {}, h('dt', {}, 'Username'), h('dd.login', {}, h('strong', {}, user.username)), h('dt', {}, 'Password'), h('dd', {}, h('span.muted', {}, 'Nobody can look it up, not even you. If they forgot it, send them a reset link or set a new one.'))),
   user.asked && h('.asked-reset', {}, h('p', { role: 'status' }, `Someone asked for a new password for this account on ${new Date(user.asked * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}. If it was them, send them a reset link. If not, ignore it.`),
     button('Ignore', () => attempt(async () => { await api('DELETE', `/users/${user.id}/reset`); await afterReset(redraw); }))),
-  h('.row', {}, user.active && button('Create reset link', () => attempt(() => resetLink(user, redraw)), user.asked ? 'button.primary' : 'button'), button('Set a new password', () => newPasswordDialog(user, redraw))));
+  h('.row', {}, user.active && button('Create reset link', () => attempt(() => resetLink(user, redraw)), user.asked ? 'button.primary' : 'button'), button('Set a new password', () => newPasswordDialog(user, redraw))), renewSection(user));
 
 async function afterReset(redraw) {
   await countNew();
@@ -3535,11 +3558,11 @@ async function resetLink(user, redraw) {
 }
 
 function newPasswordDialog(user, redraw) {
-  const { input, node } = newPasswordBox('New password, at least 8 characters', { id: 'answer' }), error = h('p.error', { role: 'alert' });
+  const { input, node } = newPasswordBox('New password, at least 8 characters', { id: 'answer' }), error = h('p.error', { role: 'alert' }), renew = renewBox(user.renew_password);
   const box = dialog('New password', h('form.stack', { onsubmit: async (event) => {
     event.preventDefault();
-    try { await api('PATCH', '/users/' + user.id, { password: input.value }); box.close(); toast(`${user.username} has a new password.`); await afterReset(redraw); } catch (x) { error.textContent = x.message; }
-  } }, h('p', {}, 'For the username ', h('strong.login', {}, user.username), '. They are signed out everywhere, and sign in again with this password.'), node, error, h('.row', {}, h('button.button.primary', { type: 'submit' }, 'Save password'))));
+    try { await api('PATCH', '/users/' + user.id, { password: input.value, renew_password: renew.firstChild.checked }); box.close(); toast(`${user.username} has a new password.`); await afterReset(redraw); } catch (x) { error.textContent = x.message; }
+  } }, h('p', {}, 'For the username ', h('strong.login', {}, user.username), '. They are signed out everywhere, and sign in again with this password.'), node, renew, error, h('.row', {}, h('button.button.primary', { type: 'submit' }, 'Save password'))));
   input.focus();
 }
 
@@ -3588,16 +3611,16 @@ async function showUsers(open) {
 }
 
 function usersSettings() {
-  const username = h('input.field', { id: 'new-username', autocomplete: 'off', autocapitalize: 'none', required: true, maxLength: 100 }), password = newPasswordBox('First password, at least 8 characters', { id: 'new-password' });
+  const username = h('input.field', { id: 'new-username', autocomplete: 'off', autocapitalize: 'none', required: true, maxLength: 100 }), password = newPasswordBox('First password, at least 8 characters', { id: 'new-password' }), renew = renewBox(false);
   attempt(showUsers);
   return [h('p.muted', {}, 'Each user signs in with their own username and password, and sees all photos or only the albums you share.'), h('.stack', { id: 'users' }),
     h('section.card', {}, h('h3', {}, 'Add a user'), settingsForm(async (form) => {
-      const { id } = await api('POST', '/users', { username: username.value, password: password.input.value });
+      const { id } = await api('POST', '/users', { username: username.value, password: password.input.value, renew_password: renew.firstChild.checked });
       form.reset();
       password.reset();
       await showUsers(id);
       return 'Added. Now choose above what they can see.';
-    }, 'Add user', labelled('Username', username), password.node))];
+    }, 'Add user', labelled('Username', username), password.node, renew))];
 }
 
 // Whether the graphics card is used, in one line and an explanation.

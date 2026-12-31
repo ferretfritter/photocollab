@@ -2,6 +2,15 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.75 (2026-12-31)
+
+### New
+- **Ask for a new password at their next sign-in.** The owner can tick this for each user, under **Users** in the settings, and
+  also while adding a user or setting a new password for one. The user signs in with the password they have, and then has to
+  choose another one before they see anything. It is off until you tick it.
+- Where someone is signed in already, they stay signed in and are asked after they sign out. To ask sooner, set a new password
+  for them with the box ticked, which signs them out everywhere.
+
 ## 0.9.73 (2026-12-31)
 
 ### New
