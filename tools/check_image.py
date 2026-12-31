@@ -1,15 +1,17 @@
 """Checks a finished image: docker run --rm -i -v "$PWD/tests:/app/tests:ro" IMAGE python - cpu|gpu < tools/check_image.py"""
 import ctypes
+import subprocess
 import sys
 from pathlib import Path
 
 import anthropic  # noqa: F401, to see that it is there
 import onnxruntime
 
-from photocollab import config, contents, faces, processor
+from photocollab import config, contents, faces, playing, processor
 
 folder, samples = config.Config().models, Path("/app/tests/faces")
 finder, looker = faces.Engine(folder), contents.Engine(folder)
+assert b"libx264" in subprocess.run([playing.program(), "-hide_banner", "-encoders"], capture_output=True, check=True).stdout
 assert len(finder.find(samples / "collins.jpg")) == 1
 assert looker.picture(samples / "collins.jpg") @ looker.text("an astronaut") > contents.ALIKE
 

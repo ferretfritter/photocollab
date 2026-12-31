@@ -21,7 +21,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, backup, bundle, chats, combine, comments, dates, gedcom, history, imports, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, storage, timeline, tree, undoing
+from . import __version__, addresses, auth, background, backup, bundle, chats, combine, comments, dates, gedcom, history, imports, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, storage, timeline, tree, undoing, videos
 from .claude import Claude
 from .config import Config
 from .contents import ContentFinder
@@ -30,6 +30,7 @@ from .events import LARGEST, EventFinder, box
 from .faces import FaceFinder, guesses, named_looks
 from .inbox import Inbox
 from .library import SIZES, DetailsWriter, Library, PictureMaker, Refused, clean_name, clean_source, clean_text
+from .playing import VideoPreparer
 from .tasks import WAITING, Item, Tasks
 
 log = logging.getLogger("photocollab")
@@ -358,7 +359,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     if config.find_contents:
         jobs.append(events)  # after the others, because it compares what they found
     jobs.append(enlarged)  # last, since all photos together can take a while
-    writer = DetailsWriter(db, library)
+    writer, playing = DetailsWriter(db, library), VideoPreparer(config, db, library)
     inbox = Inbox(config, db, library)
     copies = backup.Backup(config, db)
     sizes = storage.Storage(config)
@@ -393,6 +394,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         threading.Thread(target=keep_scanning, daemon=True).start()
         threading.Thread(target=background.run, args=(jobs, stopping), daemon=True).start()
         threading.Thread(target=background.run, args=([writer], stopping), daemon=True).start()
+        threading.Thread(target=background.run, args=([playing], stopping), daemon=True).start()
         threading.Thread(target=background.run, args=([tasks], stopping), daemon=True).start()
         threading.Thread(target=background.run, args=([copies], stopping), daemon=True).start()
         threading.Thread(target=background.run, args=([sizes], stopping), daemon=True).start()
@@ -402,7 +404,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     app = FastAPI(title="PhotoCollab", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, dependencies=[Depends(recorded)])
     app.state.claude, app.state.locator, app.state.pictures, app.state.enlarged, app.state.mail = claude, locator, pictures, enlarged, mail
-    app.state.storage = sizes
+    app.state.storage, app.state.playing = sizes, playing
     app.state.db, app.state.library, app.state.finder, app.state.contents, app.state.events, app.state.writer, app.state.inbox = db, library, finder, contents, events, writer, inbox
 
     @app.exception_handler(Refused)
@@ -848,6 +850,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 result["gpu_image"] = processor.made_for_gpu()
                 result["tasks"], result["tasks_error"] = tasks.shown(con), tasks.status if tasks.status["error"] else None
                 result["writer"] = {**writer.status, "left": (left := writer.left(con)), "seconds": writer.pace.left(left)}
+                result["playing"] = {**playing.status, "left": (left := playing.left(con)), "seconds": playing.pace.left(left)}
                 result["events"] = len(events.waiting(con)) if events in jobs else None
                 shown = {"pictures": pictures, "enlarged": enlarged, "finder": finder, "contents": contents}
                 left = {job: job.left(con) for job in shown.values() if job in jobs}
@@ -1141,6 +1144,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             result["location"] = describe(json.loads(row["location"])) if row["location"] else None
             result["people"] = library.people_of(con, photo_id)
             result["folder"] = row["path"].rsplit("/", 1)[0]
+            if videos.needs_copy(row["path"]):
+                result["playing"] = playing.state(con, photo_id)
             try:
                 result["bytes"] = (config.library / row["path"]).stat().st_size
             except OSError:  # it is missing, which is listed as a problem
@@ -1333,6 +1338,11 @@ def create_app(config: Config | None = None) -> FastAPI:
             row = find(con, user, photo_id, deleted=True)
         if row["seconds"] is None:
             raise HTTPException(404, "That is not a video.")
+        if videos.needs_copy(row["path"]):
+            copy = library.copy_to_play(photo_id)
+            if not copy.exists():
+                raise HTTPException(404, "This video is not ready to play yet.")
+            return FileResponse(copy, media_type="video/mp4", headers={"Cache-Control": "private, no-cache"}, stat_result=copy.stat())
         for path in (row["path"], None):
             try:
                 if not path:  # it was filed under another date just now
@@ -1344,6 +1354,17 @@ def create_app(config: Config | None = None) -> FastAPI:
             except FileNotFoundError:
                 pass
         raise HTTPException(404, "The video's file is missing.")
+
+    @app.get("/api/photos/{photo_id}/video/state")
+    def play_state(photo_id: int, user=Depends(signed_in)):
+        """Whether a video that someone has open is ready to play. If it is not, it is the next one to be made ready."""
+        with db.read() as con:
+            row = find(con, user, photo_id, deleted=True)
+            state = playing.state(con, photo_id) if row["seconds"] is not None and videos.needs_copy(row["path"]) else "ready"
+        if state == "waiting" and playing.wanted != photo_id:
+            playing.wanted = photo_id
+            playing.hurry.set()
+        return {"playing": state}
 
     def without_faces(photo) -> None:
         if photo["seconds"] is not None:
@@ -2600,7 +2621,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         library.retry_failed()
         pictures.upto = enlarged.upto = 0
         inbox.again()
-        for job in jobs:
+        for job in (*jobs, playing):
             job.hurry.set()
         threading.Thread(target=library.scan, daemon=True).start()
 

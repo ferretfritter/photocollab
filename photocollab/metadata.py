@@ -7,7 +7,7 @@ from pathlib import Path
 from . import dates, maps, places, videos
 
 APPROXIMATE = "Approximate date: "  # keyword that keeps the wording of an inexact date
-SIDECAR_ONLY = {".bmp"}  # ExifTool cannot write these, so their metadata goes beside them
+SIDECAR_ONLY = {".bmp", ".mkv"}  # ExifTool cannot write these, so their metadata goes beside them
 
 
 class MetadataError(RuntimeError):
@@ -240,7 +240,7 @@ def write(path: Path, date: dict | None, people: list[str], description: str, so
     boxes = region_info(faces, size, regions or {}, orientation)
     args.append(f"-XMP-mwg-rs:RegionInfo={_struct(boxes) if boxes else ''}")
     args += [f"-XMP-dc:Subject={word}" for word in keywords] or ["-XMP-dc:Subject="]
-    video = videos.is_video(path)
+    video = not beside and videos.is_video(path)
     exif = not beside and not video and path.suffix.lower() != ".gif"
     if video:
         args.append(f"-Keys:Description={description}")
@@ -261,6 +261,6 @@ def write(path: Path, date: dict | None, people: list[str], description: str, so
             args += ["-ItemList:GPSCoordinates=", f"-Keys:GPSCoordinates={pin}", f"-UserData:GPSCoordinates={pin}"]
     options = [] if beside else ["-overwrite_original"]
     done = subprocess.run(["exiftool", "-m", "-api", "LargeFileSupport=1", "-charset", "filename=utf8", "-charset", "exif=utf8",
-                           *options, *args, str(target)], capture_output=True, text=True, timeout=patience(path))
+                           *options, *args, str(target)], capture_output=True, text=True, timeout=120 if beside else patience(path))
     if done.returncode:
         raise MetadataError(done.stderr.strip() or "ExifTool could not write the photo")

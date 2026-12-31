@@ -1,0 +1,4 @@
+# The program that makes MKV videos play in browsers, FFmpeg. It is apart from pyproject.toml, because changing that file
+# makes everyone download the models again. After a change:
+# uv pip compile --generate-hashes --universal --python-version 3.12 requirements-video.in -o requirements-video.txt
+imageio-ffmpeg==0.6.0

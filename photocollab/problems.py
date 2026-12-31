@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS errors (
 LONGEST = 4000  # how much of an error is kept
 
 KINDS = {"copy": "Not copied", "import": "Not moved in from the import folder", "look": "Not looked at", "folder": "Folder not opened",
-         "read": "Date, place and people in the file not read", "picture": "Could not be shown",
+         "read": "Date, place and people in the file not read", "picture": "Could not be shown", "play": "Not ready to play",
          "faces": "Not searched for faces", "contents": "Not included in search by what photos show",
          "write": "Details not written into the file", "task": "Not changed", "change": "Not changed"}
 
@@ -107,7 +107,7 @@ def listed(con, photo_id: int | None = None) -> list[dict]:
     parts = [f"SELECT 'faces' AS kind, id AS ref, id AS photo, name AS file, problem FROM face_scans JOIN photos ON id = photo_id WHERE problem IS NOT NULL AND {of_photo}",
              f"SELECT 'contents', id, id, name, problem FROM contents JOIN photos ON id = photo_id WHERE problem IS NOT NULL AND {of_photo}",
              f"SELECT 'write', id, id, name, '' FROM photos WHERE unwritten = 2 AND {of_photo}",
-             f"SELECT kind, id, id, name, why FROM errors JOIN photos ON id = photo_id WHERE (kind = 'picture' OR kind = 'read' AND {unread}) AND {of_photo}"]
+             f"SELECT kind, id, id, name, why FROM errors JOIN photos ON id = photo_id WHERE (kind IN ('picture', 'play') OR kind = 'read' AND {unread}) AND {of_photo}"]
     if not photo_id:
         parts[:0] = ["SELECT 'copy' AS kind, original AS ref, NULL AS photo, original AS file, problem FROM seen_files WHERE problem IS NOT NULL",
                      "SELECT kind, ref, NULL, ref, why FROM errors WHERE kind IN ('look', 'folder', 'import')"]

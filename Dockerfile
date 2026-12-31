@@ -24,6 +24,8 @@ RUN uv pip uninstall onnxruntime \
 FROM ${PROCESSOR}
 COPY requirements-claude.txt ./
 RUN uv pip install --no-cache --no-deps --require-hashes -r requirements-claude.txt
+COPY requirements-video.txt ./
+RUN uv pip install --no-cache --no-deps --require-hashes -r requirements-video.txt
 COPY photocollab photocollab
 
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1

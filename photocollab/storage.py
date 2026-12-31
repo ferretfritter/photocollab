@@ -17,7 +17,7 @@ from .config import Config
 
 AGAIN = 60  # seconds after which the sizes are measured again if somebody looks at them
 SAME = {"JPEG": "JPG", "TIF": "TIFF", "HEIF": "HEIC"}  # endings that mean the same type
-KINDS = ("photos", "thumb", "medium", "large", "full", "faces", "database", "backups", "import", "other")
+KINDS = ("photos", "thumb", "medium", "large", "full", "play", "faces", "database", "backups", "import", "other")
 
 
 def _files(folder: Path, but: tuple[Path, ...] = ()) -> Iterator[tuple[Path, int]]:

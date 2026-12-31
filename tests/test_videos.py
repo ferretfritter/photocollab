@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from photocollab import metadata, videos
+from photocollab import metadata, playing, videos
 from photocollab.library import Library
 
 from .test_app import SUMMER, detail, site, suggest, tags  # noqa: F401
@@ -193,5 +193,121 @@ def test_stopped_while_a_video_changes(folder, tmp_path):
         assert not row["unwritten"] and not row["replacing"] and pictures(library / row["path"]) == before
         written = metadata._run(["-s3", "-XMP-exif:DateTimeOriginal", str(library / row["path"])]).strip()
         assert written == ("1980:01:01 00:00:00" if row["date"] else "")
+
+    stopped_everywhere(folder, tmp_path, change, whole)
+
+
+# ---- MKV files, which need a copy that browsers can play --------------------
+
+def make_mkv(path, *options, shade=120, seconds=3):
+    """An MKV file with sound, recorded as `options` for FFmpeg say."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([playing.program(), "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=size=64x48:rate=10:duration={seconds},hue=h={shade}",
+                    "-f", "lavfi", "-i", f"sine=duration={seconds}", *(options or ("-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac")),
+                    "-metadata", "title=Private", str(path)], check=True)
+    os.utime(path, (time.time() - 60,) * 2)
+
+
+@pytest.fixture
+def mkv(site):
+    make_mkv(site.source / "tapes/lake.mkv")
+    site.app.state.library.scan()
+    video = number_of(site, "tapes/lake.mkv")
+    site.owner.patch(f"/api/albums/{site.album}", json={"add": [video], "users": [site.users["Carol"]]})
+    return video
+
+
+def test_mkv_plays_from_a_copy(site, mkv):
+    original = (site.source / "tapes/lake.mkv").read_bytes()
+    shown = detail(site.carol, mkv)
+    assert (shown["width"], shown["height"], round(shown["seconds"]), shown["name"], shown["playing"]) == (64, 48, 3, "lake.mkv", "waiting")
+    assert site.carol.get(f"/api/photos/{mkv}/video").status_code == 404
+    assert site.owner.get("/api/library").json()["playing"]["left"] == 1
+    assert site.carol.get(f"/api/photos/{mkv}/video/state").json() == {"playing": "waiting"} and site.app.state.playing.wanted == mkv
+    assert site.ray.get(f"/api/photos/{mkv}/video/state").status_code == 404
+    site.app.state.playing.look()
+    assert site.carol.get(f"/api/photos/{mkv}/video/state").json() == {"playing": "ready"}
+    copy = site.app.state.library.copy_to_play(mkv)
+    part = site.carol.get(f"/api/photos/{mkv}/video", headers={"Range": "bytes=100-199"})
+    assert part.status_code == 206 and part.headers["content-type"] == "video/mp4" and part.content == copy.read_bytes()[100:200]
+    assert pictures(copy) == pictures(site.source / "tapes/lake.mkv") and b"Private" not in copy.read_bytes()
+    for client in (site.owner, site.carol):
+        assert client.get(f"/api/photos/{mkv}/file").content == original
+    assert site.owner.get("/api/library").json()["playing"]["left"] == 0
+
+    site.owner.post("/api/photos/delete", json={"ids": [mkv]})
+    assert site.owner.post("/api/tasks/erase", json={"ids": [mkv]}).status_code == 200
+    site.app.state.tasks.look()
+    assert not copy.exists() and not list(site.library.rglob("*lake*"))
+
+
+def test_mkv_details_go_beside_it(site, mkv):
+    original = (site.source / "tapes/lake.mkv").read_bytes()
+    site.app.state.playing.look()
+    site.owner.post("/api/photos/change", json={"ids": [mkv], "date": SUMMER, "location": LAKE, "description": "Ánna swims"})
+    site.app.state.writer.look()
+    path = site.library / "1978/07/19780701_000000_sc.mkv"
+    said = tags(metadata.sidecar(path))
+    assert said["XMP-exif:DateTimeOriginal"] == "1978:07:01 00:00:00" and said["XMP-dc:Description"] == "Ánna swims"
+    assert said["XMP-iptcCore:Location"] == "The lake" and path.read_bytes() == original
+    assert detail(site.owner, mkv)["playing"] == "ready"  # the same copy still does
+    site.owner.post("/api/photos/change", json={"ids": [mkv], "clear_date": True, "clear_location": True})
+    site.app.state.writer.look()
+    path = site.library / "Undated/lake.mkv"
+    said = tags(metadata.sidecar(path))
+    assert said["XMP-dc:Description"] == "Ánna swims" and not {"XMP-exif:DateTimeOriginal", "XMP-iptcCore:Location"} & set(said)
+    assert path.read_bytes() == original and [p.name for p in site.library.rglob("*.xmp")] == ["lake.mkv.xmp"]
+
+
+@pytest.mark.parametrize("options", [
+    ("-c:v", "mpeg2video", "-flags", "+ildct+ilme", "-c:a", "ac3"), ("-c:v", "libx264", "-pix_fmt", "yuv422p10le", "-c:a", "flac"),
+    ("-c:v", "mpeg4", "-an"), ("-c:v", "libx265", "-x265-params", "log-level=none", "-c:a", "libmp3lame")])
+def test_what_browsers_do_not_know_is_converted(tmp_path, options):
+    make_mkv(tmp_path / "film.mkv", *options)
+    playing.make(tmp_path / "film.mkv", tmp_path / "film.mp4")
+    made = subprocess.run([playing.program(), "-hide_banner", "-i", tmp_path / "film.mp4"], capture_output=True, text=True).stderr
+    assert "Video: hevc (Main) (hvc1" in made if "libx265" in options else "Video: h264 (High) (avc1" in made and "yuv420p" in made
+    assert ("Audio:" in made) == ("-an" not in options) and ("Audio: mp3" in made or "Audio: aac" in made or "-an" in options)
+    assert pictures(tmp_path / "film.mp4")[0] == 30
+
+
+def test_a_copy_that_cannot_be_made_says_why(site, mkv, monkeypatch):
+    def fail(*_):
+        raise playing.NotConverted("cannot read the pictures in this video")
+    with monkeypatch.context() as broken:
+        broken.setattr(playing, "make", fail)
+        site.app.state.playing.look()
+    assert detail(site.owner, mkv)["playing"] == "failed"
+    failed = site.owner.get("/api/library").json()["failed"]["files"]
+    assert "The video is damaged, or was recorded in a way that PhotoCollab does not know." in [one["why"] for one in failed]
+    site.app.state.library.retry_failed()
+    site.app.state.playing.look()
+    assert detail(site.owner, mkv)["playing"] == "ready"
+
+
+def test_stopped_while_an_mkv_changes(folder, tmp_path):
+    make_mkv(folder / "photos/party.mkv", seconds=1)
+    original = (folder / "photos/party.mkv").read_bytes()
+    import_photos(start(folder))
+    video = database(folder).execute("SELECT id FROM photos WHERE seconds IS NOT NULL").fetchone()[0]
+
+    def change(copy):
+        state = start(copy)
+        with state.library.change() as con:
+            state.library.snapshot(con, video)
+            state.library.update(con, video, date={"k": "year", "y": 1980})
+        write_details(state)
+        state.playing.look()
+
+    def whole(copy):
+        library = copy / "data/library"
+        rows = database(copy).execute("SELECT * FROM photos").fetchall()
+        row = next(row for row in rows if row["id"] == video)
+        assert {str(p.relative_to(library)) for p in library.rglob("*") if p.is_file()} - {row["path"] + ".xmp"} == {row["path"] for row in rows}
+        assert not row["unwritten"] and not row["replacing"] and (library / row["path"]).read_bytes() == original
+        if row["date"]:
+            assert tags(metadata.sidecar(library / row["path"]))["XMP-exif:DateTimeOriginal"] == "1980:01:01 00:00:00"
+        copies = [p for p in (copy / "data/cache").rglob("*") if "play" in p.name]
+        assert all(p.suffix == ".mp4" and pictures(p)[0] == 10 for p in copies)
 
     stopped_everywhere(folder, tmp_path, change, whole)

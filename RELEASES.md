@@ -2,6 +2,21 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.77 (2026-12-31)
+
+### New
+- **MKV videos.** They are copied in, shown, commented on, dated, placed and downloaded like MP4 and M4V videos.
+- Safari cannot play MKV files, and other browsers only play some. So PhotoCollab makes a copy of each one that plays in the page. If
+  you open a video that has no copy yet, it goes first and starts to show by itself once it is ready. You can follow this in "What
+  PhotoCollab is doing", under **Making videos ready to play**.
+
+### Good to know
+- MKV videos take about twice their size: the video itself, and the copy to play. A video from a DVD has to be converted, which can
+  take a while. Most others only take moments.
+- Downloads give the MKV as it was. Its date, place and description are not in it, because MKV files cannot be changed that way.
+  PhotoCollab keeps them in a small `.xmp` file beside its copy of the video.
+- **MKV files that are in your photo folder already are copied in after this update.**
+
 ## 0.9.76 (2026-12-31)
 
 ### New
