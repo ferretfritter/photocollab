@@ -1872,7 +1872,7 @@ function selectedDetails() {
   const moment = theMoment();
   const eventPart = maySuggest() && section('Event', button('New event', () => newMoment(ids, done)), button('Add to an event', () => toMoment(ids, done)),
     moment && button('Remove from this event', () => attempt(async () => { await api('PATCH', `/timeline/${moment.id}`, { remove: ids }); await done(eventNote(`Removed ${many} from the event.`), () => api('PATCH', `/timeline/${moment.id}`, { add: ids })); })));
-  const downloadPart = section('Download', button('Download Full Quality', (e) => downloadFiles(ids, e.target), '', { title: count === 1 ? 'Save the full-quality file on this device' : 'Save the full-quality files on this device, together in one zip file' }));
+  const downloadPart = section('Download', button('Download Full Quality', (e) => downloadFiles(ids, e.target), 'button', { title: count === 1 ? 'Save the full-quality file on this device' : 'Save the full-quality files on this device, together in one zip file' }));
   if (!isOwner()) return [top, h('.fields', {}, eventPart, mayMakeAlbums() && albumPart, downloadPart)];
   return [top, h('.fields', {}, eventPart,
     section('Date taken', button('Set date', () => bulkDate(ids, given, start))),
