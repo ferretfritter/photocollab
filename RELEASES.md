@@ -11,6 +11,12 @@ The newest release is first. The version that is running is shown at the bottom 
 - Where someone is signed in already, they stay signed in and are asked after they sign out. To ask sooner, set a new password
   for them with the box ticked, which signs them out everywhere.
 
+## 0.9.74 (2026-12-31)
+
+### New
+- **Videos in the left pane.** It shows only your videos, with how many there are. They also stay in All photos, between the photos
+  of the same time. Users see the videos that are shared with them there.
+
 ## 0.9.73 (2026-12-31)
 
 ### New
