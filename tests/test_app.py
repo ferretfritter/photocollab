@@ -1962,6 +1962,18 @@ def test_files_downloaded_together_have_the_notes_only_for_the_owner(site):
     assert not list((site.data / "cache").glob("*/*.tmp"))
 
 
+def test_others_can_download_a_file_with_its_details_beside_it(site):
+    make_photo(site.source / "box2/old.bmp", 90)
+    site.app.state.library.scan()
+    old = next(p["id"] for p in site.owner.get("/api/photos").json()["photos"] if p["name"] == "old.bmp")
+    site.owner.patch(f"/api/albums/{site.album}", json={"add": [old]})
+    tag(site.app.state, old, "Mary")
+    mary = site.owner.get("/api/library").json()["people"][0]["id"]
+    site.owner.put(f"/api/people/{mary}/details", json={"description": "A secret", "links": []}).raise_for_status()
+    whole = (site.source / "box2/old.bmp").read_bytes()
+    assert site.carol.get(f"/api/photos/{old}/file").content == whole == together(site.carol, [old, site.first])[0]["old.bmp"]
+
+
 def test_files_with_the_same_name_are_all_in_the_zip_file(tmp_path):
     for number in "123":
         (tmp_path / number).write_bytes(number.encode() * 3_000_000)

@@ -810,7 +810,7 @@ class Library:
         """The photo's file for someone who is not the owner: without the notes about people, which only the owner sees.
         All else is the same, and the photo itself is not touched."""
         file = self.config.library / path
-        if not self._may_have_notes(photo_id):
+        if not self._may_have_notes(photo_id, file):
             return file
         target = self._cache_path(photo_id, "given").with_suffix(file.suffix)
         with self.writing[photo_id]:  # a browser asks for several parts of a video at once
@@ -826,7 +826,9 @@ class Library:
                     partial.unlink(missing_ok=True)
         return target
 
-    def _may_have_notes(self, photo_id: int) -> bool:
+    def _may_have_notes(self, photo_id: int, file: Path) -> bool:
+        if file.suffix.lower() in metadata.SIDECAR_ONLY:  # they are in the file beside it, which is not given
+            return False
         with self.db.read() as con:
             noted = any(person["description"] or person["links"] for person in self.details_of(con, photo_id))
             written = con.execute("SELECT NOT unwritten FROM photos WHERE id = ?", (photo_id,)).fetchone()
@@ -836,7 +838,7 @@ class Library:
         """The photo's file, opened to be sent with others. Without `notes` it is the same as in `file_to_give`, but no
         copy is kept, because those of thousands of photos would take a lot of room."""
         file = self.config.library / path
-        if notes or not self._may_have_notes(photo_id):
+        if notes or not self._may_have_notes(photo_id, file):
             return file.open("rb")
         copy = self._cache_path(photo_id, "given").with_name(f"{photo_id}-given-{uuid.uuid4().hex}.tmp")
         try:

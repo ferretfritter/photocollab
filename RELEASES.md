@@ -12,6 +12,9 @@ The newest release is first. The version that is running is shown at the bottom 
 - **Everyone can select photos now**, because everyone can download those they see. Before, that needed permission to suggest
   changes or to make albums.
 
+### Fixed
+- Users could not download a BMP photo of someone with notes.
+
 ## 0.9.75 (2026-12-31)
 
 ### New
