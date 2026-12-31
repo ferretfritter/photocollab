@@ -5,6 +5,7 @@ import shutil
 import sqlite3
 import subprocess
 import time
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from photocollab import addresses, dates, history, main, maps, metadata, places
+from photocollab import addresses, bundle, dates, history, main, maps, metadata, places
 from photocollab.config import Config
 from photocollab.main import create_app
 
@@ -1882,6 +1883,59 @@ def test_notes_about_people_are_not_given_to_others(site):
     note("")  # it is still in the file until that is written again
     assert b"secret" not in download(site.carol)[1]
     assert not list((site.data / "cache").glob("*/*.tmp"))
+
+
+def together(person, ids):
+    """The files that someone gets as one zip file, by their names."""
+    ready = person.post("/api/photos/download", json={"ids": ids})
+    assert ready.status_code == 200, ready.text
+    answer = person.get(f"/api/downloads/{ready.json()['key']}", headers={"Accept-Encoding": "gzip"})
+    assert answer.headers["content-type"] == "application/zip" and "content-encoding" not in answer.headers
+    with zipfile.ZipFile(io.BytesIO(answer.content)) as made:
+        assert made.testzip() is None
+        return {name: made.read(name) for name in made.namelist()}, ready.json()
+
+
+def test_several_files_are_downloaded_together(site):
+    ids, hidden = [site.first, site.second], site.ids["19811225_091500_sc.jpg"]
+    with site.app.state.db.read() as con:
+        paths = {row["name"]: site.library / row["path"] for row in con.execute("SELECT name, path FROM photos WHERE id IN (?, ?)", ids)}
+    assert len(paths) == 2
+    for person in (site.owner, site.carol):
+        got, ready = together(person, ids + ids[:1])  # each only once
+        assert got == {name: path.read_bytes() for name, path in paths.items()} and ready["size"] == sum(map(len, got.values()))
+    # nobody gets what they cannot see, nor what someone else asked for
+    assert site.carol.post("/api/photos/download", json={"ids": [*ids, hidden]}).status_code == 404
+    assert site.client(None).post("/api/photos/download", json={"ids": ids}).status_code == 401
+    key = site.carol.post("/api/photos/download", json={"ids": ids}).json()["key"]
+    assert site.owner.get(f"/api/downloads/{key}").status_code == site.owner.get("/api/downloads/x").status_code == 404
+    assert site.client(None).get(f"/api/downloads/{key}").status_code == 401
+    # what is not there any more by then is named
+    site.owner.post("/api/photos/delete", json={"ids": [site.second]})
+    with zipfile.ZipFile(io.BytesIO(site.carol.get(f"/api/downloads/{key}").content)) as made:
+        assert len(made.namelist()) == 2 and f"Photo {site.second}" in made.read("Not included.txt").decode()
+
+
+def test_files_downloaded_together_have_the_notes_only_for_the_owner(site):
+    tag(site.app.state, site.first, "Mary")
+    mary = site.owner.get("/api/library").json()["people"][0]["id"]
+    site.owner.put(f"/api/people/{mary}/details", json={"description": "A secret", "links": []}).raise_for_status()
+    ids = [site.first, site.second]
+    theirs, mine = together(site.carol, ids)[0], together(site.owner, ids)[0]
+    assert theirs.keys() == mine.keys() and not any(b"secret" in file for file in theirs.values())
+    assert any(b"secret" in file for file in mine.values())
+    assert not list((site.data / "cache").glob("*/*.tmp"))
+
+
+def test_files_with_the_same_name_are_all_in_the_zip_file(tmp_path):
+    for number in "123":
+        (tmp_path / number).write_bytes(number.encode() * 3_000_000)
+    files = [(name, (tmp_path / number).open("rb")) for name, number in (("a.jpg", "1"), ("A.jpg", "2"), ("a.jpg", "3"))]
+    parts = list(bundle.zipped([*files, ("b.jpg", None)], "Gone:"))
+    assert max(map(len, parts)) < 2_000_000 and all(file.closed for _, file in files)  # never a whole file in memory
+    with zipfile.ZipFile(io.BytesIO(b"".join(parts))) as made:
+        assert made.namelist() == ["a.jpg", "A (2).jpg", "a (3).jpg", "Not included.txt"]
+        assert made.read("a (3).jpg") == b"3" * 3_000_000 and "b.jpg" in made.read("Not included.txt").decode()
 
 
 def test_little_is_sent(site):

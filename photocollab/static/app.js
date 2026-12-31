@@ -173,7 +173,6 @@ const SAVED = 'Saved. The owner still has to approve it.'; // what users change 
 const seesFamily = () => isOwner() || state.user.can_family; // birth and death dates, relationships and notes
 const mayFamily = () => seesFamily() && maySuggest();
 const mayMakeAlbums = () => isOwner() || state.user.can_make_albums;
-const mayChoose = () => mayMakeAlbums() || maySuggest(); // for an album or an event
 const mayChange = (album) => isOwner() || (album.mine && mayMakeAlbums());
 const albumTitle = (album) => (album.by && !album.mine ? `${album.name} (${album.by})` : album.name); // two people can use the same name
 const onSettings = () => state.view === 'settings' && !state.q;
@@ -767,7 +766,7 @@ function renderMain() {
       album && mayChange(album) && button('Album settings', () => albumDialog(album)),
       !state.q && state.view === 'unplaced' && isOwner() && state.total > 0 && !state.selecting && button(state.total === 1 ? 'Set place' : `Set the place of all ${state.total.toLocaleString()}`, placeGroup, 'button.primary'),
       !state.q && state.view === 'place' && isOwner() && state.total > 0 && !state.selecting && button('Edit place', editPlace),
-      mayChoose() && state.total > 0 && !onUnnamed() && !state.selecting && button('Select', () => { stopSelecting(); state.selecting = true; renderMain(); }),
+      state.total > 0 && !onUnnamed() && !state.selecting && button('Select', () => { stopSelecting(); state.selecting = true; renderMain(); }),
       onUnnamed() ? unnamedTools() : onEvent() ? eventTools() : onSimilar() ? similarTools() : onComments() ? '' : [!state.q && state.view === 'placeless' && placelessTools(), h('label.row', {}, 'Sort by', sort)],
       !onUnnamed() && !onEvent() && !onSimilar() && !onComments() && sortedBy() !== 'match' && button(sortedBy() === 'name' ? (state.down ? 'Z to A' : 'A to Z') : state.down ? 'Newest first' : 'Oldest first', () => { state.down = !state.down; reload(); })),
     !state.q && state.view === 'face' && state.face && !state.face.name ? h('.whois', {}, faceForm(state.face, { everyone: true })) : null,
@@ -1756,7 +1755,7 @@ function letGo(event) {
 
 // Command on a Mac, where Ctrl and a click open the right-click menu, and Ctrl elsewhere.
 const onMac = /Mac|iPhone|iPad/.test(navigator.platform);
-const picking = (event) => mayChoose() && (onMac ? event.metaKey : event.ctrlKey);
+const picking = (event) => (onMac ? event.metaKey : event.ctrlKey);
 
 // Draws the photos again with this one staying where it is, since the bar above them comes or goes.
 function renderAround(id) {
@@ -1849,7 +1848,7 @@ function selectionBar() {
 // Takes the place of the details while photos are being selected, so that nothing there is about only one of them.
 function selectedDetails() {
   const chosen = state.photos.filter((p) => state.selected.has(p.id)).map((p) => p.id), ids = [...state.selected], count = ids.length, many = plural(count, 'photo');
-  if (!count) return [h('p.muted.nothing.together', {}, isOwner() ? 'Select one or more photos. What you can change in them shows up here.' : `Select one or more photos to ${[maySuggest() && 'make an event of them', mayMakeAlbums() && 'add them to an album'].filter(Boolean).join(' or ')}.`)];
+  if (!count) return [h('p.muted.nothing.together', {}, isOwner() ? 'Select one or more photos. What you can do with them shows up here.' : `Select one or more photos to ${[maySuggest() && 'make an event of them', mayMakeAlbums() && 'add them to an album', 'download them'].filter(Boolean).join(' or ')}.`)];
   const album = !state.q && state.view === 'album' && state.library.albums.find((a) => a.id === +state.value && mayChange(a));
   const done = async (text, undo) => { stopSelecting(); await refresh(); toast(text, undo); };
   const given = () => { stopSelecting(); renderMain(); }; // the rest is a task
@@ -1873,12 +1872,26 @@ function selectedDetails() {
   const moment = theMoment();
   const eventPart = maySuggest() && section('Event', button('New event', () => newMoment(ids, done)), button('Add to an event', () => toMoment(ids, done)),
     moment && button('Remove from this event', () => attempt(async () => { await api('PATCH', `/timeline/${moment.id}`, { remove: ids }); await done(eventNote(`Removed ${many} from the event.`), () => api('PATCH', `/timeline/${moment.id}`, { add: ids })); })));
-  if (!isOwner()) return [top, h('.fields', {}, eventPart, mayMakeAlbums() && albumPart)];
+  const downloadPart = section('Download', button('Download Full Quality', (e) => downloadFiles(ids, e.target), '', { title: count === 1 ? 'Save the full-quality file on this device' : 'Save the full-quality files on this device, together in one zip file' }));
+  if (!isOwner()) return [top, h('.fields', {}, eventPart, mayMakeAlbums() && albumPart, downloadPart)];
   return [top, h('.fields', {}, eventPart,
     section('Date taken', button('Set date', () => bulkDate(ids, given, start))),
     section('Place', button('Set place', () => bulkPlace(ids, given)), button('Remove place', (e) => removePlaces(ids, given, e.target))),
-    albumPart,
+    albumPart, downloadPart,
     section('Delete', button(`Delete ${many}`, () => deleteDialog(count, async () => done(...await deletePhotos(ids))), 'button.danger')))];
+}
+
+// Saves the files of the selected photos and videos, which stay selected. More than one come as one zip file.
+async function downloadFiles(ids, pressed) {
+  const save = (url) => h('a', { href: url, download: '' }).click();
+  if (ids.length === 1) return save(`/api/photos/${ids[0]}/file`);
+  pressed.disabled = true;
+  await attempt(async () => {
+    const { key, size } = await api('POST', '/photos/download', { ids });
+    save(`/api/downloads/${key}`);
+    toast(`Downloading ${plural(ids.length, 'file')} (${sizeText(size)}) as one zip file. Your browser shows when it is done.`);
+  });
+  pressed.disabled = false;
 }
 
 async function showBig(id) { if ((state.wanted || id !== state.photo?.id) && !await loadPhoto(id)) return; state.big = true; $('.right').classList.remove('open'); render(); }

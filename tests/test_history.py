@@ -101,6 +101,7 @@ def steps(site):
     yield "add_comment", carol, lambda: do(site, carol, "post", f"photos/{two}/comments", {"text": "Thanks"})
     yield "delete_comment", carol, lambda: do(site, carol, "delete", f"comments/{last(site, 'comments')}")
     yield "download", carol, lambda: carol.get(f"/api/photos/{one}/file").raise_for_status()
+    yield "download_many", carol, lambda: carol.get(f"/api/downloads/{do(site, carol, 'post', 'photos/download', {'ids': [one, two]})['key']}").raise_for_status()
     face = lambda photo, at=0: faces(owner, photo)[at]["id"]
     yield "suggest", carol, lambda: do(site, carol, "post", f"photos/{two}/suggestions/person", {"value": "Jun", "face": face(two, 1)})
     yield "approve_all", owner, lambda: do(site, owner, "post", f"photos/{two}/approve", {"ids": [last(site, "suggestions")]})
@@ -247,7 +248,7 @@ def test_everything_anyone_does_is_kept_and_can_be_taken_back(site, monkeypatch)
         changed = rows(site, "SELECT * FROM history WHERE id > ?", since)
         assert all(abs(row["at"] - time.time()) < 60 and (row["action_id"] == new[0]["id"] or kind in ("find_more_faces", "scan", "retry"))
                    for row in changed)
-        assert changed or kind in ("forgot_password", "make_reset_link", "ignore_reset", "login", "logout", "download", "find_location", "ask_claude", "scan", "retry"), kind
+        assert changed or kind in ("forgot_password", "make_reset_link", "ignore_reset", "login", "logout", "download", "download_many", "find_location", "ask_claude", "scan", "retry"), kind
         done.add(kind)
     assert done == set(history.ACTIONS), "add a step above for each new action"
 
@@ -280,7 +281,7 @@ def test_nothing_a_user_does_is_final_before_the_owner_approves(site, monkeypatc
 def test_every_request_and_table_is_known(site):
     """A new request that changes something belongs in history.ACTIONS, and a new table in history.KEPT, or in the lists beside them."""
     asked = {route.endpoint.__name__ for route in site.app.routes if getattr(route, "methods", None) and route.methods - {"GET", "HEAD"}}
-    assert asked | {"download"} == set(history.ACTIONS) | history.QUESTIONS
+    assert asked | {"download", "download_many"} == set(history.ACTIONS) | history.QUESTIONS
     tables = {row["name"] for row in rows(site, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%'")}
     assert tables == set(history.KEPT) | history.NOT_KEPT and not set(history.KEPT) & history.NOT_KEPT
 

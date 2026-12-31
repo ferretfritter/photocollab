@@ -66,7 +66,7 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
   its maker changes it, the others do not see it until the owner saves its **Album settings** again.
 - To choose several photos, hold Command on a Mac, or Ctrl on Windows and Linux, and click them. With Shift, a click
   chooses everything in between. **Select** does the same without a key.
-- While photos are selected, the details show what can be changed in all of them together: date, place, album
+- While photos are selected, the details show what can be done with all of them together: date, place, album, downloading
   and deleting. **Cancel selection** above the photos brings back the details of one photo.
 - The slider at the bottom right of the photos makes the thumbnails smaller or larger. Each browser remembers its size.
 - The details of a photo always keep their place beside the photos, so that the thumbnails do not move when you choose a
@@ -75,7 +75,8 @@ When you put it on the internet, use a reverse proxy with HTTPS that sets
 - The owner can drag a photo out of the browser to the desktop or a folder, which saves the full-size file. In Safari and
   Firefox, let the pointer rest on the photo for a moment first. An enlarged photo has to be zoomed out with **Fit**. **Download Full Quality** in the details does the same.
 - Everyone can use **Download Full Quality**, for the photos they may see. It always gives the full-quality file. For other users
-  the notes about people are left out of it.
+  the notes about people are left out of it. With several photos or videos selected, the same button saves all of them in one zip
+  file, which has each file in full quality. A file that could not be read is listed in `Not included.txt` in it.
 - Below an enlarged photo is a bar to zoom in. **100%** shows every pixel, and **Fit** the whole photo. While the photo is
   larger than its room, drag it with the mouse to move around. A double click or a pinch on a trackpad also zooms.
 - **Changes to review** holds every photo and album that a user changed. Choose **Approve**, **Modify** or **Ignore** for each

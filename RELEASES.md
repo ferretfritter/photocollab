@@ -2,6 +2,16 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.75 (2026-12-31)
+
+### New
+- **Download several photos and videos at once.** Select them and choose **Download Full Quality** in the details. They are saved
+  together in one zip file, each in full quality with its approved details. For one photo it is just the file.
+
+### Changed
+- **Everyone can select photos now**, because everyone can download those they see. Before, that needed permission to suggest
+  changes or to make albums.
+
 ## 0.9.74 (2026-12-31)
 
 ### New

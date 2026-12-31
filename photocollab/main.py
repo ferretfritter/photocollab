@@ -14,14 +14,14 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, backup, chats, combine, comments, dates, gedcom, history, imports, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, storage, timeline, tree, undoing
+from . import __version__, addresses, auth, background, backup, bundle, chats, combine, comments, dates, gedcom, history, imports, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, storage, timeline, tree, undoing
 from .claude import Claude
 from .config import Config
 from .contents import ContentFinder
@@ -457,7 +457,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     app.add_middleware(protected)
     # Text gets three to ten times smaller. Pictures would not, and downloads have to be able to go on after a break.
-    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5, exclude_content_types=("image/*", "video/*", "application/octet-stream"))
+    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5, exclude_content_types=("image/*", "video/*", "application/octet-stream", "application/zip"))
 
     # ---- who is asking ---------------------------------------------------
 
@@ -1239,6 +1239,70 @@ def create_app(config: Config | None = None) -> FastAPI:
             with db.write():  # only for the history
                 pass
         return FileResponse(file, filename=row["name"], headers={"Cache-Control": "private, max-age=600" if v else "private, no-cache"})
+
+    bundles: dict[str, tuple[int, list[int], float]] = {}  # who may download which photos together, and since when
+
+    @app.post("/api/photos/download")
+    def prepare_download(body: ManyIds, user=Depends(signed_in)):
+        """An address to download several files from as one zip file. A browser only saves large files well from an
+        address, which has no room for the numbers of thousands of photos."""
+        ids = list(dict.fromkeys(body.ids))
+        where, args = visible(user)
+        with db.read() as con:
+            paths = [row[0] for row in con.execute(
+                f"SELECT p.path FROM photos p WHERE p.id IN (SELECT value FROM json_each(?)) AND {where}", (json.dumps(ids), *args))]
+        if len(paths) < len(ids):
+            raise HTTPException(404, "Some of these photos are not there any more. Reload the page and select them again.")
+        size = 0
+        for path in paths:
+            try:
+                size += (config.library / path).stat().st_size
+            except OSError:  # it is named in the zip file
+                pass
+        now = time.time()
+        for old in [key for key, (_, _, since) in bundles.copy().items() if since < now - 3600]:
+            bundles.pop(old, None)
+        key = secrets.token_urlsafe(16)
+        bundles[key] = user["id"], ids, now
+        return {"key": key, "size": size}
+
+    @app.get("/api/downloads/{key}")
+    def download_many(key: str, user=Depends(signed_in)):
+        """The files of several photos as one zip file. Each is the same as in `download`."""
+        user_id, ids, _ = bundles.get(key, (None, [], 0))
+        if user_id != user["id"]:
+            raise HTTPException(404, "This download is not there any more. Select the photos again.")
+        history.start(history.Action("download_many", {"photo_ids": ids}))
+        history.by(user["id"])
+        with db.write():  # only for the history
+            pass
+
+        def files():
+            for photo_id in ids:
+                name = f"Photo {photo_id}"
+                for last in (False, True):
+                    try:
+                        with db.read() as con:
+                            row = find(con, user, photo_id)  # again, because a large download takes a while
+                        name = row["name"]
+                        if row["unwritten"] == 1:
+                            library.write_file(photo_id)
+                            with db.read() as con:
+                                row = find(con, user, photo_id)
+                        file = library.open_to_give(photo_id, row["path"], notes=user["role"] == "owner")
+                    except Exception as error:
+                        if isinstance(error, FileNotFoundError) and not last:  # it was filed under another date just now
+                            continue
+                        if not isinstance(error, HTTPException):
+                            log.warning("Photo %s could not be put in a download: %s", photo_id, error)
+                        file = None
+                    yield name, file
+                    break
+
+        note = "These files could not be read, or are not shared with you any more:"
+        return StreamingResponse(bundle.zipped(files(), note), media_type="application/zip", headers={
+            "Content-Disposition": f'attachment; filename="PhotoCollab, {len(ids)} files.zip"', "Cache-Control": "private, no-store",
+            "X-Accel-Buffering": "no"})
 
     @app.get("/api/photos/{photo_id}/video")
     def play(photo_id: int, user=Depends(signed_in)):
