@@ -2,6 +2,22 @@
 
 The newest release is first. The version that is running is shown at the bottom of the app's settings.
 
+## 0.9.78 (2026-12-31)
+
+### New
+- **User activity, a page that only the owner sees.** Open it in the menu under your picture, or from **Users** in the settings. It
+  shows how often people signed in and visited, how long they stayed, which photos were looked at most, and who wrote comments
+  and made changes. Choose the last 7 or 30 days, 12 months, or all time.
+- Click someone's name to see only what they did, with their latest visits and the photos they look at most.
+- Your own visits are left out, until you tick **Include me**.
+
+### Good to know
+- Visits, time and photos looked at are counted from this update on. Sign-ins and changes go back to version 0.9.40, and comments
+  to the beginning.
+- Time only counts while PhotoCollab is on the screen and being used. Someone who leaves the page open stops counting after five
+  minutes.
+- Messages between users are not part of it. If you delete a user, the record of their visits is deleted too.
+
 ## 0.9.77 (2026-12-31)
 
 ### New

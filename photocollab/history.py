@@ -53,7 +53,7 @@ ACTIONS = {
     "event_done": "Answered a possible event", "event_again": "Took back the answer to a possible event",
     "find_location": "Asked Claude where a photo was taken", "ask_claude": "Asked Claude about a photo", "scan": "Looked for new photos", "retry": "Tried failed files again"}
 # These requests only work something out or remember what was read, and change nothing for others.
-QUESTIONS = {"would_be", "find_address", "comments_seen", "read_messages", "look_at_reset", "test_mail", "open_tree", "plan_import", "prepare_download"}
+QUESTIONS = {"would_be", "find_address", "comments_seen", "read_messages", "look_at_reset", "test_mail", "open_tree", "plan_import", "prepare_download", "still_here"}
 # What the app does by itself.
 BY_ITSELF = {"import": "Copied or moved in photos and read their files", "faces": "Found and recognized faces", "app": "Something else"}
 
@@ -67,7 +67,7 @@ KEPT = {"users": {"created_at"}, "people": set(), "photo_people": set(), "family
         "faces": {"score", "look", "turn", "unseen"}}
 # The others: who is signed in, pictures of users, what the jobs have done, and what is only there for a while.
 NOT_KEPT = {"sessions", "reset_links", "reset_asked", "user_pictures", "seen_files", "erased", "changes", "tasks", "task_items", "face_scans", "contents", "errors",
-            "locations_found", "questions", "comment_reads", "actions", "history"}
+            "locations_found", "questions", "comment_reads", "visits", "looks", "actions", "history"}
 # Only that it changed. What people write to each other is only for them, so the record says who wrote and when.
 SECRET = {("users", "password"), ("chat_messages", "text"), ("chats", "name")}
 # Groups of faces are made and joined all the time, so that alone is only kept when a person does it.

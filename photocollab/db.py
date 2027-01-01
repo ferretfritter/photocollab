@@ -1,10 +1,10 @@
-"""SQLite storage. Every change happens inside `Database.write()`."""
+"""SQLite storage. Every change happens inside `Database.write()`, except what is only for the owner's statistics."""
 import sqlite3
 import threading
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import history, problems
+from . import activity, history, problems
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -214,7 +214,7 @@ class Database:
         self.version, self.remembered = 0, {}  # goes up with each change, and what was worked out; see `remember`
         with self.read() as con:
             con.execute("PRAGMA journal_mode = WAL")
-            con.executescript(SCHEMA + problems.SCHEMA + history.SCHEMA)
+            con.executescript(SCHEMA + problems.SCHEMA + history.SCHEMA + activity.SCHEMA)
             self._migrate(con)
             self.triggers = history.triggers(con)
 
@@ -294,6 +294,19 @@ class Database:
         if not known or known[0] != version:
             known = self.remembered[what] = version, work_out()
         return known[1]
+
+    @contextmanager
+    def note(self):
+        """For writing down that someone is here, which happens all the time. It is quicker than `write`, is no part of the
+        history, and leaves what `remember` knows, as nothing that it is worked out from may be changed in here."""
+        with self.lock, self.read() as con:
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                yield con
+                con.execute("COMMIT")
+            except BaseException:
+                con.execute("ROLLBACK")
+                raise
 
     @contextmanager
     def write(self):

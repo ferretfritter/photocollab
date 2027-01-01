@@ -154,6 +154,16 @@ version 0.9.40, in the tables `actions` and `history` of `photocollab.db`. Messa
 Of a photo that was deleted for good, only its file name stays there, and who did what to it and when. Passwords,
 profile pictures and the text of messages between users are not kept.
 
+### User activity
+
+**User activity**, in the menu under the owner's picture, shows who visits PhotoCollab. Only the owner can see it. It has the number of
+sign-ins and visits, how long people stayed, the photos that were looked at, talked about and changed most, and a page for each user.
+
+While a page is on the screen and being used, it tells the server so every half minute, and which photo is open. After five
+minutes without a key, a click or a moving pointer it stops, unless a video plays. After a break of half an hour it is a new visit. A
+photo counts once for each visit, when it was open for two seconds. This is kept in the tables `visits` and `looks` of
+`photocollab.db`, since version 0.9.78, and stays on your server. Messages between users are not counted.
+
 ### Accounts
 
 Your round picture at the top right opens a menu with dark or light mode, your settings and **Sign out**.

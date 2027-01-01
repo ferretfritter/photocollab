@@ -52,7 +52,7 @@ def delete(con, user_id: int, comments: bool = False, messages: bool = False) ->
     con.execute("UPDATE users SET first_name = username WHERE id = ? AND trim(first_name || last_name) = ''", (user_id,))
     con.execute("UPDATE users SET deleted = ?, active = 0, username = 'deleted  ' || id, password = ?, middle_name = '',"
                 " email = '', picture = NULL WHERE id = ?", (time.time(), auth.NOBODY, user_id))
-    for table in ("sessions", "user_pictures", "album_users", "reset_links", "reset_asked"):
+    for table in ("sessions", "user_pictures", "album_users", "reset_links", "reset_asked", "visits"):
         con.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
     history.forget_user(con, user_id)
 
