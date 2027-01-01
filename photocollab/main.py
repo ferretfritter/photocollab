@@ -21,7 +21,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field
 
-from . import __version__, addresses, auth, background, backup, bundle, chats, combine, comments, dates, gedcom, history, imports, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, storage, timeline, tree, undoing, videos
+from . import __version__, activity, addresses, auth, background, backup, bundle, chats, combine, comments, dates, gedcom, history, imports, locate, maps, metadata, places, problems, processor, profiles, questions, relatives, resets, review, storage, timeline, tree, undoing, videos
 from .claude import Claude
 from .config import Config
 from .contents import ContentFinder
@@ -135,6 +135,10 @@ class NewText(BaseModel):
 
 class Seen(BaseModel):
     last: int
+
+
+class Here(BaseModel):
+    photo: int | None = None  # the one that is open
 
 
 class Decision(BaseModel):
@@ -765,6 +769,21 @@ def create_app(config: Config | None = None) -> FastAPI:
                             (user_id, json.dumps(body.albums)))
                 con.executemany("INSERT OR IGNORE INTO album_users SELECT id, ? FROM albums WHERE id = ? AND user_id IS NOT ?",
                                 [(user_id, album_id, user_id) for album_id in set(body.albums)])
+
+    # ---- who visits --------------------------------------------------------
+
+    @app.post("/api/here")
+    def still_here(body: Here, user=Depends(signed_in)):
+        """The page says every half minute that somebody is using it, and once when they open a photo."""
+        where, args = visible(user)
+        with db.note() as con:
+            seen = body.photo and con.execute(f"SELECT p.id FROM photos p WHERE p.id = ? AND {where}", (body.photo, *args)).fetchone()
+            activity.here(con, user["id"], seen and seen["id"])
+
+    @app.get("/api/activity")
+    def user_activity(since: float = 0, user: int | None = None, me: bool = False, _=Depends(owner)):
+        with db.read() as con:
+            return activity.summary(con, since, user, me)
 
     # ---- browsing --------------------------------------------------------
 

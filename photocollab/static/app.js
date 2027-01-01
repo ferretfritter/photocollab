@@ -163,6 +163,7 @@ const state = {
   loading: '', // 'wait' while a page is being fetched, 'failed' if that did not work
   album: null, // the album being looked at, with its details and comments
   find: '', // what is typed in the search box of the People or Places page
+  activity: null, period: '30', withMe: false, // what the page about visits shows: the last days, or '' for all, and whether the owner counts
   size: 1, // how large the thumbnails are, set with the slider
 };
 const sortedBy = () => (state.q ? state.searchSort : state.sort); // a search starts with the best matches
@@ -185,6 +186,7 @@ const onEvents = () => state.view === 'events' && !state.q;
 const onTimeline = () => state.view === 'timeline' && !state.q;
 const onMoment = () => state.view === 'moment' && !state.q; // one event of the timeline
 const theMoment = () => onMoment() && state.timeline.events.find((e) => e.id === +state.value);
+const onActivity = () => state.view === 'activity' && !state.q;
 const onTree = () => state.view === 'tree' && !state.q;
 const onEvent = () => state.view === 'event' && !state.q;
 const onSimilar = () => state.view === 'similar' && !state.q;
@@ -201,6 +203,7 @@ async function loadPhotos({ more, until, all, count } = {}) {
   if (onEvents()) return loadEvents();
   if (onTimeline()) return loadTimeline();
   if (onTree()) return loadTree();
+  if (onActivity()) return loadActivity();
   if (onSettings() || onMessages()) { Object.assign(state, { photos: [], total: 0, loading: '' }); return true; }
   const request = ++listRequest, want = all ? Infinity : more ? state.photos.length + 500 : Math.max(200, count ?? state.photos.length);
   let photos = more ? state.photos : [], total, guessed, before;
@@ -267,6 +270,7 @@ async function loadPhoto(id) {
     !onAlbum() ? null : id && state.album?.id === +state.value ? state.album : api('GET', '/albums/' + state.value).catch(() => null)]);
   if (request !== photoRequest) return false;
   Object.assign(state, { face, photo, album, wanted: null, edit: null });
+  noteLook(photo?.id ?? null);
   return true;
 }
 
@@ -469,12 +473,13 @@ function title() {
   if (state.view === 'unplaced') return groupName(state.value);
   if (state.view === 'person') return state.library.people.find((p) => p.id === +state.value)?.name ?? 'Person';
   if (state.view === 'decade') return state.value + 's';
+  if (state.view === 'activity') return (state.value && state.activity?.people.find((p) => p.id === +state.value)?.name) || 'User activity';
   return state.view === 'year' ? state.value : TITLES()[state.view];
 }
 
 function render() {
   if (!$('.app')) buildShell();
-  $('.app').classList.toggle('wide', onSettings() || onMessages());
+  $('.app').classList.toggle('wide', onSettings() || onMessages() || onActivity());
   $('.app').classList.toggle('below', state.user.layout === 'below');
   renderNav();
   renderMain();
@@ -774,6 +779,7 @@ function renderMain() {
   if (state.big && state.photo) return main.replaceChildren(bigView());
   if (onSettings()) return main.replaceChildren(settingsView());
   if (onMessages()) { if ($('.messages')?.dataset.chat !== state.value) main.replaceChildren(messagesView()); return; } // it keeps itself up to date
+  if (onActivity()) { main.replaceChildren(activityView()); main.scrollTop = top; return; }
   if (onEvents()) { main.replaceChildren(eventsView()); main.scrollTop = top; return; }
   if (onTimeline()) { main.replaceChildren(timelineView()); main.scrollTop = top; return; }
   if (onTree()) { main.replaceChildren(treeView()); main.scrollTop = top; return; }
@@ -3477,7 +3483,7 @@ function accountMenu() {
   const menu = h('.menu', { id: 'account-menu', popover: 'auto' },
     h('button.link.who', { type: 'button', onclick: () => { close(); openSettings(); } }, profilePicture(user), h('span', {}, h('strong', {}, user.username), h('span.small.muted', {}, 'Settings'))),
     h('button.link.to-messages', { type: 'button', onclick: () => { close(); openMessages(); } }, h('span.grow', {}, 'Messages'), h('span.count.hot', { hidden: true })), h('.alerts'),
-    button('History', () => { close(); openHistory(); }, 'link'), button('', switchTheme, 'link.theme'), button('Sign out', () => attempt(async () => { close(); await api('POST', '/logout'); await boot(); }), 'link'));
+    button('History', () => { close(); openHistory(); }, 'link'), isOwner() && button('User activity', () => { close(); openActivity(); }, 'link'), button('', switchTheme, 'link.theme'), button('Sign out', () => attempt(async () => { close(); await api('POST', '/logout'); await boot(); }), 'link'));
   const open = h('button.account', { type: 'button', popovertarget: 'account-menu', 'aria-label': `Account menu for ${user.username}`, title: user.username }, profilePicture(user));
   menu.addEventListener('beforetoggle', () => { const box = open.getBoundingClientRect(); menu.style.top = box.bottom + 6 + 'px'; menu.style.right = document.documentElement.clientWidth - box.right + 'px'; });
   return [open, menu];
@@ -3613,7 +3619,7 @@ function deleteUser(user) {
     sure.disabled = true;
     try { await api('DELETE', `/users/${user.id}?comments=${also.comments}&messages=${also.messages}`); box.close(); state.library = await api('GET', '/library'); renderNav(); await showUsers(); toast(`${user.username} is deleted.`); } catch (x) { error.textContent = x.message; sure.disabled = false; }
   }, 'button.danger');
-  const box = dialog(`Delete ${user.name}?`, h('p', {}, 'They are signed out everywhere and can never sign in with this account again. Their password, email address, middle name and picture are deleted. This cannot be undone.'),
+  const box = dialog(`Delete ${user.name}?`, h('p', {}, 'They are signed out everywhere and can never sign in with this account again. Their password, email address, middle name, picture and the record of their visits are deleted. This cannot be undone.'),
     h('p', {}, 'Do you also want to delete what they wrote?'), choice('comments', 'Delete their comments and replies'), choice('messages', 'Delete their messages to others'),
     h('p', {}, `This stays, under the name ${user.name}:`),
     stays,
@@ -3649,7 +3655,7 @@ async function showUsers(open) {
 function usersSettings() {
   const username = h('input.field', { id: 'new-username', autocomplete: 'off', autocapitalize: 'none', required: true, maxLength: 100 }), password = newPasswordBox('First password, at least 8 characters', { id: 'new-password' }), renew = renewBox(false);
   attempt(showUsers);
-  return [h('p.muted', {}, 'Each user signs in with their own username and password, and sees all photos or only the albums you share.'), h('.stack', { id: 'users' }),
+  return [h('p.muted', {}, 'Each user signs in with their own username and password, and sees all photos or only the albums you share. ', button('See what they do and how often they visit', () => openActivity(), 'link')), h('.stack', { id: 'users' }),
     h('section.card', {}, h('h3', {}, 'Add a user'), settingsForm(async (form) => {
       const { id } = await api('POST', '/users', { username: username.value, password: password.input.value, renew_password: renew.firstChild.checked });
       form.reset();
@@ -3737,6 +3743,131 @@ function settingsView() {
     tabs.length > 1 && h('.choices', {}, tabs.map(([tab, heading]) => h('button', { type: 'button', 'aria-pressed': String(tab === name), onclick: () => go('settings', tab) }, heading))), show(),
     isOwner() && h('p.small.muted', {}, `PhotoCollab ${state.library.version}. `, h('a', { href: 'https://github.com/ferretfritter/photocollab/blob/main/RELEASES.md', target: '_blank', rel: 'noopener' }, "What's new")));
 }
+
+// ---- who visits, for the owner ---------------------------------------------
+
+const PERIODS = [['7', '7 days'], ['30', '30 days'], ['365', '12 months'], ['', 'All time']];
+const ABOUT = { dates: 'Dates', names: 'Names on faces', places: 'Places', descriptions: 'Descriptions', photos: 'Other changes to photos', people: 'People and family', albums: 'Albums', events: 'Events' };
+const WEEKDAYS = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'];
+const openActivity = (id = '') => go('activity', id, id && onActivity() ? [here()] : []);
+
+function periodStart() {
+  if (!state.period) return 0;
+  const day = new Date();
+  day.setHours(0, 0, 0, 0);
+  if (state.period === '365') { day.setDate(1); day.setMonth(day.getMonth() - 11); } else day.setDate(day.getDate() - state.period + 1);
+  return day / 1000;
+}
+
+async function loadActivity() {
+  const request = ++listRequest;
+  const activity = await api('GET', '/activity?' + new URLSearchParams({ since: periodStart(), me: state.withMe, ...(state.value && { user: state.value }) }));
+  if (request !== listRequest) return false;
+  Object.assign(state, { activity, photos: [], total: 0, loading: '' });
+  return true;
+}
+
+// How long someone was there, such as 2 h 5 min.
+function spent(seconds) {
+  const minutes = Math.round(seconds / 60);
+  if (!minutes) return seconds > 0 ? 'under 1 min' : '0 min';
+  return [minutes >= 60 && `${Math.floor(minutes / 60).toLocaleString()} h`, minutes % 60 && `${minutes % 60} min`].filter(Boolean).join(' ');
+}
+
+const dayText = (at) => new Date(at * 1000).toLocaleDateString([], { dateStyle: 'medium' });
+const momentText = (at) => new Date(at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+const lastHere = (one) => (one.here ? 'Here now' : one.last_at ? momentText(one.last_at) : 'Not yet');
+
+// The time on each day, or in each month if that would be too many bars.
+function timeChart({ times, visits_since: first }) {
+  const now = new Date(), from = new Date((periodStart() || (first ?? now / 1000)) * 1000), months = (now - from) / 86400000 > 62, bars = [];
+  const key = (day) => (months ? `${day.getFullYear()}-${day.getMonth()}` : day.toDateString()), at = new Map();
+  for (const day = new Date(from.getFullYear(), from.getMonth(), months ? 1 : from.getDate()); day <= now; months ? day.setMonth(day.getMonth() + 1) : day.setDate(day.getDate() + 1)) {
+    const bar = { day: new Date(day), seconds: 0, visits: 0 };
+    bars.push(bar);
+    at.set(key(day), bar);
+  }
+  for (const [slot, seconds, visits] of times) { const bar = at.get(key(new Date(slot * 1000))); if (bar) { bar.seconds += seconds; bar.visits += visits; } }
+  const most = Math.max(...bars.map((bar) => bar.seconds)) / 60, top = [10, 20, 40, 60, 120, 240, 480, 960].find((one) => one >= most) ?? Math.ceil(most / 1200) * 1200;
+  const long = (day) => day.toLocaleDateString([], months ? { month: 'long', year: 'numeric' } : { weekday: 'long', month: 'long', day: 'numeric' });
+  const short = (day) => day.toLocaleDateString([], months ? { month: 'short', year: '2-digit' } : { month: 'short', day: 'numeric' });
+  const every = Math.ceil(bars.length / 6);
+  return h('section.card', {}, h('h3', {}, `Time on PhotoCollab each ${months ? 'month' : 'day'}`),
+    h('.chart', {}, [1, .5, 0].map((part) => h('span.scale', { style: `bottom: ${part * 100}%` }, h('span', {}, part ? spent(top * part * 60) : '0'))),
+      h('.bars', { role: 'list' }, bars.map((bar, i) => h('span.bar' + (i > bars.length / 2 ? '.late' : ''), { role: 'listitem', tabIndex: 0, 'aria-label': `${long(bar.day)}: ${spent(bar.seconds)}, ${plural(bar.visits, 'visit')}` },
+        h('span.fill', { style: `height: ${bar.seconds / 60 / top * 100}%` }), i % every === 0 && h('span.day', { 'aria-hidden': 'true' }, short(bar.day)),
+        h('span.tip', { 'aria-hidden': 'true' }, h('strong', {}, spent(bar.seconds)), h('span', {}, plural(bar.visits, 'visit')), h('span', {}, long(bar.day))))))));
+}
+
+// A few things that stand out. Who did most is only said where there is someone to compare with.
+function standsOut({ people, times, recent }, one) {
+  const lines = [], visits = people.reduce((sum, p) => sum + p.visits, 0), name = (p) => (p.id === state.user.id ? 'You' : p.name);
+  if (visits >= 5) {
+    const days = Array(7).fill(0), hours = Array(24).fill(0), most = (list) => list.indexOf(Math.max(...list));
+    for (const [slot, seconds] of times) { const then = new Date(slot * 1000); days[then.getDay()] += seconds + 1; hours[then.getHours()] += seconds + 1; }
+    lines.push(['Busiest times', `${WEEKDAYS[most(days)]}, and around ${new Date(2000, 0, 1, most(hours)).toLocaleTimeString([], { hour: 'numeric' })}`]);
+  }
+  const best = (key) => people.filter((p) => p[key] > 0).sort((a, b) => b[key] - a[key])[0], longest = best('longest');
+  if (longest) lines.push(['Longest visit', spent(longest.longest) + (one ? '' : `, ${name(longest)}`)]);
+  if (one?.visits) lines.push(['Usual visit', spent(one.seconds / one.visits)]);
+  if (!one && people.length > 1) for (const [key, heading, unit] of [['photos', 'Looked at the most', 'photo'], ['comments', 'Wrote the most', 'comment'], ['changes', 'Changed the most', 'change']]) if (best(key)) lines.push([heading, `${name(best(key))}, ${plural(best(key)[key], unit)}`]);
+  return lines.length > 0 && h('section.card', {}, h('h3', {}, 'What stands out'), h('dl.facts.wide-facts', {}, lines.flatMap(([what, text]) => [h('dt', {}, what), h('dd', {}, text)])));
+}
+
+// Photos with how often something happened to them. A click shows one among all photos, with a way back.
+function topPhotos(heading, photos, one, said) {
+  return photos.length > 0 && h('section.card', {}, h('h3', {}, heading), h('.top-photos', {}, photos.map((photo) => h('button', { type: 'button', onclick: () => attempt(() => showInAll(photo.id)) },
+    h('span.cover', {}, h('img', { src: `/api/photos/${photo.id}/image`, alt: '', loading: 'lazy' }), videoMark(photo)), h('strong', {}, said(photo.times)), h('span.small.muted', {}, [!one && plural(photo.people, 'person', 'people'), photo.date_label || photo.name].filter(Boolean).join(', '))))));
+}
+
+function activityTable(heading, columns, rows) {
+  return h('section.card', {}, h('h3', {}, heading), h('.scroll', {}, h('table', {}, h('thead', {}, h('tr', {}, columns.map((text) => h('th', { scope: 'col' }, text)))),
+    h('tbody', {}, rows.map(([first, ...rest]) => h('tr', {}, h('th', { scope: 'row' }, first), rest.map((text) => h('td', {}, typeof text === 'number' ? text.toLocaleString() : text))))))));
+}
+
+function activityView() {
+  const { activity } = state, { people, about } = activity, one = state.value ? people[0] : null, sum = (key) => people.reduce((all, p) => all + p[key], 0);
+  const again = () => attempt(async () => { if (await loadActivity()) renderMain(); });
+  const top = h('.titlebar', {}, h('div', {}, backButton(), h('h2', {}, title()), h('p.muted', {}, one ? (one.here ? 'Here now' : one.last_at ? `Last here ${momentText(one.last_at)}` : 'Not here yet') : 'Only you can see this page.')),
+    h('.choices', { role: 'group', 'aria-label': 'Which time' }, PERIODS.map(([value, text]) => h('button', { type: 'button', 'aria-pressed': String(value === state.period), onclick: () => { state.period = value; again(); } }, text))),
+    !state.value && h('label.check', {}, h('input', { type: 'checkbox', checked: state.withMe, onchange: (event) => { state.withMe = event.target.checked; again(); } }), 'Include me'));
+  if (!people.length) return h('.activity.stack', {}, top, h('.empty', {}, h('strong', {}, state.value ? 'This user is gone' : 'No users yet'), !state.value && h('p.muted', {}, 'Add them in the settings, under Users.')));
+  const number = (text, value) => h('.figure', {}, h('span.small.muted', {}, text), h('strong', {}, typeof value === 'number' ? value.toLocaleString() : value));
+  const kinds = Object.entries(about).sort((a, b) => b[1] - a[1]), known = activity.faces.map((face) => ({ ...face, ...state.library.people.find((p) => p.id === face.id) })).filter((face) => face.name);
+  const user = (id) => people.find((p) => p.id === id), whole = (p) => button([profilePicture(p), h('span', {}, p.name)], () => openActivity(p.id), 'link.user');
+  const before = (at) => at && at > periodStart();
+  return h('.activity.stack', {}, top,
+    h('.figures', {}, !one && number('People who visited', people.filter((p) => p.visits > 0).length), number('Sign-ins', sum('sign_ins')), number('Visits', sum('visits')), number('Time', sum('seconds') < 36000 ? spent(sum('seconds')) : `${Math.round(sum('seconds') / 3600).toLocaleString()} h`),
+      one && number('Photos looked at', one.photos), number('Comments', sum('comments')), number('Changes', sum('changes'))),
+    timeChart(activity),
+    !one && activityTable('Everyone', ['Name', 'Last here', 'Sign-ins', 'Visits', 'Time', 'Photos looked at', 'Comments', 'Changes'], [...people].sort((a, b) => (b.last_at ?? 0) - (a.last_at ?? 0)).map((p) => [whole(p), lastHere(p), p.sign_ins, p.visits, spent(p.seconds), p.photos, p.comments, p.changes])),
+    topPhotos('Most looked at photos', activity.looked, one, (n) => `Seen on ${plural(n, 'visit')}`), topPhotos('Most comments', activity.talked, one, (n) => plural(n, 'comment')), topPhotos('Most changed photos', activity.changed, one, (n) => plural(n, 'change')),
+    h('.beside', {}, standsOut(activity, one),
+      kinds.length > 0 && h('section.card', {}, h('h3', {}, 'What was changed'), h('dl.facts.wide-facts', {}, kinds.flatMap(([kind, n]) => [h('dt', {}, ABOUT[kind]), h('dd', {}, n.toLocaleString())])))),
+    known.length > 0 && h('section.card', {}, h('h3', {}, 'People in the photos that were looked at most'), h('.row', {}, known.map((p) => button([p.face ? faceImage(p.face) : null, p.name], () => go('person', p.id, [here()]), 'button.seen')))),
+    activity.recent.length > 0 && activityTable('Latest visits', ['When', !one && 'Who', 'Time', 'Photos looked at'].filter(Boolean), activity.recent.map((visit) => [momentText(visit.started_at), ...(one ? [] : [user(visit.user_id)?.name]), spent(visit.seconds), visit.photos])),
+    (before(activity.visits_since) || before(activity.actions_since) || !activity.visits_since) && h('p.small.muted', {}, activity.visits_since ? `Visits, time and photos looked at are counted since ${dayText(activity.visits_since)}.` : 'No visits have been counted yet.', activity.actions_since && ` Sign-ins and changes are counted since ${dayText(activity.actions_since)}.`),
+    h('p.small.muted', {}, 'A new visit starts after a break of half an hour. Time only counts while PhotoCollab is on the screen and being used. A photo counts once for each visit, when it was open for two seconds. People can stay signed in for 60 days, so there are fewer sign-ins than visits.'));
+}
+
+// Says that somebody is using this page, and which photo is open. It is not an action, so it goes around api(), which
+// takes away an Undo that is shown. If it fails, the next one says the same.
+const AWAY = 5 * 60000;
+let used = Date.now(), lookedAt = null, lookTimer, lookingAt = null;
+for (const event of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchmove']) addEventListener(event, () => { used = Date.now(); }, { capture: true, passive: true });
+function stillHere() {
+  if (!state.user || Date.now() - used > AWAY && (!player?.video || player.video.paused)) return;
+  const photo = state.photo?.id === lookedAt ? lookedAt : null;
+  fetch('/api/here', { method: 'POST', keepalive: true, headers: { 'X-PhotoCollab': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ photo }) }).catch(() => {});
+}
+function noteLook(id) {
+  if (id === lookingAt) return; // it was only loaded again
+  clearTimeout(lookTimer);
+  lookingAt = id;
+  if (id) lookTimer = setTimeout(() => { if (state.photo?.id !== id || document.hidden) { lookingAt = null; return; } lookedAt = id; stillHere(); }, 2000);
+}
+setInterval(() => { if (!document.hidden) stillHere(); }, 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) used = Date.now(); stillHere(); }); // also as it is left, so that the last seconds count
 
 // ---- tasks ----------------------------------------------------------------
 

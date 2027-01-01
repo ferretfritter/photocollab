@@ -158,7 +158,7 @@ main { background: var(--well); padding: 18px 20px 90px; }
 .sizer input { width: 110px; height: 20px; margin: 0; accent-color: var(--link); cursor: pointer; }
 .sizer span { width: 9px; height: 9px; border: 2px solid var(--muted); border-radius: 2px; }
 .sizer .large-photo { width: 16px; height: 16px; }
-.app:has(main :is(.big, .settings, .empty)) .sizer { display: none; }
+.app:has(main :is(.big, .settings, .activity, .empty)) .sizer { display: none; }
 .empty { padding: 70px 20px; text-align: center; }
 .empty strong { font-size: 20px; }
 .waiting { max-width: 260px; margin: 0 auto; }
@@ -597,3 +597,39 @@ main:has(> .messages) { padding: 0; overflow: hidden; }
 .event-list button:hover { background: var(--tint); }
 .event-list :is(img, .blank) { flex: none; width: 72px; height: 54px; border-radius: 4px; object-fit: cover; background: var(--blank); }
 .event-list button > span:last-child { display: grid; }
+
+/* Who visits, for the owner. */
+.activity { max-width: 1120px; margin: 0 auto; gap: 16px; }
+.activity .titlebar { margin: 0; }
+.activity .card { gap: 14px; padding: 18px 20px; border-radius: 12px; }
+.figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 12px; }
+.figure { display: grid; gap: 2px; padding: 13px 16px; border-radius: 12px; background: var(--paper); }
+.figure strong { font-size: 24px; line-height: 1.25; letter-spacing: -.01em; }
+.beside { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 16px; }
+.beside:empty { display: none; }
+.wide-facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); font-size: 15px; }
+.chart { position: relative; height: 190px; margin: 12px 0 26px 74px; }
+.chart .scale { position: absolute; left: 0; right: 0; border-top: 1px solid var(--line); }
+.chart .scale span { position: absolute; top: -10px; right: calc(100% + 10px); color: var(--muted); font-size: 13px; white-space: nowrap; }
+.chart .bars { position: absolute; inset: 0; display: flex; }
+.chart .bar { position: relative; display: flex; flex: 1; align-items: flex-end; justify-content: center; padding: 0 1px; }
+.chart .bar:hover { background: var(--tint); }
+.chart .fill { width: 100%; max-width: 24px; border-radius: 4px 4px 0 0; background: var(--link); }
+.chart .day { position: absolute; top: calc(100% + 6px); left: 0; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.chart .tip { position: absolute; width: max-content; bottom: calc(100% + 6px); left: 0; z-index: 2; display: none; padding: 8px 12px; border-radius: 8px; background: var(--bubble); color: #fff; font-size: 13px; white-space: nowrap; pointer-events: none; }
+.chart .late .tip { right: 0; left: auto; }
+.chart .bar:is(:hover, :focus-visible) .tip { display: grid; }
+.scroll { overflow-x: auto; }
+.activity table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.activity :is(th, td) { padding: 8px 0 8px 16px; border-top: 1px solid var(--line); font-weight: 400; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.activity thead th { border-top: 0; color: var(--muted); }
+.activity :is(th, td):first-child { padding-left: 0; text-align: left; }
+.link.user { display: flex; align-items: center; gap: 10px; padding: 0; }
+.link.user .portrait { width: 32px; height: 32px; font-size: 15px; }
+.top-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 14px; }
+.top-photos button { display: flex; flex-direction: column; gap: 2px; padding: 0; border: 0; background: none; text-align: left; overflow-wrap: anywhere; }
+.top-photos .cover { position: relative; width: 100%; margin-bottom: 5px; }
+.top-photos img { display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: 6px; object-fit: cover; background: var(--blank); }
+.top-photos button:hover strong { text-decoration: underline; }
+.button.seen { display: flex; align-items: center; gap: 8px; padding: 4px 14px 4px 5px; border-radius: 22px; font-weight: 400; }
+.button.seen:not(:has(img)) { padding-left: 14px; }
