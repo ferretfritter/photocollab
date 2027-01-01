@@ -7,8 +7,6 @@ not count. Who signed in, and who changed something, is in `actions` already; se
 import json
 import time
 
-from .profiles import SHOWN_NAME
-
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS visits (
   id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
@@ -50,6 +48,7 @@ def here(con, user_id: int, photo_id: int | None = None) -> None:
 
 def summary(con, since: float = 0, user_id: int | None = None, owner_too: bool = False) -> dict:
     """What users did since then: all of them, with or without the owner, or only one."""
+    from .profiles import SHOWN_NAME  # not above, because that needs the database, which needs the tables of this file
     people = {row["id"]: dict(row) for row in con.execute(
         f"SELECT id, username, first_name, picture, role, active, {SHOWN_NAME} AS name FROM users WHERE deleted IS NULL"
         " AND CASE WHEN ?1 IS NULL THEN ?2 OR role != 'owner' ELSE id = ?1 END ORDER BY name COLLATE NOCASE", (user_id, owner_too))}
